@@ -63,7 +63,7 @@ private let canBuildOutsideBorders = "Can be built outside your borders"
 private let canBuildJustOutsideBorders = "Can be built just outside your borders"
 @inline(__always) private func f(_ x: Double) -> Double { Stats.f32(x) }
 /// WDBG=<nation>: trace each worker decision (matches the WDBGU prints of a patched Unciv build)
-private let wdbgCiv: String? = ProcessInfo.processInfo.environment["WDBG"]
+private let wdbgCiv: String? = ProcEnv["WDBG"]
 
 extension GameState {
     /// Unciv Civilization.getWorkerAutomation: the instance valid for the current turn, made on first use.
@@ -99,9 +99,6 @@ extension GameState {
         guard let owner = map[c]?.ownerCivId else { return nil }
         return cities.first { $0.civId == owner && $0.tiles.contains(c) }
     }
-    /// Unciv Tile.isMarkedForCreatesOneImprovement: Unciv marks the tile itself (improvementInProgress with negative
-    /// turns); ours keeps the claim on the city that made it.
-    func isMarkedForCreatesOneImprovement(_ c: HexCoord) -> Bool { cities.contains { $0.reservedImprovementTile == c } }
     /// Unciv MapUnit.cache.hasUniqueToBuildImprovements: any "Can build [] improvements on tiles" (a Legion has it too)
     func hasUniqueToBuildImprovements(_ u: Unit) -> Bool { !u.def.improvementFilters.isEmpty }
     /// Unciv Tile.hasFalloutEquivalent
@@ -184,8 +181,22 @@ extension GameState {
     /// automated, and UnitTurnManager.endTurn works whatever is in progress under a unit that can build it.
     func startWorkingOnImprovement(at c: HexCoord, _ imp: String, unit: Unit) {
         if isMarkedForCreatesOneImprovement(c) { return }
-        if let d = rs.improvements[imp], !stockpiledResourceRequirements(d.uniqueObjects, ctx: UniqueContext(civId: unit.civId, unit: unit, tile: map[c])).isEmpty {
-            payImprovementStockpileCosts(imp, unit: unit)
+        if let d = rs.improvements[imp] {
+            let required = stockpiledResourceRequirements(d.uniqueObjects, ctx: UniqueContext(civId: unit.civId, unit: unit, tile: map[c]))
+            // Unciv 4.22.7 (#15693): `if (requirements.any { civInfo.getResourceAmount(name) < amount }) return` - an unpaid
+            // stockpiled cost blocks the improvement (nothing paid, nothing queued). getResourceAmount: the stockpile when
+            // it is not 0, else a non-stockpiled resource's supply.
+            if !required.isEmpty {
+                let stock = civ(unit.civId)?.resourceStockpiles ?? [:]
+                let counts = resourceCounts(unit.civId)
+                func amount(_ res: String) -> Int {
+                    let v = stock[res] ?? 0
+                    if v != 0 { return v }
+                    return rs.resources[res].map { $0.isStockpiled ? 0 : (counts[res] ?? 0) } ?? 0
+                }
+                if required.contains(where: { amount($0.key) < $0.value }) { return }
+                payImprovementStockpileCosts(imp, unit: unit)
+            }
         }
         guard var t = map[c] else { return }
         t.improvementInProgress = imp
@@ -198,12 +209,14 @@ extension GameState {
         if isMarkedForCreatesOneImprovement(c) { return }
         stopWorkingOnImprovement(at: c)
     }
-    /// Unciv MapUnit.doAction, as called by the automation after a move: an AI unit has neither an action nor the
-    /// automated flag and does nothing; an automated (human) unit with movement left is automated again.
+    /// Unciv MapUnit.doAction, as called by the automation after a move (`unit.doAction()`): the whole of it - an AI unit
+    /// with neither an action nor the automated flag does nothing, an automated (human) unit with movement left is automated
+    /// again, and one that is also exploring explores (`if (isExploring()) automatedExplore`) - a worker the player put to
+    /// Explore after a road connection: Unciv's inner doAction explores it back, then the outer one finds no movement left
+    /// and says "finished exploring" (human sweep t1, turn 64; this ran the automation alone and never explored).
     private func doActionAfterMove(_ unitId: Int) {
-        guard let u = unit(unitId), u.isAutomated, u.hasMovement else { return }
-        if isEscorting(u), let e = otherEscortUnit(u), !e.hasMovement { return }
-        automateUnitMoves(unitId)
+        guard let u = unit(unitId) else { return }
+        doAction(unitId, helper: AI(state: self, civId: u.civId))
     }
 
     /// Unciv tile.clone(); setImprovement(name) with no civ - what the tile would be with the improvement in place
@@ -265,7 +278,7 @@ extension GameState {
             let bi = tileToWork.flatMap { wa.tileRankings[$0]?.bestImprovement } ?? "-"
             let bp = tileToWork.map { improvementPriority($0, unit) } ?? 0
             print("WRKE t=\(turn) at (\(u0.x),\(u0.y)) inProgress=\(map[current]?.improvementInProgress ?? "nil") target=\(tgt) imp=\(bi) prio=\(bp)")
-            if ProcessInfo.processInfo.environment["WRKCAND"] != nil {
+            if ProcEnv["WRKCAND"] != nil {
                 let cands = map.tilesWithin(current, radius: 3).filter { c in
                     let owner = map[c]?.ownerCivId
                     return (owner == nil || owner == unit.civId) && isAutomationWorkableTile(c, tilesToAvoid: dangerousTiles, current: current, unit: unit) && basePriority(c, unit) >= 0
@@ -274,7 +287,7 @@ extension GameState {
                     return (basePriority(c, unit), fullPriority(c, unit), "\(p.x),\(p.y)w\(tileHasWorkToDo(c, unit) ? 1 : 0)r\(canReach(unit, c) ? 1 : 0)")
                 }.sorted { ($0.0, $0.1) > ($1.0, $1.1) }
                 print("WRKC t=\(turn) at (\(u0.x),\(u0.y)) " + cands.map { "\($0.2)b\($0.0)f\($0.1)" }.joined(separator: " "))
-                if let pt = ProcessInfo.processInfo.environment["PROBE_TILE"] {
+                if let pt = ProcEnv["PROBE_TILE"] {
                     let xy = pt.split(separator: ",").compactMap { Int($0) }
                     if xy.count == 2, let c = map.tiles.first(where: { let p = uncivPosition($0.coord); return p.x == xy[0] && p.y == xy[1] })?.coord {
                         let t = map[c]!
@@ -322,7 +335,8 @@ extension GameState {
                 // Unciv `it.getTiles().any { ... }` walks the city's HashSet and stops at the first hit; the tiles it
                 // asks tileHasWorkToDo about are ranked and cached for the whole civ, so the walk order matters.
                 && uncivTileWalk(city).contains { t in
-                    guard let tile = map[t], tile.isLand, !units(at: t).contains(where: { hasUniqueToBuildImprovements($0) }) else { return false }
+                    // Unciv 4.22.15: `tile.getVisibleUnits().none { it.hasUnique(BuildImprovements) }`
+                    guard let tile = map[t], tile.isLand, !units(at: t).contains(where: { hasUniqueToBuildImprovements($0) && unitIsVisibleTo($0, unit.civId) }) else { return false }
                     return tile.pillaged || tile.roadPillaged || tileHasWorkToDo(t, unit)
                 }
                 && canReach(unit, city.coord)
@@ -382,14 +396,17 @@ extension GameState {
         guard let unit = unit(unitId) else { return }
         let current = unit.coord
         let reached = headTowards(unitId, target) ?? current
-        if let u = self.unit(unitId), map.neighbors(of: reached).contains(target),
-           canMoveTo(u, target, allowSwap: true), !canMoveTo(u, target, allowSwap: false), canUnitSwapTo(u, target) {
+        // Unciv 4.22.15: `reachedTile.getVisibleNeighbors().any { it == tileToWork } && canSwapTo(tileToWork) &&
+        // !canMoveTo(tileToWork)` (4.22.1 also asked canMoveTo(allowSwap = true))
+        if let u = self.unit(unitId), exploredTilesAtDistance(reached, 1, civId: u.civId).contains(target),
+           canUnitSwapTo(u, target), !canMoveTo(u, target, allowSwap: false) {
             // There must be a unit on the target tile! Let's swap with it.
             swapMoveToTile(unitId, target)
         }
         if reached != current { doActionAfterMove(unitId) }
         // If we have reached a fort tile that is in progress and shouldn't be there, cancel it.
-        if reached == target, map[reached]?.improvementInProgress == "Fort" { stopWorkingOnImprovementUnlessMarked(at: reached) }
+        // Unciv 4.22.15 `unitView.tryStopWorkingOnImprovement()`: the tile the unit stands on now (doAction may have moved it)
+        if reached == target, map[reached]?.improvementInProgress == "Fort", let u = self.unit(unitId) { stopWorkingOnImprovementUnlessMarked(at: u.coord) }
         guard let u = self.unit(unitId), u.hasMovement, reached == target else { return }
         if tileHasWorkToDo(u.coord, u) { startWorkOnCurrentTile(unitId) }
     }
@@ -399,10 +416,13 @@ extension GameState {
         if isAutomationWorkableTile(current, tilesToAvoid: tilesToAvoid, current: current, unit: unit) && basePriority(current, unit) >= 3,
            let t = map[current], t.pillaged || t.roadPillaged || hasFalloutEquivalent(t) || tileHasWorkToDo(current, unit) { return current }
         var prio: [HexCoord: Double] = [:]
-        let workable = map.tilesWithin(current, radius: 3).filter { c in
+        // Unciv 4.22.18 (5f2698df0): `currentTile.getExploredTilesInDistance(3)` - tiles the civ has not explored are no
+        // candidates (4.22.16 took every tile within 3)
+        let workable = exploredTilesInDistance(current, 3, civId: unit.civId).filter { c in
             let owner = map[c]?.ownerCivId
             guard owner == nil || owner == unit.civId || civ(owner!)?.isCityState == true, isAutomationWorkableTile(c, tilesToAvoid: tilesToAvoid, current: current, unit: unit) else { return false }
-            let p = basePriority(c, unit); prio[c] = p
+            // Unciv 4.22.15: `getTileSelectionPriority(it, unitView) >= 0`, and the groups are keyed by it too
+            let p = tileSelectionPriority(c, unit); prio[c] = p
             return p >= 0
         }
         // groupBy keeps the first-seen order inside a group; the keys are distinct, so sorting them is safe
@@ -426,6 +446,17 @@ extension GameState {
         }
         return nil
     }
+    /// Unciv WorkerAutomation.getTileSelectionPriority (4.22.15): road tiles may lie outside our borders, where the
+    /// base priority is low although getImprovementRanking values the planned road - so a tile of a road plan whose
+    /// best road is still to be built (and that this unit can build there) ranks at least at the plan's priority.
+    private func tileSelectionPriority(_ c: HexCoord, _ unit: Unit) -> Double {
+        let base = basePriority(c, unit)
+        let wa = getWorkerAutomation(unit.civId)
+        guard let plan = wa.tilesOfRoadsMap[c] else { return base }
+        guard let bestRoad = wa.bestRoadAvailable, rs.improvements[bestRoad] != nil, let t = map[c] else { return base }   // RoadStatus.improvement(ruleset)
+        if roadLevel(c) >= roadLevel(name: bestRoad) || !unitCanBuildImprovement(unit, bestRoad, t) { return base }
+        return max(base, plan.priority)
+    }
     /// Unciv WorkerAutomation.isAutomationWorkableTile
     private func isAutomationWorkableTile(_ c: HexCoord, tilesToAvoid: Set<HexCoord>, current: HexCoord, unit: Unit) -> Bool {
         guard let t = map[c] else { return false }
@@ -433,7 +464,8 @@ extension GameState {
         if tilesToAvoid.contains(c) { return false }
         if isMarkedForCreatesOneImprovement(c) { return false }
         // Another improvement-building unit of the same layer (civilian / military) occupies the tile
-        if !(c == current || !units(at: c).contains(where: { $0.isMilitary == unit.isMilitary && hasUniqueToBuildImprovements($0) })) { return false }
+        // Unciv 4.22.15: `tile.civilianUnit` / `tile.militaryUnit` of the TileView - a unit we cannot see is not there
+        if !(c == current || !units(at: c).contains(where: { $0.isMilitary == unit.isMilitary && hasUniqueToBuildImprovements($0) && unitIsVisibleTo($0, unit.civId) })) { return false }
         if let o = t.ownerCivId, o != wa.civId { return false }
         if t.isCityCenter { return false }
         if wa.tilesOfRoadsMap[c] != nil { return true }
@@ -529,6 +561,11 @@ extension GameState {
             let v = improvementRanking(t, at: c, unit, name, currentTileStats: currentStats, ignore: ignoreNext, hypothetical: hypothetical)
             if v > 0 && (bestBuildable == nil || v > bestValue) { bestBuildable = name; bestValue = v }   // maxByOrNull: the first maximum
         }
+        // PROBE_TILE=x,y: every candidate's ranking on that tile (Unciv: CHOOSEU in the probe copy of chooseImprovement)
+        if let pt = ProcEnv["PROBE_TILE"], !hypothetical, pt == { let p = uncivPosition(c); return "\(p.x),\(p.y)" }() {
+            print("CHOOSEE t=\(turn) \(potentialNames.map { "\($0)=\(Float(improvementRanking(t, at: c, unit, $0, currentTileStats: currentStats, ignore: ignoreNext, hypothetical: hypothetical)))" }.joined(separator: " ")) cur=\(currentStats)")
+            for n in potentialNames { print("CHOOSEB \(n) " + tileStatsBreakdown(tileWithImprovement(t, n), civId: unit.civId, city: owningCity(c)).map { "\($0.0)=\($0.1)" }.joined(separator: " | ")) }
+        }
         if t.improvement != nil && civ.isPlayer && !UserSettings.automatedWorkersReplaceImprovements && !autoPlayingFullAI { bestBuildable = nil; if GameState.evlogOn { hbr("S2.noReplace", civ.id) } }   // WorkerAutomation.kt:413-414
         // Unciv Tile.lastTerrain: the last feature, else the natural wonder, else the base terrain
         let lastTerrain = t.features.last.flatMap { rs.terrains[$0] } ?? t.naturalWonder.flatMap { rs.terrains[$0] } ?? rs.terrains[t.baseTerrain]
@@ -576,18 +613,26 @@ extension GameState {
         // clone's Road is ranked by its stat diff like any other improvement. Our map is keyed by coordinate, and the
         // clone found the real tile's plan - Road won the look-ahead and "Remove Forest" lost the Farm's yields.
         if !hypothetical && isRoad(name) && name == wa.bestRoadAvailable, let plan = wa.tilesOfRoadsMap[c] {
-            return f(plan.priority - 9)   // We want some forest chopping and farm building first if the road doesn't have high priority
+            // Unciv 4.22.6 (#15417): `roadPlan.priority - WorkerAutomationConst.connectRoadPriorityOffset` (4f, was 9) -
+            // good farms/mines still outrank a low-value road, but connecting a disconnected city no longer waits
+            return f(plan.priority - 4)
         }
         guard let def = rs.improvements[name] else { return 0 }
         // If this tile is not in our territory or neighboring it, it has no value
+        // Unciv 4.22.18 (5f2698df0): `tile.getNeighbors()` of the TileView - the neighbours the civ has explored
+        let explored = civ(unit.civId)?.explored ?? []
         if t.ownerCivId != unit.civId {
-            if !def.uniques.contains(canBuildOutsideBorders) || !map.neighbors(of: c).contains(where: { n in map[n]?.ownerCivId == unit.civId && (owningCity(n).map { c.distance(to: $0.coord) <= rs.constants.cityWorkRange } ?? false) }) { return 0 }
+            if !def.uniques.contains(canBuildOutsideBorders) || !map.neighbors(of: c).contains(where: { n in explored.contains(n) && map[n]?.ownerCivId == unit.civId && (owningCity(n).map { c.distance(to: $0.coord) <= rs.constants.cityWorkRange } ?? false) }) { return 0 }
         }
         var stats = statDiffForImprovement(t, name, civId: unit.civId, currentTileStats: currentTileStats)
         // For Moai-like improvements, add the yields of future self-adjacencies
-        for u in def.uniqueObjects where u.pattern == "[] for each adjacent []" && u.param(1) == name {
+        // `improvement.forEachMatchingUnique(ImprovementStatsForAdjacencies, GameContext.EmptyState)`: a conditional bound to a
+        // civ does not hold there - Civ6-mod's Farm "[+1 Food] for each adjacent [Farm] <after discovering [Replaceable
+        // Parts]>" adds nothing (ours took it: Mitla's worker built a Farm on Cattle, Unciv a Pasture, t=63)
+        let emptyState = UniqueContext(civId: -1)
+        for u in multiplied(def.uniqueObjects.filter { $0.pattern == "[] for each adjacent []" && $0.timedTurns == nil && conditionalsHold($0, emptyState) }, emptyState) where u.param(1) == name {
             guard let st = u.stats, let civ = civ(unit.civId) else { continue }
-            let n = map.neighbors(of: c).filter { n in map[n].map { $0.improvement != name && canBuildImprovement(def, on: $0, civId: civ.id) } ?? false }.count
+            let n = map.neighbors(of: c).filter { n in explored.contains(n) && (map[n].map { $0.improvement != name && canBuildImprovement(def, on: $0, civId: civ.id) } ?? false) }.count
             stats = (stats + st * Double(n)).f32
         }
         var improvedByNew = canSeeResource(t.resource, civId: unit.civId) && resourceImprovementsInOrder(t.resource).contains(name)
@@ -622,7 +667,8 @@ extension GameState {
             } else {
                 // For bonus resources, we want to build just enough resource-specific improvements
                 if let cur = t.improvement, unlocks.contains(cur) { value = f(value - f(0.3)) }
-                if improvedByNew && !map.tilesWithin(c, radius: 4).contains(where: { map[$0]?.improvement == name }) { value = f(value + f(0.3)) }
+                // Unciv 4.22.18 (5f2698df0): `tile.getExploredTilesInDistance(4).none { it.improvement == improvement.name }`
+                if improvedByNew && !map.tilesWithin(c, radius: 4).contains(where: { explored.contains($0) && map[$0]?.improvement == name }) { value = f(value + f(0.3)) }
             }
         }
         // Replace/build improvements on other tiles before this one (isImprovementProbablyAFort)
@@ -719,19 +765,14 @@ extension GameState {
 
     // MARK: - RoadBetweenCitiesAutomation
 
-    /// Unciv City.isConnectedToCapital: the city is a key of the cached citiesConnectedToCapitalToMediums
-    private func cityIsConnectedToCapital(_ city: City) -> Bool { city.isCapital || city.connectedToCapital }
-    /// Unciv CityStats.isConnectedToCapital(roadType)
-    private func cityIsConnectedToCapital(_ city: City, roadLevel level: Int) -> Bool {
-        if cities(of: city.civId).count < 2 { return false }   // first city!
-        if level == 2 { return railroadConnectedCityIds(city.civId).contains(city.id) }
-        return cityIsConnectedToCapital(city)
-    }
-    /// Unciv RoadBetweenCitiesAutomation.tilesOfConnectedCities: `by lazy`, fixed at first use for the turn
+    /// Unciv RoadBetweenCitiesAutomation.getTilesOfConnectedCities: computed at first use, fixed for the turn.
+    /// Unciv 4.22.18 (52f507a1b): `it.isCapital() || it.getRoadTypeOfConnectionToCapital() >= bestRoadAvailable` - the best
+    /// medium's road type, so a city reached only by a harbour route (roadType None) no longer counts once roads are
+    /// known, and the "first city!" rule of CityStats.isConnectedToCapital is gone (4.22.16 asked isConnectedToCapital(best))
     private func tilesOfConnectedCities(_ wa: WorkerAutomationState) -> [HexCoord] {
         if let t = wa.tilesOfConnectedCities { return t }
         let bestLevel = roadLevel(name: wa.bestRoadAvailable)
-        let result = cities(of: wa.civId).filter { $0.isCapital || cityIsConnectedToCapital($0, roadLevel: bestLevel) }.map { $0.coord }
+        let result = cities(of: wa.civId).filter { $0.isCapital || roadTypeOfConnectionToCapital($0) >= bestLevel }.map { $0.coord }
         wa.tilesOfConnectedCities = result
         return result
     }
@@ -745,11 +786,18 @@ extension GameState {
         /// Rank 0, 1 or 2 of how important it is to build best available road to capital
         func rankCapitalPriority(_ level: Int) -> Double { level == 0 ? (bestLevel != 0 ? 2 : 0) : level == 1 ? (bestLevel != 1 ? 1 : 0) : 0 }
         let basePriority = rankCapitalPriority(toCapital)
-        let myCities = cities(of: wa.civId)
         var plans: [RoadPlan] = []
-        // Unciv `city.neighboringCities.filter { it.civ == civInfo && ... <= 8 }`: neighboringCities is `by lazy`, so
-        // a city founded after this one first asked is never a road target from here (Kyoto never plans to Satsuma).
-        let closeCities = neighboringCities(of: city).filter { $0.civId == wa.civId && $0.coord.distance(to: city.coord) <= 8 }
+        /// Unciv Tile.zeroBasedIndex: each tile's place in tileMap.tileList (GameMap.uncivTileListOrder), built on first need
+        var tileListPositions: [Int: Int]? = nil
+        // Unciv 4.22.15 (0c18ed41b, #15758): `city.getNeighboringCities(8).filter { it.civ == civInfo }` - computed afresh
+        // each call (4.22.1's lazy list froze at its first read): `gameInfo.getCities()` (civ by civ) minus this city,
+        // within 8 tiles, centre explored by the city's civ. Unciv 4.22.18 (623976c4f) reads it through
+        // AutomationCache.getNeighboringOwnCities(cityView, 8), kept per city for one automateCivMoves - this function is
+        // already memoised per city for the turn (roadsToBuildByCitiesCache), so it is still read once, at the same time
+        let explorer = civ(city.civId)?.explored ?? []
+        let closeCities = civs.flatMap { cities(of: $0.id) }
+            .filter { $0.id != city.id && $0.coord.distance(to: city.coord) <= 8 && explorer.contains($0.coord) }
+            .filter { $0.civId == wa.civId }
         let rdbg = wdbgCiv != nil && wdbgCiv == civ(wa.civId)?.nation
         let lvlName = ["None", "Road", "Railroad"]
         if rdbg { print("RDBGE t=\(uncivTurns) city=\(city.name) toCap=\(lvlName[toCapital]) best=\(lvlName[bestLevel]) conn=\(cityIsConnectedToCapital(city)) neigh=\(neighboringCities(of: city).map { $0.name }.joined(separator: "+"))") }
@@ -757,8 +805,16 @@ extension GameState {
             // Try to find if the other city has planned to build a road to this city
             if let theirs = wa.roadsToBuildByCitiesCache[close.id], let existing = theirs.first(where: { $0.fromCity == city.id || $0.toCity == city.id }) { plans.append(existing); continue }
             if toCapital == bestLevel { continue }   // Avoid invoking MapPathing.getRoadPath
-            // Kotlin indexOf: -1 for a city no longer in the list (a razed one the lazy neighbour list still holds)
-            let ci = myCities.firstIndex { $0.id == city.id } ?? -1, cj = myCities.firstIndex { $0.id == close.id } ?? -1
+            // Unciv 4.22.18 (dd427fcbc) TileView.getRoadPath(destination, cache) without A*: `MapPathing.getRoadPath` run
+            // from the tile with the lower zeroBasedIndex (its place in tileMap.tileList) - 4.22.16 ran it from the city
+            // listed first in civInfo.cities
+            if tileListPositions == nil {
+                var pos: [Int: Int] = [:]
+                for (k, i) in map.uncivTileListOrder().enumerated() { pos[i] = k }
+                tileListPositions = pos
+            }
+            func zeroBasedIndex(_ c: HexCoord) -> Int { map.index(of: c).flatMap { tileListPositions?[$0] } ?? -1 }
+            let ci = zeroBasedIndex(city.coord), cj = zeroBasedIndex(close.coord)
             guard let path = ci < cj ? roadPath(civId: wa.civId, from: city.coord, to: close.coord) : roadPath(civId: wa.civId, from: close.coord, to: city.coord) else { continue }
             let worst = worstRoadLevel(path)
             if rdbg { print("RDBGE   to=\(close.name) worst=\(lvlName[worst]) path=" + path.map { let p = uncivPosition($0); return "\(p.x),\(p.y):\(lvlName[roadLevel($0)])" }.joined(separator: " ")) }
@@ -766,7 +822,8 @@ extension GameState {
             // Make sure that we are taking in to account the other cities needs
             let closeToCapital = roadTypeOfConnectionToCapital(close)
             var priority = max(basePriority, rankCapitalPriority(closeToCapital))
-            if worst == 0 { priority += 2 } else if worst == 1 && bestLevel == 2 { priority += 1 }
+            // Unciv 4.22.6: a completely unroaded connection is a strategic task - `roadPriority += 4` (was 2)
+            if worst == 0 { priority += 4 } else if worst == 1 && bestLevel == 2 { priority += 1 }
             if closeToCapital > toCapital { priority += 1 }
             plans.append(RoadPlan(tiles: path, priority: f(priority + f(Double(city.population + close.population) / 4)), fromCity: city.id, toCity: close.id))
         }
@@ -855,7 +912,7 @@ extension GameState {
             func key(_ e: (HexCoord, Double)) -> Double { f(Double(e.0.distance(to: start)) - f(f(e.1) / 10)) }
             tiles = tiles.enumerated().sorted { (key($0.element), $0.offset) < (key($1.element), $1.offset) }.map { $0.element }
             guard let target = tiles.first(where: { e in start == e.0 || (canUnitEnter(unit, e.0) && canReach(unit, e.0)) })?.0 else { continue }   // Apparently we can't reach any of these tiles at all
-            if ProcessInfo.processInfo.environment["ROAD_DBG"] != nil {
+            if ProcEnv["ROAD_DBG"] != nil {
                 let s0 = uncivPosition(start), t0 = uncivPosition(target)
                 let top = tiles.prefix(5).map { e -> String in let p = uncivPosition(e.0); return "\(p.x),\(p.y)p\(e.1)" }.joined(separator: ",")
                 let path = shortestPath(unit, to: target).map { c -> String in let p = uncivPosition(c); return "\(p.x),\(p.y)" }.joined(separator: ">")
@@ -864,10 +921,10 @@ extension GameState {
                     guard let t = map[c], t.roads || t.railroad else { continue }
                     let p = uncivPosition(c); roads.append("\(p.x),\(p.y)=\(t.railroad ? "RR" : "R")\(t.roadPillaged ? "!" : "")")
                 }
-                print("ROADE t=\(turn) \(unit.name) from=\(s0.x),\(s0.y) city=\(city.name) cand=\(tiles.count) best=\(t0.x),\(t0.y) mp=\(unit.movementLeft) path=\(path) roads=[\(roads.sorted().joined(separator: " "))] top=\(top)")
+                print("ROADE t=\(uncivTurns) \(civ(unit.civId)?.nation ?? "-") \(unit.name) from=\(s0.x),\(s0.y) city=\(city.name) cand=\(tiles.count) best=\(t0.x),\(t0.y) mp=\(unit.movementLeft) top=\(top) path=\(path) roads=[\(roads.sorted().joined(separator: " "))]")
             }
             if target != start, unit.hasMovement { _ = headTowards(unitId, target) }
-            if ProcessInfo.processInfo.environment["ROAD_DBG"] != nil, let u = self.unit(unitId) {
+            if ProcEnv["ROAD_DBG"] != nil, let u = self.unit(unitId) {
                 let p = uncivPosition(u.coord); print("ROADE2 t=\(turn) \(u.name) now=\(p.x),\(p.y) mp=\(u.movementLeft)")
             }
             if let u = self.unit(unitId), u.hasMovement, u.coord == target, map[target]?.improvementInProgress != best { startWorkingOnImprovement(at: target, best, unit: u) }

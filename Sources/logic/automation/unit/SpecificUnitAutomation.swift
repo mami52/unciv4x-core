@@ -46,6 +46,8 @@ extension GameState {
     func automateSettlerActions(_ unitId: Int, dangerousTiles: Set<HexCoord>) {
         guard let unit = unit(unitId), let civ = civ(unit.civId) else { return }
         let myCities = cities(of: unit.civId)
+        // Unciv 4.22.15 `unitView.tryInvokeUnitAction(UnitActionType.FoundCity)`: the found-city action is only
+        // enabled with movement left on a tile that can be settled
         if civ.isCityState && myCities.isEmpty && canFoundCity(at: unit.coord, civId: unit.civId) && unit.hasMovement { _ = foundCity(with: unitId); return }
         let turns = turn - 1   // Unciv gameInfo.turns starts at 0
         let rangeToSearch: Int? = (myCities.isEmpty && turns < 4) ? max(1, 3 - turns) : nil
@@ -89,8 +91,10 @@ extension GameState {
             let me = uncivPosition(unit.coord)
             print("TRACES t=\(uncivTurns) at=\(me.x),\(me.y) best=\(b.map { "\($0.x),\($0.y)" } ?? "-") rank=\(String(format: "%.2f", best.bestTileRank)) here=\(String(format: "%.2f", best.tileRankMap[unit.coord] ?? -1)) cands=\(best.tileRankMap.count) range=\(rangeToSearch.map(String.init) ?? "-") target=\(t.map { "\($0.x),\($0.y)" } ?? "-")")
         }
-        guard let target = bestCityLocation else {
-            if epochsDebug && turn % 10 == 0 { print("AIDBG settler t\(turn) \(civ.nation) at \(unit.coord) no target: best=\(String(describing: best.bestTile)) rank=\(Int(best.bestTileRank)) candidates=\(best.tileRankMap.count) range=\(String(describing: rangeToSearch)) cities=\(myCities.count)") }
+        // Unciv 5.0.1 (9e5dfc5dc): the frontier / explore / wander block is the local `headTowardsFrontierOrExplore()` -
+        // "no usable city location - try to move towards the frontier, explore, or at least wander" - called both when
+        // there is no best location and when the chosen one turns out not to be settleable (below)
+        func headTowardsFrontierOrExplore() {
             // All tiles within reach are taken: head for the frontier, explore, or wander.
             let frontierDistance = rs.constants.minimalCityDistance + 1
             func frontierScore(_ city: City) -> Int { city.coord.ring(radius: frontierDistance).filter { $0.distance(to: city.coord) == frontierDistance }.map { map.normalize($0) }.filter { map.contains($0) && canFoundCity(at: $0, civId: unit.civId) }.count }
@@ -103,10 +107,25 @@ extension GameState {
             if trace, let u = self.unit(unitId) { let p = uncivPosition(u.coord); print("FRONT2E t=\(uncivTurns) at=\(p.x),\(p.y) mv=\(Float(u.movementLeft))") }
             if tryExplore(unitId) { if trace, let u = self.unit(unitId) { let p = uncivPosition(u.coord); print("EXPLE t=\(uncivTurns) at=\(p.x),\(p.y)") }; return }
             wander(unitId, tilesToAvoid: dangerousTiles)
+        }
+        guard let target = bestCityLocation else {
+            if epochsDebug && turn % 10 == 0 { print("AIDBG settler t\(turn) \(civ.nation) at \(unit.coord) no target: best=\(String(describing: best.bestTile)) rank=\(Int(best.bestTileRank)) candidates=\(best.tileRankMap.count) range=\(String(describing: rangeToSearch)) cities=\(myCities.count)") }
+            headTowardsFrontierOrExplore()
             return
         }
         // Unciv: no found-city action (no movement, or the target cannot be settled) -> do nothing this turn
-        guard unit.hasMovement, canFoundCity(at: target, civId: unit.civId) else { return }
+        // Unciv 5.0.1 (9e5dfc5dc): `if (foundCityAction?.action == null) { if (foundCityAction != null && unit.hasMovement())
+        // headTowardsFrontierOrExplore(); return }` - "tile ranking only uses what the civ knows, so the tile can be too
+        // close to a city (or in territory) we haven't discovered yet. Not an error - explore, which will reveal it".
+        // getFoundCityAction is null (nothing happens) for a water / impassable tile and for a one-city challenger that
+        // has owned its capital; its action is null without movement or when `!tile.canBeSettled(civ)`.
+        // (4.22.18 threw "City within distance" there, which ended the unit's automation for the turn.)
+        let noFoundCityAction = (map[target].map { $0.isWater || $0.isImpassable } ?? true) || (isOneCityChallenger(unit.civId) && civ.hasEverOwnedOriginalCapital)
+        if noFoundCityAction { return }
+        guard unit.hasMovement, canFoundCity(at: target, civId: unit.civId) else {
+            if unit.hasMovement { headTowardsFrontierOrExplore() }
+            return
+        }
         if unit.coord == target { _ = foundCity(with: unitId); return }
         if tryRunAwayIfNecessary(unitId) { return }
         moveUnit(unitId, toward: target)
@@ -134,20 +153,25 @@ extension GameState {
         // summed as Doubles in the ruleset's order
         let landTerrains = rs.terrainOrder.compactMap { rs.terrains[$0] }.filter { $0.type == .land }
         let averageTerrain = landTerrains.isEmpty ? 0 : landTerrains.map { rankStatsValue($0.stats, civId: unit.civId) }.reduce(0, +) / Double(landTerrains.count)
-        let enemyNearby = map.tilesWithin(unit.coord, radius: 5).flatMap { units(at: $0) }.contains { $0.isMilitary && areAtWar(unit.civId, $0.civId) }
+        // Unciv 4.22.18 (de14af15a): `unit.getTile().getExploredTilesInDistance(5).any { it.getVisibleUnits().any { isMilitary
+        // && civ().isAtWarWith(civ) } }` - only enemies the civ can see (4.22.16 counted every unit within 5)
+        let enemyNearby = exploredTilesInDistance(unit.coord, 5, civId: unit.civId).flatMap { units(at: $0) }.contains { $0.isMilitary && areAtWar(unit.civId, $0.civId) && unitIsVisibleTo($0, unit.civId) }
         for city in citiesByBoost {
-            // Unciv City.getWorkableTiles: `tilesInRange.asSequence().filter { it.getOwner() == civ }`, and tilesInRange
-            // is `getTilesInDistance(workRange).toHashSet()` - its HashSet walk, which the stable rank sort keeps for ties
-            let tilesInRange = JavaHash1Set.iterationOrder(map.tilesWithin(city.coord, radius: rs.constants.cityWorkRange))
+            // Unciv 4.22.18 (de14af15a) CityView.getWorkableTiles: `getCenterTile().getExploredTilesInDistance(getWorkRange())
+            // .filter { it.getOwner() == owningCiv() }` - the ring order, which the stable rank sort keeps for ties
+            // (4.22.16's City.getWorkableTiles walked the tilesInRange HashSet)
+            let tilesInRange = exploredTilesInDistance(city.coord, rs.constants.cityWorkRange, civId: unit.civId)
             // Unciv's && chain in its order. The terrain question is canBuildImprovement's: an unbuildable top
             // feature (Forest, Jungle, Marsh) only takes a feature-removing great improvement once the civ knows
             // every matching Remove - we had tested terrainsCanBeBuiltOn by hand, and [Land] let every land tile in.
             let applicable = tilesInRange.filter { map[$0]?.ownerCivId == unit.civId }.filter { c in
                 guard let t = map[c], t.isLand else { return false }
-                if let res = t.resource, !(rs.resourceImprovements[res]?.contains(impName) ?? false) { return false }   // Unciv tileResource?.isImprovedBy(name) != false
+                // Unciv 4.22.18: `it.getViewableResource(civ)?.isImprovedBy(improvementName) != false` - a resource the civ
+                // cannot see yet does not stand in the way (4.22.16 read tileResource)
+                if let res = t.resource, canSeeResource(res, civId: unit.civId), !(rs.resourceImprovements[res]?.contains(impName) ?? false) { return false }
                 guard !t.isCityCenter, unit.coord == c || canUnitEnter(unit, c) else { return false }
                 if let cur = t.improvement, rs.improvements[cur]?.isGreatImprovement == true { return false }
-                guard canBuildImprovement(imp, on: t, civId: unit.civId, unit: unit) else { return false }   // Unciv improvementFunctions.canBuildImprovement(improvement, unit.cache.state)
+                guard canBuildImprovement(imp, on: t, civId: unit.civId, unit: unit) else { return false }   // Unciv 4.22.18 TileView.canBuildImprovement(improvement, unit): GameContext(civ, unit, tile = this tile)
                 if imp.isGreatImprovement, let base = rs.terrains[t.baseTerrain], rankStatsValue(base.stats, civId: unit.civId) <= averageTerrain { return false }
                 return true
             }
@@ -190,7 +214,10 @@ extension GameState {
         if let a = greatPersonActions(unit).first(where: { $0.1 == .tradeMission }) { performGreatPersonAction(unitId: unitId, a.1); return true }
         // A city's tile ring holds several tiles at the same distance, so the walk order of City.tiles decides
         // which one the merchant heads for. See uncivTileWalk.
-        let tiles = civs.filter { $0.id != unit.civId && !areAtWar(unit.civId, $0.id) && $0.isCityState }.compactMap { cities(of: $0.id).first }.flatMap { uncivTileWalk($0) }
+        // Unciv 4.22.15: `civ.getKnownCivs().filter { it.isCityState && !it.isAtWarWith(civ) }.mapNotNull { it.cities()
+        // .firstOrNull() }` - the known civs in diplomacy order, and ForeignCivView.cities() lists only the cities
+        // whose centre we have explored (4.22.1 walked gameInfo.civilizations and took `cities[0]`)
+        let tiles = knownCivs(unit.civId).filter { $0.isCityState && !areAtWar(unit.civId, $0.id) }.compactMap { cs in cities(of: cs.id).first { civ.explored.contains($0.coord) } }.flatMap { uncivTileWalk($0) }
             .filter { civ.explored.contains($0) }
             .enumerated().sorted { a, b in
                 let da = a.element.distance(to: unit.coord), db = b.element.distance(to: unit.coord)
@@ -216,9 +243,14 @@ extension GameState {
             .compactMap { c -> (City, Int)? in if c.coord == unit.coord { return (c, 1) }; guard let p = path(for: unit, to: c.coord), !p.isEmpty, p.count <= 5 else { return nil }; return (c, p.count) }
         guard let city = candidates.min(by: { $0.1 < $1.1 })?.0 else { return false }
         if unit.coord == city.coord {
-            // Unciv `constructionQueue.add(0, wonderToHurry.name)`: on top of whatever is there - the same wonder too, so a
-            // wonder already being built stands in the queue twice, and once it is finished its second entry follows it
-            if let w = wonderToHurry(city), let ci = cityIndex(city.id) { if let cur = cities[ci].currentProduction { cities[ci].productionQueue.insert(cur, at: 0) }; cities[ci].currentProduction = .building(w.name) }
+            // Unciv 4.22.18 (de14af15a): `tryAddToQueueConstruction(wonderToHurry, addToTop = true)` → CityConstructions.addToQueue -
+            // with all its checks: a wonder already queued (or a full queue) is left as it is, an empty or idle queue
+            // starts it, otherwise it goes on top; the city's construction is then user-set. 4.22.16's
+            // `editQueue { add(0, name) }` put it on top in every case, a second entry included.
+            // CityView.tryAddToQueueConstruction returns early unless canChangeState() (`city.civ === viewer &&
+            // viewer.isCurrentPlayer()`, CityView.kt:142). GameInfo.nextTurn plays the AIs while currentPlayerCiv is still
+            // the human, so for an AI civ the queue is left as it is and the hurry below goes to the current construction.
+            if unit.civId == currentHumanId, let w = wonderToHurry(city) { addToQueue(cityId: city.id, .building(w.name), addToTop: true) }
             if let a = greatPersonActions(unit).first(where: { $0.1 == .hurryProduction }) { performGreatPersonAction(unitId: unitId, a.1); return true }
             return false
         }

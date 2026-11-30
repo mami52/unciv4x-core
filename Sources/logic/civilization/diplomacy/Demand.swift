@@ -14,9 +14,11 @@ extension GameState {
         // turn - respondToPopupAlerts, for an AI and for an automated human alike - not here.)
         guard !pendingDemands.contains(where: { $0.from == civId && $0.to == other && $0.demand == demand }) else { return }
         pendingDemands.append(DemandRequest(id: newId(), from: civId, to: other, demand: demand))
-        if o.isPlayer {
-            addAlert(other, demand.demandAlert, "\(civId)")
-        }
+        // `offendingCiv.popupAlerts.add(PopupAlert(demand.demandAlert, civInfo.civID))` (NextTurnAutomation.kt:715,
+        // MajorCivDiplomacyTable.kt:237) for an AI too: its queue - TechResearched, FirstContact... and these - in the order
+        // they came, which the Unciv file writes until the AI's respondToPopupAlerts clears it. Ours added only a human's
+        // and the export put an AI's waiting demands after its other alerts.
+        addAlert(other, demand.demandAlert, "\(civId)")
     }
 
     /// Unciv NextTurnAutomation.respondToPopupAlerts: every demand waiting for us is answered at the start of our turn.
@@ -57,13 +59,13 @@ extension GameState {
         for other in knownCivs(civId) where other.isMajor {
             for demand in Demand.allCases where hasFlag(civId, other.id, demand.violationOccurred) {
                 if civ.isAtWar(with: other.id) && demand != .DoNotAttackUs { continue }
-                // Unciv onDemandViolation: ihlal bayragi her dalda temizlenir, gormezden gelinen dal dahil
+                // Unciv onDemandViolation: the violation flag is cleared in every branch, the ignored one included
                 if hasFlag(civId, other.id, demand.willIgnoreViolation) { removeFlag(civId, other.id, demand.violationOccurred); continue }
                 if hasFlag(civId, other.id, demand.agreedToDemand) {
                     addAlert(other.id, demand.violationAlert, "\(civId)")
                     setFlag(civId, other.id, demand.willIgnoreViolation, Int((100 * speed.modifier).rounded()))
-                    setModifier(civId, other.id, demand.betrayedModifier, -20)
-                    if demand == .DoNotAttackUs { for third in commonKnownCivIds(civId, other.id) where self.civ(third)?.isMajor == true { setModifier(third, other.id, .BetrayedPromiseToNotAttackOtherCiv, -10) } }
+                    addDiminishingModifier(civId, other.id, demand.betrayedModifier, -20)   // Unciv 4.22.14: was setModifier
+                    if demand == .DoNotAttackUs { for third in commonKnownCivIds(civId, other.id) where self.civ(third)?.isMajor == true { addDiminishingModifier(third, other.id, .BetrayedPromiseToNotAttackOtherCiv, -10) } }
                     removeFlag(civId, other.id, demand.agreedToDemand)
                 } else if threatAssessment(civId, other.id) < .high || demand == .DoNotAttackUs {
                     makeDemand(demand, from: civId, to: other.id)

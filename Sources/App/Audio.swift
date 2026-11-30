@@ -8,6 +8,9 @@ import AVFoundation
 /// units carry their own `attackSound`, cities bombard, eras have an ambience loop for the city screen (CityAmbiencePlayer).
 /// Shared across threads by hand: the audio session, the players (and the loops fading out) are the audio queue's alone,
 /// the file cache the main thread's.
+/// Unciv UncivSound for a button's activation (ActivationExtensions.kt: `sound: UncivSound = UncivSound.Click`)
+enum ButtonSound { case click, paper, silent }
+
 final class Audio: @unchecked Sendable {
     static let shared = Audio()
     /// The players live on one serial queue of their own, and only it touches them: AVAudioPlayer's play() waits on the
@@ -29,11 +32,11 @@ final class Audio: @unchecked Sendable {
     // MARK: settings (Unciv GameSettings.soundEffectsVolume / citySoundsVolume)
     var soundEffectsVolume: Float {
         get { epochsAutoplay ? 0 : (UserDefaults.standard.object(forKey: "epochs.soundEffectsVolume") as? Float ?? (UserDefaults.standard.object(forKey: "epochs.sound") as? Bool == false ? 0 : 0.5)) }
-        set { UserDefaults.standard.set(newValue, forKey: "epochs.soundEffectsVolume") }
+        set { SettingsStore.set(newValue, forKey: "epochs.soundEffectsVolume") }
     }
     var citySoundsVolume: Float {
         get { epochsAutoplay ? 0 : (UserDefaults.standard.object(forKey: "epochs.citySoundsVolume") as? Float ?? 0.5) }
-        set { UserDefaults.standard.set(newValue, forKey: "epochs.citySoundsVolume"); queue.async { [self] in ambience?.volume = newValue }; if newValue == 0 { stopCityAmbience() } }
+        set { SettingsStore.set(newValue, forKey: "epochs.citySoundsVolume"); queue.async { [self] in ambience?.volume = newValue }; if newValue == 0 { stopCityAmbience() } }
     }
     /// Legacy toggles kept for the menu: effects on/off and music on/off map onto the volumes.
     var soundOn: Bool {
@@ -73,6 +76,9 @@ final class Audio: @unchecked Sendable {
     /// `--first-tap-selftest`: the effects take their whole path as if they were on, whatever the stored volume - every
     /// player at volume 0, so the measurement is heard nowhere - and what the caller's thread spends in Audio is timed
     static let silentProbe = CommandLine.arguments.contains("--first-tap-selftest")
+    /// SOUNDLOG=1 (launch environment): every sound asked for is printed as `SOUNDLOG play <name>`, muted or not - to
+    /// check which sounds a press or a key makes against Unciv's
+    static let soundLog = ProcessInfo.processInfo.environment["SOUNDLOG"] != nil
     /// what the caller's thread spent: Audio's init (once, before `shared` is handed out) and the last play() (the main thread's)
     struct CallerProbe { var initAt: TimeInterval = 0; var initMs = 0.0; var initOnMain = false; var lastPlayMs = 0.0 }
     private(set) var callerProbe = CallerProbe()
@@ -161,9 +167,18 @@ final class Audio: @unchecked Sendable {
     /// Unciv SoundPlayer.play: `name` is an UncivSound file name (click, coin, chimes, whoosh, …) or a unit attack sound.
     /// The volume and the file are settled here, the playing on the audio queue: nothing is queued while the effects are
     /// silent, and a sound follows the ones asked for before it.
-    func play(_ name: String, volume: Float = 1) {
+    func play(_ name: String, volume: Float = 1) { play(name, volume: volume, keepsButtonSound: false) }
+    /// Unciv SoundPlayer.play from an action whose button keeps its own activation sound (ActivationActionMap.kt:53-54
+    /// plays the button's Click whatever the action plays): the Purchase of a construction (BuyButtonFactory.kt:168) or a
+    /// tile (CityScreen.kt:452), a ring of tiles (CityScreenTileTable.kt:158), a construction picked into the queue
+    /// (CityConstructionsTable.kt:669), an upgrade from the upgrade menu (UnitUpgradeMenu.kt:108, 113) and the city
+    /// screen's We Love The King Day (CityScreen.kt:148) - both sounds are heard
+    func playBesideButton(_ name: String, volume: Float = 1) { play(name, volume: volume, keepsButtonSound: true) }
+    private func play(_ name: String, volume: Float, keepsButtonSound: Bool) {
         let probeStart = Audio.silentProbe ? ProcessInfo.processInfo.systemUptime : 0
         defer { if Audio.silentProbe { callerProbe.lastPlayMs = (ProcessInfo.processInfo.systemUptime - probeStart) * 1000 } }
+        if Thread.isMainThread && !keepsButtonSound { pendingButtonSound = nil }   // the action's own sound stands in for its button's
+        if Audio.soundLog { print("SOUNDLOG play \(name)"); fflush(stdout) }
         let vol = (Audio.silentProbe ? 1 : soundEffectsVolume) * volume
         guard vol > 0, !name.isEmpty, let url = cachedURL(for: name) else { return }
         let out = Audio.silentProbe ? 0 : vol
@@ -176,9 +191,28 @@ final class Audio: @unchecked Sendable {
             pool.append(p); players[name] = pool
         }
     }
+    /// Unciv ActivationActionMap.activate (ActivationActionMap.kt:53-54): a button's activation plays its UncivSound -
+    /// Click unless it asks for Paper, Silent or a sound of its own - on the next frame (`Concurrency.runOnGLThread`).
+    /// Here it waits for the next main-loop turn too, after the action: an action that plays a sound itself (an attack,
+    /// a promotion, a policy, the choir - Unciv's buttons whose sound is Silent or that very sound) plays that one in
+    /// its place, so one activation is one sound - main thread
+    func playButton(_ sound: ButtonSound) {
+        guard sound != .silent, Thread.isMainThread, pendingButtonSound == nil else { return }
+        pendingButtonSound = sound
+        DispatchQueue.main.async { [self] in
+            guard let s = pendingButtonSound else { return }
+            pendingButtonSound = nil
+            play(s == .paper ? "paper" : "click")
+        }
+    }
+    /// the button sound waiting for its action to have run - main thread
+    private var pendingButtonSound: ButtonSound?
+    /// A button whose activation is Silent after all (a UnitAction of UncivSound.Silent: Skip turn, Gift unit): the
+    /// pending click goes unplayed - main thread
+    func dropPendingButtonSound() { if Thread.isMainThread { pendingButtonSound = nil } }
     /// Unciv SoundPlayer.playRepeated (promotions play once per step, at most twice).
-    func playRepeated(_ name: String, count: Int) {
-        play(name)
+    func playRepeated(_ name: String, count: Int, besideButton: Bool = false) {
+        play(name, volume: 1, keepsButtonSound: besideButton)
         if count > 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.play(name) } }
     }
     /// Unciv MapUnitCombatant.getAttackSound: the unit's `attackSound`, or a click when it has none.

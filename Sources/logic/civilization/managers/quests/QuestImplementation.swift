@@ -21,9 +21,9 @@ extension GameState {
     }
 
     /// Unciv QuestManager.kt:247 `assignableQuests.randomWeighted(civ.getRandom()) { ... }` (global)
-    /// ve :269 `... randomWeighted(civ.getRandom(challenger)) { ... }` (bireysel).
-    /// `getRandom` QuestTargetHelpers.kt:18-23 → caller dizesi "QuestManager",
-    /// baglam GameContext(sehir devleti[, challenger]).
+    /// and :269 `... randomWeighted(civ.getRandom(challenger)) { ... }` (individual).
+    /// `getRandom` QuestTargetHelpers.kt:18-23 → the caller string "QuestManager",
+    /// the context GameContext(city-state[, challenger]).
     func randomWeightedQuest(_ defs: [QuestDef], _ cs: Civilization, challenger: Int? = nil) -> QuestDef? {
         guard !defs.isEmpty else { return nil }
         var g = stateBasedRandom("QuestManager", civId: cs.id, otherCivId: challenger)
@@ -52,9 +52,9 @@ extension GameState {
     /// Unciv QuestImplementation.isValid + getAssignedQuestData: nil when the quest cannot be given, otherwise its data1
     func questData(_ def: QuestDef, _ cs: Civilization, _ m: Civilization) -> String? {
         guard let csCap = capital(of: cs.id) else { return nil }
-        // Unciv QuestTargetHelpers.kt:20-22: her hedef secici `getRandom(challenger)` ile yeni bir uretec kurar —
-        // `getDiplomacyManager(challenger).state.stateBasedRandom("QuestManager")`. Her secim tek cekim yapar,
-        // bu yuzden cagri basina taze uretec Unciv ile birebir ayni davranir.
+        // Unciv QuestTargetHelpers.kt:20-22: every target picker builds a new generator with `getRandom(challenger)` -
+        // `getDiplomacyManager(challenger).state.stateBasedRandom("QuestManager")`. Each choice makes a single draw,
+        // so a fresh generator per call behaves exactly as Unciv does.
         func questRng() -> SeededRandom { stateBasedRandom("QuestManager", civId: cs.id, otherCivId: m.id) }
         switch def.name {
         case "Route":

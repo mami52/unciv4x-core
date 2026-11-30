@@ -45,10 +45,15 @@ extension GameState {
         return !isAIOrAutoPlaying(me.id) && oc.isCityState
     }
 
+    /// Unciv MapUnitCache.canEnterCityStates: CanTradeWithCityStateForGoldAndInfluence, or (4.22.18, d97039db3, Hostile
+    /// Takeover) OneTimeUnitTakeOverCityState "[unitTriggerTarget] takes over the City-State owning the tile it's standing on"
+    static func canEnterCityStatesUnique(_ u: Unique) -> Bool {
+        u.pattern.hasPrefix("Can undertake a trade mission with City-State") || u.pattern == "[] takes over the City-State owning the tile it's standing on"
+    }
     /// Unciv MapUnitCache.canEnterForeignTerrain / canEnterCityStates on top of Tile.canCivPassThrough.
     func bordersAllow(_ unit: Unit, _ tile: Tile) -> Bool {
         if unit.promotionUniques.contains(where: { $0.pattern.hasPrefix("May enter foreign tiles without open borders") }) { return true }
-        if let o = tile.ownerCivId, civ(o)?.isCityState == true, unit.promotionUniques.contains(where: { $0.pattern.hasPrefix("Can undertake a trade mission with City-State") }) { return true }
+        if let o = tile.ownerCivId, civ(o)?.isCityState == true, unit.promotionUniques.contains(where: GameState.canEnterCityStatesUnique) { return true }
         return canCivPassThrough(tile, civId: unit.civId)
     }
 
@@ -115,6 +120,7 @@ extension GameState {
     /// not refresh it, so a Work Boat ("<before discovering [Astronomy]>") whose civ gets Astronomy mid-turn stays
     /// out of the ocean until one of those happens to it.
     func updateUnitUniquesCache(_ unitId: Int) {
+        unitStateCities[unitId] = nil   // Unciv MapUnitCache.updateUniques: `state = GameContext(mapUnit)`
         guard let u = unit(unitId) else { return }
         unitCannotEnterOceanTiles[unitId] = unitHasUnique(u, "Cannot enter ocean tiles")
     }
@@ -233,7 +239,7 @@ extension GameState {
             let p = oceanPermissions(unit)
             if !p.all && !p.specific { return false }
         }
-        if let o = tile.ownerCivId, civ(o)?.isCityState == true, uniques.contains(where: { $0.pattern.hasPrefix("Can undertake a trade mission with City-State") }) { return true }
+        if let o = tile.ownerCivId, civ(o)?.isCityState == true, uniques.contains(where: GameState.canEnterCityStatesUnique) { return true }
         if !ignoreBorders && !uniques.contains(where: { $0.pattern.hasPrefix("May enter foreign tiles without open borders") }) && !canCivPassThrough(tile, civId: unit.civId) { return false }
         // The first unit is the military unit, else the civilian, else an air unit
         let here = units(at: c)
@@ -247,7 +253,9 @@ extension GameState {
     }
 
     /// Unciv UnitMovement.getCannotMoveToReason == null: may the unit end its move on the tile (without attacking)?
-    func canMoveTo(_ unit: Unit, _ c: HexCoord, assumeCanPassThrough: Bool = false, allowSwap: Bool = false, includeEscort: Bool = true) -> Bool {
+    /// Unciv 5.0.1 (1d010a724): `carriedPayload` - "passengers to count for a carrier, for moveToTile to pass the ones it
+    /// snapshotted at the origin. By default these are the passengers on the carrier's current tile."
+    func canMoveTo(_ unit: Unit, _ c: HexCoord, assumeCanPassThrough: Bool = false, allowSwap: Bool = false, includeEscort: Bool = true, carriedPayload: [Unit]? = nil) -> Bool {
         guard let tile = map[c] else { return false }
         if unit.def.isAir {
             // Unciv getAirUnitCannotMoveToReason: our city with room for untransported air units, or a unit that can transport us
@@ -266,10 +274,78 @@ extension GameState {
         // exactly as Unciv does.
         let here = units(at: c).filter { !$0.def.isAir }
         let military = here.first { $0.isMilitary }, civilian = here.first { $0.isCivilian }
+        let tileIsEmpty: Bool
         if unit.isCivilian {
-            return (civilian == nil || (allowSwap && civilian!.civId == unit.civId)) && (military == nil || military!.civId == unit.civId)
+            tileIsEmpty = (civilian == nil || (allowSwap && civilian!.civId == unit.civId)) && (military == nil || military!.civId == unit.civId)
+        } else {
+            tileIsEmpty = (military == nil || (allowSwap && military!.civId == unit.civId)) && (civilian == nil || civilian!.civId == unit.civId || areAtWar(unit.civId, civilian!.civId))
         }
-        return (military == nil || (allowSwap && military!.civId == unit.civId)) && (civilian == nil || civilian!.civId == unit.civId || areAtWar(unit.civId, civilian!.civId))
+        if !tileIsEmpty { return false }
+        // Unciv 5.0.1 (1d010a724): `if (carrierPayloadCannotEnter(tile, allowSwap, carriedPayload)) return NoAirUnitTransport` -
+        // the last check of getCannotMoveToReason
+        if carrierPayloadCannotEnter(unit, c, allowSwap: allowSwap, payload: carriedPayload) { return false }
+        return true
+    }
+
+    /// Unciv 5.0.1 (1d010a724) UnitMovement.snapshotTransportedPassengers: "owned passengers already aboard. Not new
+    /// boarding requests: canTransport would reject them once the carrier is full" - `unit.getTile().getUnits().filter {
+    /// it.isTransported && it.owner == unit.owner && unit.isTransportTypeOf(it) }`, empty for a unit without a tile yet
+    /// (`!unit.hasTile()`: a new unit being placed - ours is not in `units` until it has its tile).
+    func snapshotTransportedPassengers(_ unit: Unit) -> [Unit] {
+        guard unitIndex(unit.id) != nil else { return [] }
+        return units(at: unit.coord).filter { $0.isTransported && $0.civId == unit.civId && isTransportTypeOf(unit, $0) }
+    }
+
+    /// Unciv 5.0.1 (1d010a724) UnitMovement.carrierPayloadCannotEnter: "a loaded carrier may only end its turn where the
+    /// whole payload still fits in carrier slots. City air slots are a separate pool: untransported aircraft are not
+    /// counted. Same-tile placement stays allowed so an already over-capacity carrier can be put back on its tile."
+    private func carrierPayloadCannotEnter(_ unit: Unit, _ c: HexCoord, allowSwap: Bool, payload: [Unit]?) -> Bool {
+        let hasTile = unitIndex(unit.id) != nil   // Unciv unit.hasTile()
+        if hasTile && c == unit.coord { return false }
+        guard let payload else {
+            if !hasTile { return false }   // snapshotTransportedPassengers would be empty
+            // Unciv asks the two carrier uniques first ("canMoveTo is hot") and then scans the tile; both only read, so
+            // ours looks for a transported unit on the tile first - the cheaper question here - with the same answer
+            guard units(at: unit.coord).contains(where: { $0.isTransported }) else { return false }
+            // Non-carriers never carry a payload.
+            if !unitHasUnique(unit, "Can carry [] [] units") && !unitHasUnique(unit, "Can carry [] extra [] units") { return false }
+            let livePayload = snapshotTransportedPassengers(unit)
+            if livePayload.isEmpty { return false }
+            return !carriedPayloadFits(unit, c, livePayload, allowSwap: allowSwap)
+        }
+        if payload.isEmpty { return false }
+        return !carriedPayloadFits(unit, c, payload, allowSwap: allowSwap)
+    }
+
+    /// Unciv 5.0.1 (1d010a724) UnitMovement.unitLeavingOnSwap: "military or civilian unit standing on [tile] that a swap
+    /// would move away" - ours of the same kind and owner, never the unit itself.
+    private func unitLeavingOnSwap(_ unit: Unit, _ c: HexCoord) -> Unit? {
+        let here = units(at: c).filter { !$0.def.isAir }
+        guard let departing = unit.isCivilian ? here.first(where: { $0.isCivilian }) : here.first(where: { $0.isMilitary }) else { return nil }
+        if departing.id == unit.id { return nil }
+        if departing.civId != unit.civId { return nil }
+        return departing
+    }
+
+    /// Unciv 5.0.1 (1d010a724) UnitMovement.carriedPayloadFits: "prospective transported occupancy is destination
+    /// transported aircraft plus [payload]. Passengers already on the destination, and aircraft a swap will take away,
+    /// are not counted twice. Each incoming aircraft is checked against that group and added only after it fits."
+    /// checkCarryCapacity(passenger, projected) is the carrier's slots (its uniques in its own state, where it stands
+    /// now) matched against `projected`.
+    private func carriedPayloadFits(_ unit: Unit, _ c: HexCoord, _ payload: [Unit], allowSwap: Bool) -> Bool {
+        var projected: [Unit] = []
+        let departing = allowSwap ? unitLeavingOnSwap(unit, c) : nil
+        for occupant in units(at: c) where occupant.def.isAir {   // tile.airUnits
+            if !occupant.isTransported { continue }
+            if payload.contains(where: { $0.id == occupant.id }) { continue }
+            if let departing, occupant.civId == departing.civId, isTransportTypeOf(departing, occupant) { continue }
+            projected.append(occupant)
+        }
+        for passenger in payload {
+            if carrierAvailableCapacity(unit, for: passenger, carried: projected) <= 0 { return false }
+            projected.append(passenger)
+        }
+        return true
     }
 
     /// Epochs call sites: may the unit end on the tile, or — with `allowAttack` — does it hold something it may attack

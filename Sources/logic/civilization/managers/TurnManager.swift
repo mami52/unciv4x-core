@@ -47,6 +47,16 @@ extension GameState {
         }
         // Unciv GameInfo.nextTurn: `if (gameParameters.isOnlineMultiplayer) updateMinutesBeforeForceResign(player, shouldGainTime)`
         if settings.isOnline { updateMinutesBeforeForceResign(acting, shouldGainTime: shouldGainTime) }
+        endPlayerTurn(acting)
+        // Unciv setNextPlayer walks on from the human whose turn just ended
+        turnWalkIndex = uncivTurnOrder().firstIndex(of: acting) ?? -1
+        turnWalkWrapped = false
+        return nil
+    }
+
+    /// Unciv TurnManager(player).endTurn for a human: its notifications into the log (in a single-player game every civ's
+    /// are cleared with them), then the turn's end proper.
+    private func endPlayerTurn(_ acting: Int) {
         if isHotSeat {
             if let i = civIndex(acting) { archiveNotifications(i); civs[i].clearNotifications() }
             invalidateHappiness()
@@ -56,10 +66,28 @@ extension GameState {
             invalidateHappiness()
             processTurn(for: acting)
         }
-        // Unciv setNextPlayer walks on from the human whose turn just ended
-        turnWalkIndex = uncivTurnOrder().firstIndex(of: acting) ?? -1
-        turnWalkWrapped = false
-        return nil
+    }
+
+    /// Unciv GameInfo.nextTurn's loop for a living human while `isSimulation()` (the Debug tab's "Simulate until turn"):
+    /// TurnManager.startTurn, automateTurn - NextTurnAutomation.automateCivMoves, which returns at once for a spectator
+    /// (NextTurnAutomation.kt:42) - the multi-turn AutoPlay stopped by a civ that has won, then TurnManager.endTurn, whose
+    /// citiesAutoBombardAtEndOfTurn bombardment comes first (TurnManager.kt:256-257), as for an AI (endTurnAI).
+    private func simulatePlayerTurn(_ civId: Int) {
+        defer { if GameState.evlogOn { EvLog.flushProduction() } }
+        if countsSimulatedPlayerTurns { debugSimulatedPlayerTurns += 1 }
+        invalidateHappiness()
+        startTurnProcessing(for: civId)
+        if civ(civId)?.isSpectator == false {
+            let t0 = Date()
+            AI(state: self, civId: civId).takeTurn()
+            turnAITime += Date().timeIntervalSince(t0)
+        }
+        invalidateHappiness()
+        if autoPlayGoesOn && !oneMoreTurnMode, let c = civ(civId), victoryTypeAchieved(c) != nil { autoPlayGoesOn = false }
+        if UserSettings.citiesAutoBombardAtEndOfTurn { automateCityBombardment(civId) }
+        let t1 = Date()
+        endPlayerTurn(civId)
+        turnProcessTime += Date().timeIntervalSince(t1)
     }
 
     /// Unciv GameInfo.nextTurn as Multiplayer.resignPlayer calls it, the current player having just become an AI:
@@ -73,6 +101,19 @@ extension GameState {
         turnWalkIndex = (uncivTurnOrder().firstIndex(of: civId) ?? 0) - 1
         turnWalkWrapped = false
         while true { if case .finished = endTurnStep() { return } }
+    }
+
+    /// Unciv NewGameScreen.startNewGame for a scenario saved while the Spectator had the turn: `currentPlayer = "";
+    /// nextTurn(); turns--`. The Spectator has already left the list, so nextTurn's player is the removed one: its
+    /// endTurn touches only itself, and setNextPlayer's index - indexOf gave -1 - becomes 0, which wraps the round
+    /// (recordRankingStats, turns++, the barbarians); the civilizations before the first human then play their turn
+    /// through, that human's turn starts, and the counter goes back to the scenario's turn.
+    func skipScenarioSpectatorTurn() {
+        guard outcome == nil else { return }
+        turnWalkIndex = uncivTurnOrder().count - 1
+        turnWalkWrapped = false
+        while true { if case .finished = endTurnStep() { break } }
+        turn -= 1
     }
 
     /// Unciv GameInfo.civilizations in its own order, less the barbarians - Unciv's index 0, played here at the wrap:
@@ -149,7 +190,8 @@ extension GameState {
             // Unciv GameInfo.nextTurn walks on to the next living human whoever has won meanwhile - the round is wrapped
             // (turns++, the barbarians) after a victory too, and the victory screen comes up at the human's turn.
             // A second wrap means no living human is left to stop at: Unciv's loop would never end, ours stops.
-            guard !turnWalkWrapped else { turnWalkIndex = nil; turnWalkWrapped = false; return .finished(.newTurn) }
+            // (While isSimulation() the walk goes round and round until gameInfo.turns reaches SIMULATE_UNTIL_TURN.)
+            guard !turnWalkWrapped || isSimulation else { turnWalkIndex = nil; turnWalkWrapped = false; return .finished(.newTurn) }
             endTurnWrap()
             turnWalkIndex = -1
             turnWalkWrapped = true
@@ -157,15 +199,22 @@ extension GameState {
         }
         turnWalkIndex = idx
         guard let c = civ(order[idx]) else { return .played(order[idx]) }
-        if isAutoProcessedInTurnWalk(c) {
+        // Unciv `while (isSimulation() || player.isAI() || shouldAutoProcessHotseatPlayer() || shouldAutoProcessOnlinePlayer())`:
+        // under the Debug tab's simulation a living human is played through as well
+        let simulation = isSimulation
+        if simulation || isAutoProcessedInTurnWalk(c) {
             if !c.isPlayer { endTurnAI(c.id); return .played(c.id) }
+            if simulation && c.isAlive { simulatePlayerTurn(c.id); return .played(c.id) }
             // A defeated hot-seat human (or an online spectator): TurnManager.startTurn runs whole, automateTurn
             // returns for a defeated civ, and endTurn files its notifications before its own isDefeated/isSpectator return.
             invalidateHappiness()
             startTurnProcessing(for: c.id, evenIfDefeated: true)
+            triggerCivTurnUniques(c.id, trigger: "upon turn end")   // endTurn's TriggerUponTurnEnd, before its isDefeated return
             if let i = civIndex(c.id) { archiveNotifications(i); civs[i].clearNotifications() }
             return .played(c.id)
         }
+        // Unciv: `if (turns == DebugUtils.SIMULATE_UNTIL_TURN) DebugUtils.SIMULATE_UNTIL_TURN = 0`
+        if uncivTurns == debugSimulateUntilTurn { debugSimulateUntilTurn = 0 }
         // "We found a human player, so we are making them current"
         turnWalkIndex = nil
         let wrapped = turnWalkWrapped
@@ -199,6 +248,7 @@ extension GameState {
         if !c.isAlive {
             invalidateHappiness()
             startTurnProcessing(for: civId, evenIfDefeated: true)
+            triggerCivTurnUniques(civId, trigger: "upon turn end")   // endTurn's TriggerUponTurnEnd, before its isDefeated return
             return
         }
         invalidateHappiness()
@@ -235,13 +285,30 @@ extension GameState {
         // holds the pre-barbarian one until each major's own endTurn resets it. (Our turn counter still moves after
         // the barbarians; barbarianPhase makes the rolls read Unciv's incremented `turns` meanwhile.)
         recordRankingStats()
-        if let b = barbarianCivId { threatManagerCache[b] = nil }   // Unciv: the barbarians' own TurnManager.startTurn clears it too
-        barbarianPhase = true; barbarianTurn(); barbarianPhase = false
-        if let b = barbarianCivId { endTurnTemporaryUniques(civId: b); resetMilitaryMightCache(b) }   // Unciv: the barbarians' own TurnManager.endTurn
+        if let b = barbarianCivId { threatManagerCache[b] = nil }   // hygiene only: Unciv 4.22.15 keeps no ThreatManager state (AutomationCache)
+        // Unciv TurnManager.startTurn runs for the barbarians too: updateStatsForNextTurn (TurnManager.kt:43) sets their
+        // happiness (the AI difficulty's base happiness), and their endTurn banks it, `goldenAges.endTurn(getHappiness())`
+        // (:343) right after temporaryUniques.endTurn (:341) - Unciv's barbarians gather storedHappiness (+9 a turn at
+        // Chieftain) and in time a golden age. Ours never counted it, and a game played here reached the Unciv client
+        // with the barbarians at 0 where two Unciv clients had them at 126 by turn 14.
+        // Their startTurn also clears the attacks their dead units left with the civ (`attacksSinceTurnStart.clear()`,
+        // TurnManager.kt:42, just before the stats): ours never did, so the barbarians' list only grew and every
+        // save we wrote handed Unciv attack arrows from turns long gone.
+        if let b = barbarianCivId, let bi = civIndex(b) { civs[bi].attacksSinceTurnStart.removeAll(); updateStatsForNextTurn(b) }
+        barbarianPhase = true; barbarianTurn()
+        // Unciv: the barbarians' own TurnManager.endTurn (TurnManager.kt:341-347), still in the turn setNextPlayer has
+        // just counted up. Ours ran it after barbarianPhase was cleared, so it read the turn before: the barbarians'
+        // "upon entering a Golden Age" fired a turn early by the turn counter (trig scenario, EV t=37 against Unciv's 38).
+        // The barbarians are never defeated (Civilization.isDefeated), so their endTurn runs to its last line too, the version
+        // stamp (TurnManager.kt:352) - ours stamped every civ but them
+        if let b = barbarianCivId {
+            endTurnTemporaryUniques(civId: b); goldenAgeEndTurn(civId: b, happiness: happiness(of: b)); resetMilitaryMightCache(b)
+            if let bi = civIndex(b) { civs[bi].lastTurnProcessedWithVersion = .current }
+        }
+        barbarianPhase = false
         // The city-state great-person gifts are counted down in each major's startTurnFlags now, as in Unciv.
         dealsTurn()
         invalidateHappiness()
-        recordTileHistoryChanges()
         if epochsDebug && (turn % 10 == 0 || aiTime + processTime > 5) {
             let parts = AI.profile.sorted { $0.value > $1.value }.map { "\($0.key)=\(Int($0.value * 1000))" }.joined(separator: " ")
             print("PROFILE t\(turn) ai=\(Int(aiTime * 1000))ms process=\(Int(processTime * 1000))ms misc=\(Int(Date().timeIntervalSince(t2) * 1000))ms units=\(units.count) | \(parts)")
@@ -278,9 +345,10 @@ extension GameState {
         if v.isAutomated {
             // `if (isAutomated()) UnitAutomation.automateUnitMoves(this)` for a road-connecting worker too: the terrain heal and
             // CivilianUnitAutomation's tryRunAwayIfNeccessary come before its isAutomatingRoadConnection road step
-            automateUnitMoves(unitId)
+            // Unciv 4.22.15 `UnitAutomation.automateUnitMoves(view)`: the default `cache = AutomationCache()`, a new one
+            withFreshAutomationCache { automateUnitMoves(unitId) }
         }
-        if let w = unit(unitId), w.order == .explore { helper.explore(w) }
+        if let w = unit(unitId), w.order == .explore { withFreshAutomationCache { _ = helper.explore(w) } }   // automatedExplore(view): a new cache too
     }
 
     /// Unciv TurnManager.startTurn: what the last turn paid for is finished now, before the civ moves —
@@ -305,7 +373,9 @@ extension GameState {
         // Ours ran the revolts, the Maya calendar, the stockpiles, the slider and every "upon turn start"
         // trigger at the END of the civ's turn, and the building-sale reset inside the end-of-turn city pass.
         for i in cities.indices where cities[i].civId == civId { cities[i].hasSoldBuildingThisTurn = false }
-        threatManagerCache[civId] = nil   // Unciv TurnManager.startTurn:32 `civInfo.threatManager.clear()`
+        // Unciv 4.22.15 has no `civInfo.threatManager.clear()` here any more: every automation entry takes a fresh
+        // AutomationCache (withFreshAutomationCache), so this only drops what a caller outside one may have left
+        threatManagerCache[civId] = nil
         // Unciv: `if (civInfo.cities.isNotEmpty() && ruleset.technologies.isNotEmpty()) tech.updateResearchProgress()`
         if !cities(of: civId).isEmpty && !rs.techs.isEmpty { updateResearchProgress(civId: civId) }
         updateCivResources(civId)   // Unciv TurnManager.startTurn:37 - rebuilds the city-state bonus list
@@ -318,7 +388,8 @@ extension GameState {
         }
         tryAddFreeBuildings(civId)             // Unciv TurnManager.startTurn → CivConstructions.startTurn → tryAddFreeBuildings
         // Unciv CivConstructions.addFreeBuildings: "Automatically built in all cities where it is buildable" (mods only)
-        let autoBuildings = rs.buildings.values.filter { $0.uniques.contains("Automatically built in all cities where it is buildable") }
+        let autoBuildings = rs.buildingOrder.compactMap { rs.buildings[$0] }.filter {   // ruleset.buildings.values: Buildings.json order
+            $0.uniques.contains("Automatically built in all cities where it is buildable") }
         if !autoBuildings.isEmpty {
             for c in cities(of: civId) {
                 let buildable = Set(buildableBuildings(for: c).map { $0.name })
@@ -329,9 +400,18 @@ extension GameState {
         updateStatsForNextTurn(civId)   // Unciv TurnManager.startTurn: for things that change when the turn passes
         // Unciv NextTurnAutomation.automateGoldToSciencePercentage: after updateStatsForNextTurn, before the cities (AI, mod option only)
         if !civs[ci].isPlayer, rs.modOptionUniques.contains(where: { $0.pattern == "Can convert gold to science with sliders" }), let era = rs.era(named: civs[ci].eraName) {
-            let projected = civs[ci].gold + Double(Int(civs[ci].statsForNextTurn?.gold ?? netGoldPerTurn(civId)))   // Unciv statsForNextTurn.gold.toInt()
-            let poor = Double(era.baseUnitBuyCost), rich = Double(era.startingGold * 10) + Double(cities(of: civId).count * 2) * poor
-            civs[ci].goldPercentConvertedToScience = civs[ci].gold <= 0 || projected <= poor ? 0 : min(0.8, (projected - poor) * 0.8 / max(1, rich))
+            let projected = Int(civs[ci].gold) + Int(civs[ci].statsForNextTurn?.gold ?? netGoldPerTurn(civId))   // Unciv civInfo.gold + statsForNextTurn.gold.toInt()
+            let poor = era.baseUnitBuyCost, rich = era.startingGold * 10 + cities(of: civId).count * 2 * poor
+            // Unciv `((projectedGold - pissPoor) * maxPercent / stinkingRich).coerceAtMost(maxPercent)`: Int × 0.8f / Int, all
+            // in Float (NextTurnAutomation.kt:100-113). In Double the combo test's Babylon (991 gold, +34, Industrial era)
+            // got 0.27777777 instead of 0.2777778f, and CityStats' (79.2 × pct).toInt() converted 21 gold, not 22.
+            let pct: Float = Float(projected - poor) * Float(0.8) / Float(max(1, rich))
+            civs[ci].goldPercentConvertedToScience = civs[ci].gold <= 0 || projected <= poor ? 0 : Double(min(Float(0.8), pct))
+        }
+        // GOLDCITY=<nation>: the gold-to-science line beside the reference probe copy's PCTU (mod/driver/patch/TurnManager.kt,
+        // printed after the automation whatever its branch): gold, the projected income, era, cities and the percentage
+        if ProcEnv["GOLDCITY"] == civs[ci].nation {
+            print("PCTE t=\(uncivTurns) gold=\(Int(civs[ci].gold)) est=\(Float(civs[ci].statsForNextTurn?.gold ?? 0)) era=\(civs[ci].eraName) cities=\(cities(of: civId).count) pct=\(Float(civs[ci].goldPercentConvertedToScience))")
         }
         // Unciv TurnManager.startTurn, in this order: `updateCivResources()` (37), `updateStatsForNextTurn()`
         // (43), then `updateViewableTiles()` (63) and `updateCitiesConnectedToCapital()` (64), and only then
@@ -365,20 +445,6 @@ extension GameState {
             let civPool = civTriggerPool(civId, includeCities: false).filter { $0.conditionals.contains(where: isTurnStart) }
             if !civPool.isEmpty { _ = triggerUniques(civPool.map { $0.withoutConditionals(where: isTurnStart) }, civId: civId, cityId: nil, unitId: nil, triggerText: nil) }
         }
-        // Unciv CreatesOneImprovement: whatever the city is building claims its tile for as long as it is building it
-        for c in cities(of: civId) {
-            guard let idx = cityIndex(c.id) else { continue }
-            let building: String? = { if case .building(let n)? = c.currentProduction { return n }; return nil }()
-            let claim = building.flatMap { rs.buildings[$0]?.uniqueObjects.first { $0.pattern == "Creates a [] improvement on a specific tile" } }
-            if let claim {
-                if cities[idx].reservedImprovementTile == nil {
-                    cities[idx].reservedImprovementTile = tileForCreatedImprovement(c, claim.param(0))
-                    cities[idx].reservedImprovement = claim.param(0)
-                }
-            } else if cities[idx].reservedImprovementTile != nil {
-                cities[idx].reservedImprovementTile = nil; cities[idx].reservedImprovement = ""
-            }
-        }
         // Unciv `for (city in civInfo.cities) CityTurnManager(city).startTurn()` - each city finishes its
         // construction, picks the next one AND reassigns its citizens before the NEXT city starts. We ran two
         // passes over the cities instead, all the constructions and then all the reassignments, so a later
@@ -410,9 +476,10 @@ extension GameState {
         // turn late. Under --autoplay every civ is played by the AI (playerType AI), the player's included; Unciv's AutoPlay
         // leaves the playerType alone, so it does not move them here.
         if let cj = civIndex(civId), civs[cj].isPlayer, epochsAutoplay || UserSettings.automatedUnitsMoveOnTurnStart {
+            civs[cj].hasMovedAutomatedUnits = true
             if GameState.evlogOn && !civs[cj].isSpectator { hbr("S1.moveOnTurnStart", civId) }
             continueOrders(for: civId)
-        }
+        } else if let cj = civIndex(civId) { civs[cj].hasMovedAutomatedUnits = false }
         removeUntenableTradeRequests(civId)    // Unciv TurnManager.startTurn: requests one side can no longer supply are withdrawn
         notifyPromotableUnits(civId)           // Unciv TurnManager.startTurn: after the units and the trade requests
         checkVictory(winningCivOnly: civId)    // Unciv TurnManager.startTurn → updateWinningCiv: this civ only
@@ -464,21 +531,18 @@ extension GameState {
     /// Yields, growth, production, science, culture, policies, golden ages, healing and worker progress for one civ.
     func processTurn(for civId: Int) {
         defer { if GameState.evlogOn { EvLog.flushProduction() } }   // EVLOG: no PROD_SET left over past the civ's turn
-        guard let ci = civIndex(civId), civs[ci].isAlive else { return }
+        guard let ci = civIndex(civId) else { return }
         // Unciv TurnManager.endTurn archives the notifications and then `if (civInfo.isDefeated() ||
         // civInfo.isSpectator()) return` - a spectator earns no gold, culture or golden age points. Ours ran the
         // whole turn for it and told it "You have entered a Golden Age!" (fresh turn 34).
-        if civs[ci].isSpectator { return }
-        invalidateHappiness(civId)
         // Unciv TurnManager.endTurn: `civInfo.forEachTriggeredUnique(TriggerUponTurnEnd, ignoreCities = true)` first -
         // the nation, founder beliefs, policies, techs, era and global uniques, not the cities' buildings (those fire
         // from each city's own CityTurnManager.endTurn). "Upon ending a turn in a [] tile" is the unit's own, fired in
-        // UnitTurnManager.endTurn; ours fired it here a second time.
-        do {
-            let isTurnEnd: (Unique) -> Bool = { $0.pattern == "upon turn end" }
-            let civPool = civTriggerPool(civId, includeCities: false).filter { $0.conditionals.contains(where: isTurnEnd) }
-            if !civPool.isEmpty { _ = triggerUniques(civPool.map { $0.withoutConditionals(where: isTurnEnd) }, civId: civId, cityId: nil, unitId: nil, triggerText: nil) }
-        }
+        // UnitTurnManager.endTurn; ours fired it here a second time. It comes before the defeated / spectator return,
+        // so a mod's "Gain [1] [Gold] <upon turn end>" pays the spectator and a defeated civ too.
+        if !civs[ci].isAlive || civs[ci].isSpectator { triggerCivTurnUniques(civId, trigger: "upon turn end"); return }
+        invalidateHappiness(civId)
+        triggerCivTurnUniques(civId, trigger: "upon turn end")
 
         // Unciv TurnManager.endTurn reads the empire's stats ONCE, from the stored `statsForNextTurn`, and
         // spends them - culture into policies, gold into the treasury, science into research, faith into
@@ -531,7 +595,7 @@ extension GameState {
                 if va != vb { return va < vb }   // Unciv valueOfPromotionsAndXp
                 return ea.offset < eb.offset
             }.map { $0.element }
-            if ProcessInfo.processInfo.environment["DISBQ"] != nil {
+            if ProcEnv["DISBQ"] != nil {
                 print("DISBE t=\(uncivTurns) \(civs[ci].nation) " + units(of: civId).filter { $0.isMilitary }.map { u in let p = uncivPosition(u.coord); return "\(u.name)@\(p.x),\(p.y):\(map[u.coord]?.ownerCivId == civId):\(valueOfPromotionsAndXp(u)):xp\(u.xp)n\(u.numberOfPromotions ?? -1)" }.joined(separator: " "))
             }
             guard let victim = candidates.first else { break }
@@ -546,7 +610,7 @@ extension GameState {
         // of a turn's income (or of its loss) is dropped rather than carried forward and compounded over the game.
         civs[ci].gold += Double(Int(nextTurnStats.gold))
         goldTrace(civId, Double(Int(nextTurnStats.gold)), caller: "endTurnIncome")
-        if ProcessInfo.processInfo.environment["GOLDCITY"] == civs[ci].nation {
+        if ProcEnv["GOLDCITY"] == civs[ci].nation {
             print("GOLDCITYE t=\(turn) " + cities(of: civId).map { "\($0.name):\(currentCityStats($0.id).total.gold - Double(computeStats(for: $0).maintenance))" }.joined(separator: ",") + " rows=" + statMapForNextTurn(civId).map { "\($0.0):\($0.1.gold)" }.joined(separator: ",") + " next=\(nextTurnStats.gold)")
         }
 
@@ -594,11 +658,12 @@ extension GameState {
         updateHasActiveEnemyMovementPenalty(civId)   // Unciv TurnManager.endTurn:345, right after the diplomacy managers
         // No updateViewableTiles here: Unciv's endTurn has none - the civ sees what its end of turn changed (a spy that
         // set up, an ally's tiles) at its next startTurn (TurnManager.kt:63). Ours refreshed the vision at the end of the
-        // turn, so a spy's city was explored before the round's ranking was recorded (a state comparison, a test game, turn 14: Babylon's
+        // turn, so a spy's city was explored before the round's ranking was recorded (SX dump, scen2 occ turn 14: Babylon's
         // Tiles Explored 124 against 118), and a natural wonder or a meeting it brought into view came a turn early.
         invalidateHappiness(civId)
         resetMilitaryMightCache(civId)   // Unciv TurnManager.endTurn:347, after the diplomacy managers and before updateWinningCiv
         checkVictory(winningCivOnly: civId)   // Unciv TurnManager.endTurn → updateWinningCiv ("Maybe we did something this turn to win"): this civ only
+        if let i = civIndex(civId) { civs[i].lastTurnProcessedWithVersion = .current }   // Unciv TurnManager.endTurn:352, its last line
     }
 
     /// Unciv UnitTurnManager.endTurn: `if (unit.hasMovement() && tile.improvementInProgress != null &&
@@ -646,11 +711,19 @@ extension GameState {
     /// Unciv TurnManager.endTurn: up to 3 promotable units are listed one by one, more collapse into a single count.
     func notifyPromotableUnits(_ civId: Int) {
         // Unciv runs this for every civ; addNotification drops what an AI civ is told
-        let promotable = units.filter { $0.civId == civId && promotionsAvailable($0) > 0 && !availablePromotions(for: $0).isEmpty }
-        if promotable.count <= 3 {
+        let promotable = units.filter { $0.civId == civId && canBePromoted($0) }
+        // Unciv 4.22.16 TurnManager.startTurn (e3f6bd43e): with "Automatically choose promotions" at "For all units",
+        // every promotable unit of this civ - AI, barbarian and player alike, the list taken before the first pick - is
+        // promoted by NextTurnAutomation.applyPromotions instead of being announced
+        if UserSettings.automaticPromotions == "ForAllUnits" {
+            for u in promotable { applyPromotions(u.id) }
+        } else if promotable.count <= 3 {
             for u in promotable { notify(civId, "[\(uncivDisplayName(u))] can be promoted!", category: .Units, icons: [u.name], actions: [.unit(u.coord, u.id), .promoteUnit(u.customName ?? u.name, u.coord, u.id)]) }
         } else {
             notify(civId, "[\(promotable.count)] units can be promoted!", category: .Units, icons: ["UnitActionIcons/Promote"], actions: promotable.map { .unit($0.coord, $0.id) })
         }
     }
 }
+
+/// Only `--simulate-selftest` reads debugSimulatedPlayerTurns: the player's own simulations do not count them
+private let countsSimulatedPlayerTurns = ProcessInfo.processInfo.arguments.contains("--simulate-selftest")

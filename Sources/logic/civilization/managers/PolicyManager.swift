@@ -47,12 +47,21 @@ extension GameState {
         guard civ.openBranches.contains(branchName) else { return false }
         if policy.isBranchCompletion { return false }
         if !policy.requires.allSatisfy({ civ.policies.contains($0) }) { return false }
-        _ = branch
+        // Unciv PolicyManager.isAdoptable(checkEra = true) (PolicyManager.kt:226): `eras[policy.branch.era].eraNumber >
+        // civInfo.getEraNumber()` holds for a branch's policies too - DeCiv-Redux's Children of Rust start with the
+        // Neofeudal Collectivism adopted and may not take its policies before that era
+        if civEraNumberForPolicies(civ) < rs.eraIndex(branch.era) { return false }
         // Unciv PolicyManager.isAdoptable: "Only available" conditionals and "Unavailable"
         let ctx = UniqueContext(civId: civ.id)
         if policy.uniqueObjects.contains(where: { $0.pattern == "Only available" && !conditionalsHold($0, ctx) }) { return false }
         if policy.uniqueObjects.contains(where: { $0.pattern == "Unavailable" && conditionalsHold($0, ctx) }) { return false }
         return true
+    }
+
+    /// Unciv `civInfo.getEraNumber()` as PolicyManager.isAdoptable reads it: TechManager's blank Era() (-1) until a tech is known
+    func civEraNumberForPolicies(_ civ: Civilization) -> Int {
+        let known = civ.isBarbarian ? Set(civ.transientTechs) : civ.techs
+        return known.isEmpty ? -1 : rs.eraIndex(civ.eraName)
     }
 
     func canOpenBranch(_ civ: Civilization, _ branch: PolicyBranch) -> Bool {
@@ -61,8 +70,7 @@ extension GameState {
         // with no researched tech still has TechManager's blank Era() (eraNumber -1: updateEra returns at once while
         // researchedTechnologies is empty) - so a major popping a culture ruin while its starting units are placed,
         // before addCivTechs, cannot adopt anything and the culture does not raise shouldOpenPolicyPicker
-        let known = civ.isBarbarian ? Set(civ.transientTechs) : civ.techs
-        if (known.isEmpty ? -1 : rs.eraIndex(civ.eraName)) < rs.eraIndex(branch.era) { return false }
+        if civEraNumberForPolicies(civ) < rs.eraIndex(branch.era) { return false }
         // "Only available <before adopting [X]>" exclusive branches
         let ctx = UniqueContext(civId: civ.id)
         for u in branch.uniqueObjects where u.pattern == "Only available" { if !conditionalsHold(u, ctx) { return false } }
@@ -127,6 +135,12 @@ extension GameState {
             payForPolicy(i)
             civs[i].policies.insert(b)          // marks "adopted branch" for counting/prereqs
             if GameState.evlogOn { ev(civId, "POLICY", EvLog.name(b)) }   // EVLOG: Unciv adoptedPolicies.add(branch)
+            // Unciv PolicyManager.adopt (kt:258-263): a branch is a Policy whose `branch` is itself, so the completion check
+            // runs for it too - `branch.policies.count { isAdopted } == branch.policies.size - 1` holds at once for a branch
+            // whose only member is its completion (RekMOD's Ideology), adopted before the branch's own triggers
+            if let done = def.completion, def.regularPolicies.allSatisfy({ civs[i].policies.contains($0.name) }), !civs[i].policies.contains(done.name) {
+                adopt(civId: civId, policy: done.name, branchCompletion: true)
+            }
             triggerUniques(def.uniqueObjects, civId: civId, cityId: nil, triggerText: "due to adopting [\(b)]", sourcePolicy: b)
             triggerConditionalUniques(civId: civId, triggerText: "due to adopting [\(b)]") { $0.pattern == "upon adopting []" && $0.param(0) == b }
             updateCivResources(civId)   // Unciv PolicyManager.kt:279 - a PolicyBranch IS a Policy there, so opening one runs this too

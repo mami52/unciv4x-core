@@ -2,7 +2,7 @@
 
 Unciv 4X, AiArt LTD.
 
-This repository contains Covered Software derived from **Unciv 4.22.1**
+This repository contains Covered Software derived from **Unciv** (currently following 5.0.1; first published from 4.22.1)
 (https://github.com/yairm210/Unciv), Copyright Yair Morgenstern and the Unciv contributors,
 licensed under the Mozilla Public License 2.0.
 

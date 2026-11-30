@@ -28,34 +28,37 @@ final class Translations {
     private var loadedLanguage: String? = nil
 
     /// All languages that have a bundled translation file, plus their completion percentage (completionPercentages.properties).
-    private(set) lazy var percentages: [String: Int] = {
-        var out: [String: Int] = [:]
+    /// Unciv 5.0.1 (4c2f855e7) TranslationFileReader.readLanguagePercentages: each value a CompletionPercentage ("99.9",
+    /// or the old whole "98"); a line whose value does not parse puts nothing in the map, so that language has no row.
+    private(set) lazy var percentages: [String: CompletionPercentage] = {
+        var out: [String: CompletionPercentage] = [:]
         if let url = Bundle.main.url(forResource: "completionPercentages", withExtension: "properties", subdirectory: Translations.directory),
            let text = try? String(contentsOf: url, encoding: .utf8) {
-            for (k, v) in Translations.parseProperties(text) { out[k] = Int(v.trimmingCharacters(in: .whitespaces)) ?? 0 }
+            // `line.split(keyValueSeparator)` with no limit: the value is what stands before a second " = "
+            for (k, v) in Translations.parseProperties(text) { if let p = CompletionPercentage.parse(v.components(separatedBy: " = ")[0]) { out[k] = p } }
         }
         return out
     }()
     /// Unciv Translations.percentCompleteOfLanguages: readLanguagePercentages fills a java.util.HashMap from
     /// completionPercentages.properties, so its keys iterate in Java bucket order - the order LanguageTable's
-    /// stable sort starts from.
+    /// stable sort starts from. (5.0.1, 4c2f855e7: `HashMap<String, CompletionPercentage>(50)`, a table of 64.)
     private(set) lazy var percentageLanguages: [String] = {
         guard let url = Bundle.main.url(forResource: "completionPercentages", withExtension: "properties", subdirectory: Translations.directory),
               let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
         var keys: [String] = []
-        for (k, _) in Translations.parseProperties(text) where !keys.contains(k) { keys.append(k) }
-        return javaHashMapOrder(keys)
+        for (k, _) in Translations.parseProperties(text) where percentages[k] != nil && !keys.contains(k) { keys.append(k) }
+        return javaHashMapOrder(keys, tableLength: 64)
     }()
     /// Unciv LanguageTable.addLanguageTables: the rows come only from percentCompleteOfLanguages
     /// (TranslationFileReader.readLanguagePercentages), never from the bundled files, so template.properties is no language.
     private(set) lazy var languages: [String] = {
         var names = Array(percentages.keys)
         if !names.contains(Translations.englishName) { names.append(Translations.englishName) }
-        return names.sorted { (percentages[$0] ?? 0, $1) > (percentages[$1] ?? 0, $0) }
+        return names.sorted { (percentages[$0]?.tenths ?? 0, $1) > (percentages[$1]?.tenths ?? 0, $0) }
     }()
-    /// Unciv LanguageTable.addLanguageTables: `LanguageTable(it.key, if (it.key == Constants.english) 100 else it.value)` -
-    /// English always reads 100%.
-    func percentComplete(_ language: String) -> Int { language == Translations.englishName ? 100 : (percentages[language] ?? 0) }
+    /// Unciv LanguageTable.addLanguageTables: `LanguageTable(it.key, if (it.key == Constants.english)
+    /// CompletionPercentage.COMPLETE else it.value)` - English always reads 100%.
+    func percentComplete(_ language: String) -> CompletionPercentage { language == Translations.englishName ? .complete : (percentages[language] ?? .zero) }
 
     // MARK: loading
 
@@ -78,12 +81,23 @@ final class Translations {
             // Unciv's generated files keep untranslated keys with an empty value; those fall back to English.
             entries[Translations.hashKey(k)] = Entry(original: k, value: v)
         }
+        // Unciv 4.22.13 TranslationFileReader.read (9b9f4b00b): "TFW avoids offering the template for UniqueType.Comment, so
+        // we can hardcode this" - `translations[UniqueType.Comment.text] = "[comment]"` in every language's file read
+        // (the files carry no "Comment [comment]" key since then)
+        let comment = "Comment [comment]"
+        entries[Translations.hashKey(comment)] = Entry(original: comment, value: "[comment]")
     }
 
     /// Epochs' own (non-Unciv) strings for the current language, used when the Unciv file has no entry.
     func setFallback(_ dict: [String: String]) {
         fallback = [:]
         for (k, v) in dict { fallback[Translations.hashKey(k)] = Entry(original: k, value: v) }
+    }
+
+    /// Strings that replace the language file's own entry (L10n.turkishOverUnciv): written over the loaded entries, so they
+    /// win over Unciv's translation; the active mods' translations still come first.
+    func setOverrides(_ dict: [String: String]) {
+        for (k, v) in dict { entries[Translations.hashKey(k)] = Entry(original: k, value: v) }
     }
 
     /// Unciv tryReadTranslationForLanguage: the mods' files are read with the base one - each mod's entries kept apart
@@ -127,7 +141,7 @@ final class Translations {
     /// Epochs' own strings is printed once, as `MISSINGTR <kind>\t<key>\t<text>` - `ph` a placeholder key (`[]` for each parameter), `word` a plain one,
     /// the text the one tr() was asked to translate. Keys with no letter (numbers, icons) are left out. Without the
     /// variable nothing is looked up twice and nothing is printed.
-    static let logMissing = ProcessInfo.processInfo.environment["EPOCHS_LOG_MISSING_TR"] == "1"
+    static let logMissing = ProcEnv["EPOCHS_LOG_MISSING_TR"] == "1"
     private static let missingLock = NSLock()
     nonisolated(unsafe) private static var missingSeen = Set<String>()
     private func noteMissing(_ kind: String, _ key: String, _ text: String) {
@@ -197,45 +211,51 @@ final class Translations {
 
     // MARK: String.tr()
 
-    func tr(_ text: String) -> String {
+    /// `hideIcons` / `hideStats`: Unciv's tr(hideIcons, hideStats) - false puts a ruleset object's FontRulesetIcons
+    /// character (or a stat's font character) before its name, wherever a single word is translated (translateIndividualWord,
+    /// Translations.kt:445-464), placeholder parameters and curly parts included. Ours defaults to hiding both: the screens
+    /// ask for the icons where they draw them (L(_:icons:) / FontRulesetIcons.showing)
+    func tr(_ text: String, hideIcons: Bool = true, hideStats: Bool = true) -> String {
         // Unciv's tr() never short-circuits: even with no translation entry it still strips the square and
         // curly brackets, which is what makes "Buy for [1500] gold" read as "Buy for 1500 gold" in English.
-        if Translations.hasPointy(text) { return translateConditionals(text) }
+        let o = (hideIcons, hideStats)
+        if Translations.hasPointy(text) { return translateConditionals(text, o) }
         let sq = text.firstIndex(of: "["), cu = text.firstIndex(of: "{")
-        if let s = sq, cu == nil || cu! > s { return translatePlaceholders(text) }
-        if let c = cu, sq == nil || sq! > c { return translateCurly(text) }
-        return translateIndividualWord(text)
+        if let s = sq, cu == nil || cu! > s { return translatePlaceholders(text, o) }
+        if let c = cu, sq == nil || sq! > c { return translateCurly(text, o) }
+        return translateIndividualWord(text, o)
     }
+    private typealias IconOptions = (hideIcons: Bool, hideStats: Bool)
 
-    private func translateCurly(_ text: String) -> String {
+    private func translateCurly(_ text: String, _ o: IconOptions) -> String {
         var out = ""; var cur = ""; var inside = false
         for ch in text {
             if ch == "{" && !inside { inside = true; cur = "" }
-            else if ch == "}" && inside { inside = false; out += tr(cur) }
+            else if ch == "}" && inside { inside = false; out += tr(cur, hideIcons: o.hideIcons, hideStats: o.hideStats) }
             else if inside { cur.append(ch) } else { out.append(ch) }
         }
         if inside { out += "{" + cur }
         return out
     }
 
-    private func translatePlaceholders(_ text: String) -> String {
+    private func translatePlaceholders(_ text: String, _ o: IconOptions) -> String {
         let key = Translations.placeholderText(text)
         let terms = Translations.placeholderParameters(text)
         guard let e = entry(key) else {
             if Translations.logMissing { noteMissing("ph", key, text) }
             // No translation: still translate the parameters (Unciv keeps the English template).
             var out = text
-            for t in terms { out = out.replacingOccurrences(of: "[\(t)]", with: tr(t)) }
+            for t in terms { out = out.replacingOccurrences(of: "[\(t)]", with: tr(t, hideIcons: o.hideIcons, hideStats: o.hideStats)) }
             return out
         }
         let names = Translations.placeholderParameters(e.original)
         guard names.count == terms.count else { return text }
         var out = e.value
-        for i in terms.indices { out = out.replacingOccurrences(of: "[\(names[i])]", with: tr(terms[i])) }
+        for i in terms.indices { out = out.replacingOccurrences(of: "[\(names[i])]", with: tr(terms[i], hideIcons: o.hideIcons, hideStats: o.hideStats)) }
         return out
     }
 
-    private func translateConditionals(_ text: String) -> String {
+    private func translateConditionals(_ text: String, _ o: IconOptions) -> String {
         let order = Translations.conditionals(conditionalOrder).map { Translations.placeholderText($0) }
         var priority: [String: Int] = [:]
         for (i, k) in order.enumerated() where priority[k] == nil { priority[k] = i }
@@ -249,9 +269,9 @@ final class Translations {
                 let pa = priority[a.0] ?? Int.max, pb = priority[b.0] ?? Int.max
                 return pa != pb ? pa < pb : a.2 < b.2
             }
-            .map { "<" + tr($0.1) + ">" }
+            .map { "<" + tr($0.1, hideIcons: o.hideIcons, hideStats: o.hideStats) + ">" }
             .map { String($0.dropFirst().dropLast()) }
-        let base = tr(Translations.removeConditionals(text))
+        let base = tr(Translations.removeConditionals(text), hideIcons: o.hideIcons, hideStats: o.hideStats)
         var parts: [String] = []
         if conditionalsAfterUnique { parts.append(base); parts += conds }
         else { parts += conds; parts.append(shouldCapitalize ? base.prefix(1).lowercased() + base.dropFirst() : base) }
@@ -260,25 +280,39 @@ final class Translations {
         return full
     }
 
-    private func translateIndividualWord(_ text: String) -> String {
+    private func translateIndividualWord(_ text: String, _ o: IconOptions = (true, true)) -> String {
         if Translations.isStats(text) { return Translations.translateStats(text, tr: { self.translateIndividualWord($0) }) }   // Unciv Stats.isStats → stats.toString()
         // Unciv: getText() returns the text itself when untranslated, and the digit regex still runs on it.
         let found = entry(text)
         if found == nil && Translations.logMissing { noteMissing("word", text, text) }
-        return Translations.formatDigitRuns(found?.value ?? text, language: language)
+        let translation = Translations.formatDigitRuns(found?.value ?? text, language: language)
+        // `if (!hideStatIcons && stat != null) return stat.character + translation`, then
+        // `if (!hideIcons && FontRulesetIcons.rulesetObjectNameToChar.containsKey(this)) return char + translation`
+        if !o.hideStats, let ch = Translations.statIcons[text] { return ch + translation }
+        if !o.hideIcons, let ch = FontRulesetIcons.character(for: text) { return String(ch) + translation }
+        return translation
     }
     static let statNames = ["Production", "Food", "Gold", "Science", "Culture", "Happiness", "Faith"]
-    /// Unciv Stats.isStats: "+3 Culture" / "+1 Production, -1 Food" (every value signed).
+    /// Unciv Stats.isStats: "+3 Culture" / "+1 Production, -1 Food" (every value signed). A stat name may carry its icon
+    /// in front ("+500 ¤Gold", Stats.toString as the natural-wonder notification wrote it before 4.22.18 - 15aa902e7 writes
+    /// toStringForNotifications, "+500 Gold" - and as saves made before then still hold it): Unciv's isStats refuses that and
+    /// the player read "Gold" in English in every language; ours takes it as the same stats (statName drops the icon).
     static func isStats(_ s: String) -> Bool {
         guard let first = s.first, first == "+" || first == "-" else { return false }
         return s.components(separatedBy: ", ").allSatisfy { part in
             let bits = part.split(separator: " ", maxSplits: 1).map(String.init)
             guard bits.count == 2, let f = bits[0].first, f == "+" || f == "-", Int(bits[0].dropFirst()) != nil else { return false }
-            return statNames.contains(bits[1])
+            return statName(bits[1]) != nil
         }
     }
-    /// Unciv's font characters for the stats, which mapFontIcons turns into emoji.
-    static let statIcons: [String: String] = ["Production": "⚒", "Food": "⁂", "Gold": "¤", "Science": "⍾", "Culture": "♪", "Happiness": "⌣", "Faith": "☮"]
+    /// The stat a stats string's name part names, with or without the stat's icon in front
+    static func statName(_ s: String) -> String? {
+        if statNames.contains(s) { return s }
+        return statIcons.first { s == $0.value + $0.key }?.key
+    }
+    /// Unciv Stat.character (Stat.kt:17-23, Fonts.kt:125-131): the font characters for the stats - Production is Fonts.production
+    /// '⚙', not '⚒' (Fonts.greatEngineer), which drew "+2 Production" with the Great Engineer's hammer
+    static let statIcons: [String: String] = ["Production": "⚙", "Food": "⁂", "Gold": "¤", "Science": "⍾", "Culture": "♪", "Happiness": "⌣", "Faith": "☮"]
 
     /// Unciv translateIndividualWord: a stats string is parsed and re-stringified, so it comes back in the
     /// canonical stat order with duplicates summed, zeroes dropped, and each name carrying its icon.
@@ -286,8 +320,8 @@ final class Translations {
         var amounts: [String: Int] = [:]
         for part in s.components(separatedBy: ", ") {
             let bits = part.split(separator: " ", maxSplits: 1).map(String.init)
-            guard bits.count == 2, let v = Int(bits[0]) else { continue }
-            amounts[bits[1], default: 0] += v
+            guard bits.count == 2, let v = Int(bits[0]), let name = statName(bits[1]) else { continue }
+            amounts[name, default: 0] += v
         }
         return statNames.compactMap { name -> String? in
             guard let v = amounts[name], v != 0 else { return nil }
@@ -316,11 +350,17 @@ final class Translations {
 extension String {
     /// Unciv `String.tr()`.
     var tr: String { Translations.mapFontIcons(Translations.shared.tr(self)) }
-    /// Unciv `fillPlaceholders`: replace each `[x]` in order with the given values.
-    func fillPlaceholders(_ values: String...) -> String {
-        let names = Translations.placeholderParameters(self)
-        var out = self
-        for (i, v) in values.enumerated() where i < names.count { out = out.replacingOccurrences(of: "[\(names[i])]", with: v) }
-        return out
+    /// Unciv `fillPlaceholders` (Translations.kt:521-531): every `[...]` (squareBraceRegex) becomes "[]", then the first
+    /// "[]" is filled with "[value]" for each value in turn. Unciv throws when there are fewer values than placeholders;
+    /// ours leaves the rest "[]".
+    func fillPlaceholders(_ values: String...) -> String { Translations.fillPlaceholders(self, values) }
+}
+
+extension Translations {
+    /// String.fillPlaceholders with the values as an array
+    static func fillPlaceholders(_ text: String, _ values: [String]) -> String {
+        var filled = text.replacingOccurrences(of: #"\[[^\]]*\]"#, with: "[]", options: .regularExpression)
+        for v in values { if let r = filled.range(of: "[]") { filled.replaceSubrange(r, with: "[\(v)]") } }
+        return filled
     }
 }

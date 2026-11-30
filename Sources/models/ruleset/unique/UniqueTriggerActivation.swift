@@ -8,20 +8,26 @@ extension GameState {
     /// Unciv Civilization.forEachTriggeredUnique (+ City.forEachLocalTriggeredUnique when a city is given, + the unit's
     /// own triggered uniques when a unit is given - Unciv runs that second pass for the founding, conquering and
     /// improvement triggers): every unique carrying a trigger conditional that `matches`, activated with that
-    /// conditional stripped.
+    /// conditional stripped. `unitUniques: false` - the unit is only the one the effects act on: Unciv's
+    /// TriggerUponGainingUnit (UnitManager.kt:124) and TriggerUponExpendingUnit (MapUnit.kt:983) walk
+    /// `civInfo.forEachTriggeredUnique` alone, never the unit's own uniques.
     @discardableResult
-    func triggerConditionalUniques(civId: Int, cityId: Int? = nil, unitId: Int? = nil, triggerText: String? = nil, matches: (Unique) -> Bool) -> Bool {
+    /// `ghost`: the unit is a MapUnit an upgrade has destroyed, still in Unciv's hands (see HeldUnit) - in place of `unitId`.
+    /// `conditionState`: the state the uniques' other conditionals are judged on, when the caller is not the one the
+    /// effects act on - TriggerUponExpendingUnit walks `civ.forEachTriggeredUnique` with its default `civ.state`
+    /// (MapUnit.kt:979) and only then triggers on the unit.
+    func triggerConditionalUniques(civId: Int, cityId: Int? = nil, unitId: Int? = nil, ghost: HeldUnit? = nil, unitUniques: Bool = true, triggerText: String? = nil, conditionState: UniqueContext? = nil, matches: (Unique) -> Bool) -> Bool {
         let city = cityId.flatMap { self.city($0) }
-        let unit = unitId.flatMap { self.unit($0) }
+        let unit = ghost.flatMap { heldUnit($0) } ?? unitId.flatMap { self.unit($0) }
         var pool = civTriggerPool(civId, includeCities: true)
         // City.forEachLocalTriggeredUnique: the city's built buildings' LOCAL uniques (again - the civ pass above
         // already walked all of them) and its religion's.
         if let c = city { pool += uniqueMapAllUniques(builtBuildingUniques(c)).filter { $0.isLocalEffect } + religionUniques(for: c) }
-        if let u = unit { pool += u.promotionUniques }
-        let state = triggerCallerContext(civId: civId, city: city, unit: unit)
+        if unitUniques, let u = unit { pool += u.promotionUniques }
+        let state = conditionState ?? triggerCallerContext(civId: civId, city: city, unit: unit)
         let triggered = multiplied(pool.filter { $0.conditionals.contains(where: matches) }, state).map { $0.withoutConditionals(where: matches) }
         guard !triggered.isEmpty else { return false }
-        return triggerUniques(triggered, civId: civId, cityId: cityId, unitId: unitId, triggerText: triggerText)
+        return triggerUniques(triggered, civId: civId, cityId: cityId, unitId: ghost == nil ? unitId : nil, ghost: ghost, triggerText: triggerText, conditionState: conditionState)
     }
 
     /// Unciv MapUnit.getTriggeredUniques + triggerUnique(unique, unit): the unit's OWN uniques only (`tempUniquesMap`:
@@ -52,6 +58,21 @@ extension GameState {
         return UniqueContext(civId: civId)
     }
 
+    /// Unciv 4.22.15 OneTimeUnitUpgrade / OneTimeUnitSpecialUpgrade: `unit.upgrade.getUpgradesOfKind(isSpecial).filter {
+    /// canPerformUpgrade(it, isFree = true) }.minByOrNull { cost }` (4.22.1's getFreeUpgradeAction / getAncientRuinsUpgradeAction,
+    /// same result: AvailableForFree = valid ignoring tech/policy/era/wonder requirements and resources): the ruins-like target alone when special and the unit has one, else its
+    /// "Can upgrade to" targets and then upgradesTo - each the civ's own version, valid ignoring requirements and
+    /// resources; the cheapest wins (minBy: the first of equals). nil when there is no action.
+    func freeUpgradeTarget(_ uu: Unit, special isSpecial: Bool) -> UnitDef? {
+        let state = UniqueContext(civId: uu.civId, unit: uu, tile: map[uu.coord])
+        let special = isSpecial
+            ? uu.def.uniqueObjects.first(where: { $0.pattern == "May upgrade to [] through ruins-like effects" && conditionalsHold($0, state) }).flatMap { rs.units[$0.param(0)] }
+            : nil
+        let candidates = (special.map { [equivalentUnit(uu.civId, $0)] } ?? upgradeOptions(uu))
+            .filter { unitCanUpgrade(uu, to: $0, ignoreRequirements: true, ignoreResources: true) }
+        return candidates.min(by: { $0.cost < $1.cost })
+    }
+
     /// Unciv TileMap.getTilesAtDistance: the ring in Unciv's own order (the centre for 0).
     private func uncivTilesAtDistance(_ c: HexCoord, _ d: Int) -> [HexCoord] {
         if d <= 0 { return [c] }
@@ -77,6 +98,7 @@ extension GameState {
         guard let target = cityToAddTo, let placed = spawnUnit(unit.name, civId: civId, at: target.coord) else { return nil }
         if unit.isGreatPerson {
             notify(civId, "A [\(unit.name)] has been born in [\(target.name)]!", category: .General, icons: [unit.name], actions: [.unit(placed.coord, placed.id)])   // MapUnitAction(placedUnit)
+            greatPersonBornQuests()   // Unciv 5.0.1 (78f4b2744): every alive city-state handles its individual quests
         }
         return placed
     }
@@ -101,7 +123,7 @@ extension GameState {
         }
         guard let idx = cityIndex(city.id) else { return }
         switch name {
-        case "Production": cities[idx].productionStored += Double(amount)   // cityConstructions.addProductionPoints
+        case "Production": addProductionPoints(cityIndex: idx, amount)   // cityConstructions.addProductionPoints
         case "Food", "Stored Food": cities[idx].foodStored += Double(amount)
         default: addGameResource(city.civId, name, amount)
         }
@@ -122,7 +144,13 @@ extension GameState {
     /// the ruins lottery): a trigger whose Unciv `getTriggerFunction` returns null, or whose function returns false,
     /// counts as not applied.
     @discardableResult
-    func triggerUniques(_ uniques: [Unique], civId: Int, cityId: Int?, unitId: Int? = nil, notification: String? = nil, triggerText: String? = nil, sourceTech: String? = nil, sourcePolicy: String? = nil, tile: HexCoord? = nil) -> Bool {
+    /// `ghost`: Unciv's `unit` is a MapUnit an upgrade has destroyed (see HeldUnit), given in place of `unitId`: its
+    /// state for the conditionals, its tile and its random seed, and the effects on the unit change that destroyed object
+    /// as Unciv's change it (heal, damage, XP, movement, statuses, promotions, destroy; an upgrade is announced but does
+    /// nothing - performUpgrade returns at once for a destroyed unit). Ours aimed them at no unit and counted them not fired.
+    /// `conditionState`: the caller's state for the conditionals check (Unciv checks them before calling triggerUnique),
+    /// when it is not the state of the city / unit the effects act on.
+    func triggerUniques(_ uniques: [Unique], civId: Int, cityId: Int?, unitId: Int? = nil, ghost: HeldUnit? = nil, notification: String? = nil, triggerText: String? = nil, sourceTech: String? = nil, sourcePolicy: String? = nil, tile: HexCoord? = nil, conditionState: UniqueContext? = nil) -> Bool {
         guard let ci = civIndex(civId) else { return false }
         var fired = false
         /// Unciv getNotificationText: the caller's notification (ruins text, placeholders filled), else the effect text
@@ -141,7 +169,10 @@ extension GameState {
         // Unciv getTriggerFunction(unique, civInfo, city, unit, tile = city?.getCenterTile() ?: unit?.currentTile) - or
         // the caller's own tile, as GameStarter's `triggerUnique(unique, civ, tile = startingLocation)`
         let explicitCity: City? = cityId.flatMap { self.city($0) }
-        let triggerUnit: Unit? = unitId.flatMap { self.unit($0) }
+        var unitId = ghost == nil ? unitId : nil
+        var ghost = ghost
+        if let g = ghost, isLive(g) { unitId = g.id; ghost = nil }   // a held unit no upgrade has replaced is the live one
+        var triggerUnit: Unit? = ghost.flatMap { heldUnit($0) } ?? unitId.flatMap { self.unit($0) }
         let triggerTile: HexCoord? = tile ?? explicitCity?.coord ?? triggerUnit?.coord
         // relevantCity = city ?: tile?.getCity(); chosenCity = relevantCity ?: the capital
         let relevantCity: City? = explicitCity ?? triggerTile.flatMap { owningCity($0) }
@@ -152,7 +183,17 @@ extension GameState {
         var ctx = triggerCallerContext(civId: civId, city: explicitCity, unit: triggerUnit)
         ctx.sourceTech = sourceTech; ctx.sourcePolicy = sourcePolicy
         func speedModified(_ u: Unique) -> Bool { u.conditionals.contains { $0.pattern == "(modified by game speed)" } }
+        let count0 = unitId.map { upgradeCount($0) }
         for u in uniques {
+            // An earlier effect here has upgraded the unit away ("[This Unit] upgrades for free"): Unciv's caller goes on
+            // triggering the rest on the destroyed MapUnit it holds
+            if let uid = unitId, let n0 = count0, let g = upgradeGhost(uid, since: n0) { unitId = nil; ghost = g }
+            // the destroyed MapUnit as the effects before this one have left it
+            if let g = ghost, let now = heldUnit(g) {
+                triggerUnit = now
+                ctx = triggerCallerContext(civId: civId, city: explicitCity, unit: now)
+                ctx.sourceTech = sourceTech; ctx.sourcePolicy = sourcePolicy
+            }
             // Unciv: the `<for [n] turns>` modifier turns the unique into a TemporaryUnique, whatever else it says -
             // conditionalsApply lets a timed unique through, and its other conditionals are judged on the stored copy.
             if let turns = u.timedTurns {
@@ -164,24 +205,34 @@ extension GameState {
                 continue
             }
             // Unciv's callers check the conditionals against their own state before triggering; ours hand the lists over.
-            guard conditionalsHold(u, ctx) else { continue }
+            guard conditionalsHold(u, conditionState ?? ctx) else { continue }
             var ok = true
             switch u.pattern {
-            case "Triggers a [] event": ok = triggerEvent(u.param(0), civId: civId, unitId: unitId, triggerUniqueText: u.text)
+            case "Triggers a [] event": ok = triggerEvent(u.param(0), civId: civId, unitId: unitId, triggerUniqueText: u.uncivText, context: ctx)
             case "Mark tutorial [] complete": Tutorial.markTaskDone(u.param(0))
             case "Play [] sound":
-                // Unciv PlaySound: `if (civInfo.isAIOrAutoPlaying()) return null` (or an empty / unknown sound);
-                // for a human it plays and counts as having had an effect. The sound itself is not part of the game.
-                if isAIOrAutoPlaying(civs[ci].id) || u.param(0).isEmpty { ok = false }
+                // Unciv PlaySound: `if (civInfo.isAIOrAutoPlaying()) return null`, an empty name too, and
+                // `SoundPlayer.get(sound) ?: return null` - a sound no folder has counts as no effect (a ruin whose only
+                // effect it is gives nothing). Otherwise it plays, wherever the trigger came from, and counts as an effect.
+                // Ours checked no file, and played the sound only for a ruin (UnitTurnManager).
+                let soundName = u.param(0)
+                if isAIOrAutoPlaying(civs[ci].id) || soundName.isEmpty || !GameState.soundFileExists(soundName) { ok = false }
+                else { DispatchQueue.main.async { Audio.shared.play(soundName) } }   // SoundPlayer.play posts to the GL thread
+            case "Every major Civilization gains a spy once a civilization enters this era":
+                // Unciv OneTimeGlobalSpiesWhenEnteringEra: a major civ with espionage on; the spies are earned for the
+                // civ's CURRENT era (`civInfo.getEra().name`), whichever era's unique fired it
+                guard civs[ci].isMajor, espionageEnabled else { ok = false; break }
+                grantGlobalEraSpies(enteredBy: civId, era: civs[ci].eraName)
             case "Comment []":
                 ok = false   // not triggerable: getTriggerFunction returns null
             case "Choose a music track for [], [], []":
-                // Unciv UniqueTriggerActivation.ChooseMusic: skipped for AI / autoplay; like Unciv, suffixes and flags both come from the second parameter.
+                // Unciv UniqueTriggerActivation.ChooseMusic: skipped for AI / autoplay; suffixes from the second parameter,
+                // flags from the third (4.22.17, afaf4413c #15916 - before, both came from the second).
                 guard !isAIOrAutoPlaying(civs[ci].id) else { ok = false; break }
                 let prefix = u.param(0).lowercased() == "this civ" ? civs[ci].nation : u.param(0)
                 let parts = u.param(1).split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
                 var flags: MusicTrackChooserFlags = []
-                for part in parts {
+                for part in u.param(2).split(separator: ",", omittingEmptySubsequences: false).map({ $0.trimmingCharacters(in: .whitespaces) }) {
                     switch part.lowercased() {
                     case "prefixmustmatch": flags.insert(.prefixMustMatch)
                     case "suffixmustmatch": flags.insert(.suffixMustMatch)
@@ -242,14 +293,14 @@ extension GameState {
                 }
                 guard let anchor = relevantCity ?? cities(of: civId).first else { ok = false; break }
                 var placed = 0
-                for _ in 0..<actualAmount where spawnUnit(base.name, civId: barbId, at: anchor.coord) != nil { placed += 1 }   // the BASE unit, as TileMap.placeUnitNearTile gets it
+                for _ in 0..<actualAmount where spawnUnit(base.name, civId: barbId, at: anchor.coord, fireGainTriggers: false) != nil { placed += 1 }   // the BASE unit, as TileMap.placeUnitNearTile gets it
                 guard placed > 0 else { ok = false; break }
                 say(single ? "[1] [\(civUnit.name)] has rebelled against us!" : "[\(placed)] [\(civUnit.name)] unit(s) have rebelled against us!", ["\(placed)", civUnit.name], category: .Units, icons: [civUnit.name], coord: anchor.coord)
             case "Free [] found in the ruins":   // Unciv OneTimeFreeUnitRuins
                 guard let base = rs.units[u.param(0)] else { ok = false; break }
                 var civUnit = equivalentUnit(civId, base)
                 if isBarredCityFounder(civUnit, civId: civId) {
-                    guard let replacement = rs.units.values.sorted(by: { $0.name < $1.name }).first(where: { $0.uniqueObjects.contains { $0.pattern == "Can build [] improvements on tiles" && $0.param(0) == "Land" } }) else { ok = false; break }
+                    guard let replacement = rs.unitOrder.lazy.compactMap({ self.rs.units[$0] }).first(where: { $0.uniqueObjects.contains { $0.pattern == "Can build [] improvements on tiles" && $0.param(0) == "Land" } }) else { ok = false; break }
                     civUnit = equivalentUnit(civId, replacement)
                 }
                 let placingTile: HexCoord?
@@ -267,27 +318,31 @@ extension GameState {
                 civs[ci].freePolicies += 1; say("You may choose a free Policy", category: .General, icons: ["Culture"], actions: [.policy("")])   // PolicyAction()
             case "[] Free Social Policies":
                 guard !civs[ci].isSpectator else { ok = false; break }
-                civs[ci].freePolicies += u.int(0); say("You may choose [\(u.int(0))] free Policies", category: .General, icons: ["Culture"])
+                civs[ci].freePolicies += u.int(0); say("You may choose [\(u.int(0))] free Policies", category: .General, icons: ["Culture"], actions: [.policy("")])   // PolicyAction()
             case "Adopt []":   // Unciv OneTimeAdoptPolicyOrBelief
                 let name = u.param(0)
                 let isBranch = rs.policyBranches.contains { $0.name == name }
                 if (rs.policies[name] != nil || isBranch) && !civs[ci].policies.contains(name) {
                     civs[ci].freePolicies += 1   // Unciv: a free policy pays for policies.adopt(policy)
-                    if isBranch { adopt(civId: civId, branch: name) } else { adopt(civId: civId, policy: name) }
-                    say("You gain the [\(name)] Policy", [name], category: .General, icons: ["Culture"])
+                    // PolicyManager.adopt (PolicyManager.kt:241-283) checks nothing: an "Unavailable" branch or one of a later
+                    // era is adopted all the same (RekMOD's Center of Progress: "Adopt [Ideology]")
+                    if isBranch { adopt(civId: civId, branch: name, ignoringRequirements: true) } else { adopt(civId: civId, policy: name, ignoringRequirements: true) }
+                    say("You gain the [\(name)] Policy", [name], category: .General, icons: ["Culture"], actions: [.policy(name)])   // PolicyAction(name)
                 } else if let belief = rs.beliefs[name], civs[ci].pantheonBelief != nil || civs[ci].religionName != nil,
                           !civs[ci].religionBeliefs.contains(name), civs[ci].pantheonBelief != name {
-                    // religionManager.religion?.hasBelief(name) == false -> chooseBeliefs(listOf(belief))
-                    if belief.type == "Pantheon" && civs[ci].pantheonBelief == nil { civs[ci].pantheonBelief = name }
-                    else { civs[ci].religionBeliefs.append(name) }
-                    invalidateHappiness(civId)
+                    // religionManager.religion?.hasBelief(name) == false -> chooseBeliefs(listOf(belief)) - the whole of it: the
+                    // belief's own triggerable uniques fire (RekMOD's Reformation event "Adopt [City of God]": "Free [Great
+                    // Prophet] appears"), then the notification. Ours only added the name.
+                    _ = belief
+                    chooseBeliefsByTrigger(civId: civId, name)
                     say("You gain the [\(name)] Belief", [name], category: .Religion, icons: ["Faith"])
                 } else { ok = false }
             case "Remove []", "Remove [] and refund []% of its cost":
                 let filter = u.param(0)
                 // Unciv PolicyManager.getAdoptedPoliciesMatching(forRemoval = true): branch-completion policies are never
                 // removed explicitly, and the rest go in reverse ruleset order so a branch opener never precedes its members.
-                let rulesetOrder = rs.policyBranches.flatMap { branch in branch.policies.map { $0.name } }
+                // `sortedByDescending { rulesetPolicies.values.indexOf(it) }`: the index in Ruleset.policies, branches included
+                let rulesetOrder = rs.policyOrder
                 let removable = civs[ci].orderedPolicies
                     .filter { rs.policies[$0] != nil && rs.policies[$0]?.isBranchCompletion != true && policyMatches($0, filter) }
                     .sorted { (rulesetOrder.firstIndex(of: $0) ?? -1) > (rulesetOrder.firstIndex(of: $1) ?? -1) }
@@ -312,14 +367,14 @@ extension GameState {
                     }
                     if refundPct <= 0 {
                         if civs[ci].numberOfAdoptedPolicies > 0 { civs[ci].numberOfAdoptedPolicies -= 1 }   // Unciv removePolicy
-                        say("You lose the [\(p)] Policy", [p], category: .General, icons: ["Culture"])
+                        say("You lose the [\(p)] Policy", [p], category: .General, icons: ["Culture"], actions: [.policy(p)])   // PolicyAction(policy.name)
                     } else if refund < 0 {
                         civs[ci].freePolicies += 1   // Unciv FREE_POLICY_MARKER: removePolicy(assumeWasFree = true) + freePolicies++
-                        say("You lose the [\(p)] Policy. A free policy has been refunded", [p], category: .General, icons: ["Culture"])
+                        say("You lose the [\(p)] Policy. A free policy has been refunded", [p], category: .General, icons: ["Culture"], actions: [.policy(p)])
                     } else {
                         if civs[ci].numberOfAdoptedPolicies > 0 { civs[ci].numberOfAdoptedPolicies -= 1 }   // Unciv removePolicy
                         addCulture(ci, Double(refund))   // Unciv policies.addCulture(refund)
-                        say("You lose the [\(p)] Policy. [\(refund)] Culture has been refunded", [p], category: .General, icons: ["Culture"])
+                        say("You lose the [\(p)] Policy. [\(refund)] Culture has been refunded", [p], category: .General, icons: ["Culture"], actions: [.policy(p)])
                     }
                 }
                 invalidateHappiness(civId)
@@ -371,7 +426,10 @@ extension GameState {
                 if notification != nil { say(nil, category: .General, icons: ["UnitIcons/Scout"], coord: triggerTile) }
                 // `tileMap.values.forEach { it.setExplored(civInfo, true) }` - the map's tiles, not our grid's empty cells
                 civs[ci].explored = Set(map.tiles.indices.filter { !map.missing.contains($0) }.map { map.tiles[$0].coord })
+                noteExplored(civs[ci].id, civs[ci].explored)
                 checkExploredRegionForWholeMap(ci)   // each Tile.setExplored also widens a human player's exploredRegion
+                // Unciv 4.22.2 (#15615): `if (!civInfo.isBarbarian) civInfo.cache.discoverNaturalWonders(tiles)` - every tile
+                if !civs[ci].isBarbarian { discoverNaturalWonders(civId: civs[ci].id, tiles: map.tilesInUncivOrder().map { $0.coord }) }
 
             case "Instantly consumes [] []", "Instantly provides [] []":   // Unciv OneTimeConsumeResources / OneTimeProvideResources
                 guard let r = rs.resources[u.param(1)], r.isStockpiled else { ok = false; break }
@@ -460,9 +518,10 @@ extension GameState {
                     explorable = Array(g.shuffled(explorable).prefix(u.int(0)))
                 }
                 for t in explorable {
+                    noteExplored(civs[ci].id, [t])
                     civs[ci].explored.insert(t)
                     checkExploredRegion(ci, [t], explorer: nil)   // Tile.setExplored: a human player's exploredRegion
-                    civs[ci].lastSeenImprovement[t] = map[t]?.improvement   // civInfo.setLastSeenImprovement
+                    civs[ci].setLastSeenImprovement(t, map[t]?.improvement)   // civInfo.setLastSeenImprovement (UniqueTriggerActivation.kt:986)
                 }
                 // Unciv: LocationAction(positions.asSequence()) - every revealed tile - and NotificationIcon.Barbarians
                 // for "Barbarian encampment" (Constants.barbarianEncampment), NotificationIcon.Scout otherwise
@@ -477,7 +536,7 @@ extension GameState {
                 // forEachTileInDistance: ring by ring, the first ring in `neighbors` order
                 for d in 0...max(0, u.int(1)) {
                     let ring = d == 1 ? map.neighbors(of: revealCenter) : uncivTilesAtDistance(revealCenter, d)
-                    for t in ring where g.nextFloat() < chance { civs[ci].explored.insert(t); checkExploredRegion(ci, [t], explorer: nil) }   // Tile.setExplored
+                    for t in ring where g.nextFloat() < chance { noteExplored(civs[ci].id, [t]); civs[ci].explored.insert(t); checkExploredRegion(ci, [t], explorer: nil) }   // Tile.setExplored
                 }
                 updateExploration(for: civId)   // civInfo.cache.updateViewableTiles()
                 if notification != nil { say(nil, category: .General, icons: ["Ruins"], coord: origin) }   // NotificationIcon.Ruins
@@ -580,70 +639,140 @@ extension GameState {
                 for other in civsToNotify { notify(other, "Your territory has been stolen by [\(civs[ci].nation)]!", category: .Cities, icons: [civs[ci].nation, "War"], coord: center) }
 
             case "[] heals [] HP":   // Unciv OneTimeUnitHeal
+                if let g = ghost {
+                    guard let hu = heldUnit(g), hu.health != 100 else { ok = false; break }
+                    ghostHealBy(g, u.int(1))
+                    if notification != nil { say(nil, category: .Units, icons: [hu.name, "Heal Instantly"], actions: [.unit(hu.coord, hu.id)]) }
+                    break
+                }
                 guard let uid = unitId, let hu = unit(uid), hu.health != 100 else { ok = false; break }
                 healBy(unitId: uid, u.int(1))
                 if notification != nil { say(nil, category: .Units, icons: [hu.name, "Heal Instantly"], actions: [.unit(hu.coord, hu.id)]) }   // MapUnitAction(unit)
             case "[] takes [] damage":   // Unciv OneTimeUnitDamage: MapUnit.takeDamage, destroyed at 0
+                if let g = ghost {
+                    guard let hit = heldUnit(g) else { ok = false; break }
+                    ghostTakeDamage(g, u.int(1))
+                    if notification != nil { say(nil, category: .Units, icons: [hit.name], actions: [.unit(hit.coord, hit.id)]) }
+                    break
+                }
                 guard let uid = unitId, let hit = unit(uid) else { ok = false; break }
                 takeDamage(unitId: uid, u.int(1))   // Unciv takes the damage first, then tells with MapUnitAction(unit)
                 if notification != nil { say(nil, category: .Units, icons: [hit.name], actions: [.unit(hit.coord, hit.id)]) }
             case "[] gains [] XP":   // Unciv OneTimeUnitGainXP
+                if let g = ghost {
+                    guard heldUnit(g) != nil else { ok = false; break }
+                    let gained = u.int(1)
+                    updateHeld(g) { $0.xp += gained }
+                    if notification != nil, let xu = heldUnit(g) { say(nil, category: .Units, icons: [xu.name, "UnitActionIcons/Promote"], actions: [.unit(xu.coord, xu.id)]) }
+                    break
+                }
                 guard let uid = unitId, let ui = unitIndex(uid) else { ok = false; break }
                 units[ui].xp += u.int(1)
                 if notification != nil { say(nil, category: .Units, icons: [units[ui].name, "UnitActionIcons/Promote"], actions: [.unit(units[ui].coord, units[ui].id)]) }   // MapUnitAction(unit)
             case "[] gains [] movement", "[] loses [] movement":   // Unciv OneTimeUnitGainMovement / LoseMovement: useMovementPoints, capped at the maximum
-                guard let uid = unitId, unit(uid) != nil else { ok = false; break }
                 let amount = Double(Float(u.param(1)) ?? 0)
+                if let g = ghost {
+                    guard heldUnit(g) != nil else { ok = false; break }
+                    ghostUseMovementPoints(g, u.pattern == "[] loses [] movement" ? amount : -amount)
+                    if notification != nil, let mu = heldUnit(g) { say(nil, category: .Units, icons: [mu.name], actions: [.unit(mu.coord, mu.id)]) }
+                    break
+                }
+                guard let uid = unitId, unit(uid) != nil else { ok = false; break }
                 useMovementPoints(uid, u.pattern == "[] loses [] movement" ? amount : -amount)
                 if notification != nil, let mu = unit(uid) { say(nil, category: .Units, icons: [mu.name], actions: [.unit(mu.coord, mu.id)]) }
             case "[] gains the [] status for [] turn(s)":   // Unciv OneTimeUnitGainStatus
+                if let g = ghost {
+                    guard heldUnit(g) != nil, rs.promotions[u.param(1)] != nil else { ok = false; break }
+                    ghostSetStatus(g, u.param(1), turns: u.int(2))
+                    if notification != nil, let su = heldUnit(g) { say(nil, category: .Units, icons: [su.name, u.param(1)], actions: [.unit(su.coord, su.id)]) }
+                    break
+                }
                 guard let uid = unitId, unit(uid) != nil, rs.promotions[u.param(1)] != nil else { ok = false; break }
                 setStatus(unitId: uid, u.param(1), turns: u.int(2))
                 if notification != nil, let su = unit(uid) { say(nil, category: .Units, icons: [su.name, u.param(1)], actions: [.unit(su.coord, su.id)]) }
             case "[] loses the [] status":   // Unciv OneTimeUnitLoseStatus
+                if let g = ghost {
+                    guard let su = heldUnit(g), su.hasStatus(u.param(1)) else { ok = false; break }
+                    ghostRemoveStatus(g, u.param(1))
+                    if notification != nil { say(nil, category: .Units, icons: [su.name, u.param(1)], actions: [.unit(su.coord, su.id)]) }
+                    break
+                }
                 guard let uid = unitId, let su = unit(uid), su.hasStatus(u.param(1)) else { ok = false; break }
                 removeStatus(unitId: uid, u.param(1))
                 if notification != nil { say(nil, category: .Units, icons: [su.name, u.param(1)], actions: [.unit(su.coord, su.id)]) }
             case "[] is destroyed":   // Unciv OneTimeUnitDestroyed: MapUnit.destroy
+                if let g = ghost {
+                    guard let dead = heldUnit(g) else { ok = false; break }
+                    if notification != nil { say(nil, category: .Units, icons: [dead.name, "OtherIcons/DisbandUnit"], coord: dead.coord) }
+                    ghostDestroy(g)
+                    break
+                }
                 guard let uid = unitId, let dead = unit(uid) else { ok = false; break }
                 if notification != nil { say(nil, category: .Units, icons: [dead.name, "OtherIcons/DisbandUnit"], coord: dead.coord) }   // LocationAction
                 destroyUnit(uid)
+            case "[] takes over the City-State owning the tile it's standing on":
+                // Unciv 4.22.18 OneTimeUnitTakeOverCityState (d97039db3, #15925): the unit's tile is owned by a city of a
+                // city-state that is not the unit's civ and not at war with it
+                let takerUnit: Unit? = ghost.flatMap { heldUnit($0) } ?? unitId.flatMap { unit($0) }
+                guard let tu = takerUnit, let oc = owningCity(tu.coord), let victim = civ(oc.civId), victim.isCityState,
+                      oc.civId != tu.civId, !(civ(tu.civId)?.isBarbarian ?? false) && !areAtWar(oc.civId, tu.civId) else { ok = false; break }
+                hostileTakeover(cityState: oc.civId, by: tu.civId)
             case "[] upgrades for free", "[] upgrades for free including special upgrades":   // Unciv OneTimeUnitUpgrade / OneTimeUnitSpecialUpgrade
-                guard let uid = unitId, let uu = unit(uid) else { ok = false; break }
-                // UnitActionsUpgrade.getUpgradeActions(isFree = true, isAnywhere = true): the ruins-like target alone when
-                // special and the unit has one, else its "Can upgrade to" targets and then upgradesTo - each the civ's
-                // own version, valid ignoring requirements and resources; the cheapest wins (minBy: the first of equals).
-                let state = UniqueContext(civId: uu.civId, unit: uu, tile: map[uu.coord])
-                let special = u.pattern == "[] upgrades for free including special upgrades"
-                    ? uu.def.uniqueObjects.first(where: { $0.pattern == "May upgrade to [] through ruins-like effects" && conditionalsHold($0, state) }).flatMap { rs.units[$0.param(0)] }
-                    : nil
-                let candidates = (special.map { [equivalentUnit(uu.civId, $0)] } ?? upgradeOptions(uu))
-                    .filter { unitCanUpgrade(uu, to: $0, ignoreRequirements: true, ignoreResources: true) }
-                guard let target = candidates.min(by: { $0.cost < $1.cost }) else { ok = false; break }
+                // A destroyed MapUnit: the actions are listed for it as for any unit, and the one taken does nothing -
+                // performUpgrade's `if (unit.isDestroyed) return` - but the effect counts and is announced
+                if let g = ghost {
+                    guard let gu = heldUnit(g), freeUpgradeTarget(gu, special: u.pattern == "[] upgrades for free including special upgrades") != nil else { ok = false; break }
+                    if notification != nil { say(nil, category: .Units, icons: [gu.name, "UnitActionIcons/Upgrade"], actions: [.unit(gu.coord, gu.id)]) }
+                    break
+                }
+                guard let uid = unitId, let uu = unit(uid), let target = freeUpgradeTarget(uu, special: u.pattern == "[] upgrades for free including special upgrades") else { ok = false; break }
                 let before = uu   // Unciv's `unit` is the MapUnit the upgrade replaced: its name, MapUnitAction(unit) on its tile
                 upgradeUnit(uid, free: true, to: target)
                 if notification != nil { say(nil, category: .Units, icons: [before.name, "UnitActionIcons/Upgrade"], actions: [.unit(before.coord, before.id)]) }
             case "[] gains the [] promotion":   // Unciv OneTimeUnitGainPromotion: UnitPromotions.addPromotion(isFree = true)
                 let promo = u.param(1)
+                if let g = ghost {
+                    guard heldUnit(g) != nil, rs.promotions[promo] != nil else { ok = false; break }
+                    heldAddPromotion(g, promo, isFree: true)
+                    if notification != nil, let pu = heldUnit(g) { say(nil, category: .Units, icons: [pu.name, promo], coord: pu.coord) }
+                    break
+                }
                 guard let uid = unitId, unit(uid) != nil, rs.promotions[promo] != nil else { ok = false; break }
                 addPromotion(unitId: uid, promo, isFree: true)
                 if notification != nil, let pu = unit(uid) { say(nil, category: .Units, icons: [pu.name, promo], coord: pu.coord) }
             case "[] loses the [] promotion":   // Unciv OneTimeUnitRemovePromotion: UnitPromotions.removePromotion
                 let promo = u.param(1)
+                if let g = ghost {
+                    guard heldUnit(g) != nil, rs.promotions[promo] != nil else { ok = false; break }
+                    heldRemovePromotion(g, promo)
+                    if notification != nil, let pu = heldUnit(g) { say(nil, category: .Units, icons: [pu.name, promo], coord: pu.coord) }
+                    break
+                }
                 guard let uid = unitId, unit(uid) != nil, rs.promotions[promo] != nil else { ok = false; break }
                 removePromotion(unitId: uid, promo)   // removal, updateUniques + updateVisibleTiles, then TriggerUponPromotionLoss
                 if notification != nil, let pu = unit(uid) { say(nil, category: .Units, icons: [pu.name, promo], coord: pu.coord) }
 
             case "Turn this tile into a [] tile":
                 guard let c = triggerTile, let t = map[c], let terrain = rs.terrains[u.param(0)] else { ok = false; break }
+                // Unciv OneTimeChangeTerrain (UniqueTriggerActivation.kt:1323-1344): a feature only where it occurs on
+                // the tile's last terrain; after the change TileNormalizer.normalizeToRuleset (also inside
+                // Tile.setBaseTerrain, Tile.kt:973-979) drops features and a resource the new terrain cannot carry,
+                // and a unit that can no longer pass through the tile is teleported. Ours left them: a Plains Wheat
+                // farm turned Grassland kept its Wheat (combo scenario t=11, Quebec City's "RES Wheat 1").
                 switch terrain.type {
                 case .land, .water:
                     guard t.baseTerrain != terrain.name, !(t.isCityCenter && terrain.type != .land) else { ok = false; break }
                     map[c]?.baseTerrain = terrain.name
                 case .terrainFeature:
-                    guard !t.features.contains(terrain.name), !t.isCityCenter else { ok = false; break }
+                    guard !t.features.contains(terrain.name), !t.isCityCenter, terrain.occursOn.contains(t.lastTerrainName) else { ok = false; break }
                     map[c]?.features.append(terrain.name)
                 default: ok = false
+                }
+                if ok {
+                    normalizeTileToRuleset(c)
+                    for id in units.filter({ $0.coord == c }).map({ $0.id }) {
+                        if let un = unit(id), !canPassThrough(un, c) { teleportToClosestMoveableTile(id) }
+                    }
                 }
             case "Add [] to this tile":   // Unciv OneTimeAddResource
                 guard let c = triggerTile, let t = map[c], let r = rs.resources[u.param(0)], r.terrainsCanBeFoundOn.contains(where: { $0 == t.baseTerrain || t.features.contains($0) }) else { ok = false; break }
@@ -665,5 +794,21 @@ extension GameState {
             fired = fired || ok
         }
         return fired
+    }
+}
+
+extension GameState {
+    /// Unciv SoundPlayer.get's file lookup (SoundPlayer.getFile): `sounds/<name>.mp3|ogg|wav` in each of the game's ruleset
+    /// mods and the audiovisual mods, then the built-in sounds (ours shipped as .m4a where Unciv's are .ogg, under the
+    /// same names). A mod's own file counts only in Unciv's three formats ("Per Gdx docs, no aac/m4a").
+    static func soundFileExists(_ name: String) -> Bool {
+        let fm = FileManager.default
+        if let root = Bundle.main.resourceURL?.appendingPathComponent("GameData/Sound"),
+           ["mp3", "m4a", "wav", "ogg"].contains(where: { fm.fileExists(atPath: root.appendingPathComponent("\(name).\($0)").path) }) { return true }
+        for mod in Ruleset.shared.mods + UserSettings.visualMods {
+            let dir = Ruleset.modsDirectory.appendingPathComponent(mod).appendingPathComponent("sounds")
+            if ["mp3", "ogg", "wav"].contains(where: { fm.fileExists(atPath: dir.appendingPathComponent("\(name).\($0)").path) }) { return true }
+        }
+        return false
     }
 }

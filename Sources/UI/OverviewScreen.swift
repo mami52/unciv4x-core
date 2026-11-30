@@ -9,25 +9,56 @@ fileprivate func trNum(_ n: Int) -> String { Translations.shared.numberTr(n) }
 
 /// Empire overview: the tabbed summary Unciv shows for cities, units, resources, wonders, deals, notifications and more.
 struct OverviewScreen: View {
+    /// Unciv WorldScreen.canChangeState: `isPlayersTurn && !viewingCiv.isSpectator()` (and not while the turn runs here)
+    private var canChangeState: Bool { controller.isMyTurn && !controller.isProcessing && !controller.state.player.isSpectator }
     @ObservedObject var controller: GameController
     @Environment(\.dismiss) private var dismiss
     /// Unciv TabbedPager.activePage: nil while no page is selected - the category asked for was disabled or hidden
     @State private var tab: String?
     @State private var didActivate = false
     @State private var highlightUnit: Int? = nil   // Unciv overviewScreen.select(EmpireOverviewCategories.Units, unitId)
-    @State private var upgradeMenuUnit: Int? = nil   // Unciv UnitOverviewTabHelpers: the upgrade cell opens a UnitUpgradeMenu
+    /// Unciv UnitOverviewTab.select: the scrollY that centres the selected unit's row (EmpireOverviewScreen.select → setPageScrollY)
+    @State private var unitScrollTarget: String? = nil
+    @State private var upgradeMenuUnit: (id: Int, target: String)? = nil   // Unciv UnitOverviewTabHelpers: the upgrade cell opens a UnitUpgradeMenu
     @State private var renameUnitId: Int? = nil      // Unciv UnitOverviewTabColumn.EditName: UnitRenamePopup over the overview
     // Unciv SortableGrid: tap a header to sort, again to flip; each grid has its own state (GameController keeps it)
     @State private var citySort: GameController.OverviewSort
     @State private var unitSort: GameController.OverviewSort
     @State private var selectedReligion: String?   // Unciv ReligionTabPersistableData.selectedReligion (GameController keeps it)
     @State private var religionCountOpen = false
+    @State private var resourcesVertical = UserSettings.overviewResourcesVertical   // Unciv ResourcesTabPersistableData.vertical (with the settings)
+    /// Unciv UnitSupplyTable's ExpanderTab: no persistence id - it starts open with a deficit, each time the page is built
+    @State private var unitSupplyOpen: Bool? = nil
     @State private var notifRevision = 0
+    /// The turn last picked in the Notifications page's turn menu (Unciv: its SelectBox's selection)
+    @State private var notifSelectedTurn: Int? = nil
+    /// Unciv NotificationsOverviewTable.highlightCount2, taken when the overview is built - every page is, whichever opens
+    /// (EmpireOverviewScreen.kt:47-66, NotificationsOverviewTable.kt:72-78)
+    @State private var notifHighlightCount2: Int? = nil
     @State private var overviewRevision = 0         // Unciv: the "Religions to be founded" expander starts closed
+    /// The pages whose Unciv original has a fixed (unscrolled) part over its content that this port pins: pinnedGrid
+    private static let fixedContentPages: Set<String> = ["Cities", "Units", "Religion", "Wonders"]
+    /// Unciv EmpireOverviewTab.equalizeColumns: per page, the widest cell of each column of its fixed header and its rows
+    @State private var columnWidths: [String: [Int: CGFloat]] = [:]
+    /// Whether the page has a fixed part now: the Resources page only in its vertical layout (updateHorizontal leaves
+    /// fixedContent empty), Politics only as the table (updateDiagram puts everything in the scrolled part on a phone)
+    private func pinsHeader(_ page: String) -> Bool {
+        switch page {
+        case "Resources": return resourcesVertical
+        case "Politics", "Diplomacy": return !controller.overviewShowDiagram
+        default: return Self.fixedContentPages.contains(page)
+        }
+    }
     private let tabs = ["Cities", "Stats", "Trades", "Units", "Politics", "Resources", "Religion", "Wonders", "Notifications"]   // Unciv EmpireOverviewCategories (espionage has its own screen)
     /// Unciv EmpireOverviewCategories.shortcutKey: a fixed letter per page, not a KeyboardBinding the player may change
     private static let tabKeys: [String: Character] = [
         "Cities": "c", "Stats": "s", "Trades": "t", "Units": "u", "Politics": "p", "Resources": "r", "Religion": "f", "Wonders": "w", "Notifications": "n",
+    ]
+    /// Unciv EmpireOverviewCategories.iconName (EmpireOverviewCategories.kt:21-73), as folder and name of our art
+    private static let tabIcon: [String: (String, String)] = [
+        "Cities": ("OtherIcons", "Cities"), "Stats": ("StatIcons", "Gold"), "Trades": ("StatIcons", "Acquire"), "Units": ("OtherIcons", "Shield"),
+        "Politics": ("OtherIcons", "Politics"), "Resources": ("StatIcons", "Happiness"), "Religion": ("StatIcons", "Faith"),
+        "Wonders": ("OtherIcons", "Wonders"), "Notifications": ("OtherIcons", "Notifications"),
     ]
     /// Unciv EmpireOverviewScreen(viewingPlayer, defaultCategory, selection)
     init(controller: GameController, initialTab: String? = nil, initialSelect: String = "") {
@@ -52,19 +83,13 @@ struct OverviewScreen: View {
         let s = controller.state
         let me = controller.selectedCiv   // Unciv EmpireOverviewScreen(worldScreen.selectedGameView.civView, ...)
         let visibleTabs = tabs.filter { Self.tabState($0, s, me) != 2 }
-        ThemedSheet(L("Overview"), subtitle: "\(L(me.nation)) · \(L("Turn")) \(s.uncivTurns)", onClose: { close() }) {
-            Group {
-                // Unciv TabbedPager.addPage(shortcutKey): only pages that exist, and a disabled page's button is inactive
-                ForEach(visibleTabs, id: \.self) { t in
-                    Button("") { select(t, s, me) }
-                        .keyboardShortcut(KeyEquivalent(Self.tabKeys[t] ?? " "), modifiers: [])
-                        .disabled(Self.tabState(t, s, me) != 0)
-                        .frame(width: 0, height: 0).opacity(0)
-                }
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) { ForEach(visibleTabs, id: \.self) { t in Button(L(t)) { select(t, s, me) }.buttonStyle(ThemedButtonStyle(filled: tab == t, compact: true)).disabled(Self.tabState(t, s, me) == 1) } }
-            }
+        // Unciv EmpireOverviewScreen has no title: the TabbedPager's header row is the page buttons - each the category's
+        // icon (EmpireOverviewCategories.iconName, at Constants.defaultFontSize) before its caption - in the header's
+        // ScrollPane, with the close button fixed at its right (decorateHeader(closeButton), EmpireOverviewScreen.kt:44-71)
+        // Unciv TabbedPager's fixedContent (CityOverviewTab / UnitOverviewTab.getFixedContent): those pages keep their grid
+        // header - the Units page its Unit Supply expander too - above the rows' own scroll (pinnedGrid), so the sheet does not
+        // scroll them
+        ThemedSheet("", scrollTarget: $unitScrollTarget, scrollAnchor: .center, scrolls: !pinsHeader(tab ?? ""), onClose: { close() }) {
             switch tab ?? "" {
             case "Cities": cities(s, me)
             case "Units": units(s, me)
@@ -78,29 +103,58 @@ struct OverviewScreen: View {
             default: EmptyView()   // activePage == -1
             }
         }
+        .header(ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(visibleTabs, id: \.self) { t in
+                    Button { select(t, s, me) } label: {
+                        HStack(spacing: 5) { ArtIcon(name: Self.tabIcon[t]?.1 ?? "", folder: Self.tabIcon[t]?.0 ?? "OtherIcons", size: 18); Text(L(t)) }
+                    }
+                    .buttonStyle(ThemedButtonStyle(filled: tab == t, compact: true)).disabled(Self.tabState(t, s, me) == 1)
+                }
+            }
+            // Unciv TabbedPager.addPage(shortcutKey): only pages that exist, and a disabled page's button is inactive - the key
+            // buttons, hidden behind the header, in a ZStack (in the sheet's VStack each would add its spacing)
+            .background {
+                ZStack {
+                    ForEach(visibleTabs, id: \.self) { t in
+                        Color.clear.onKey(Self.tabKeys[t].map { KeySpec(String($0).lowercased()) }, enabled: Self.tabState(t, s, me) == 0, sound: .click) { select(t, s, me) }
+                    }
+                }
+                .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
+            }
+        })
         // The page opened on is activated once, as TabbedPager.selectPage does in EmpireOverviewScreen's init - which
         // saves it as persistState.last whether it came from the last one or from the caller (a stat tap, a notification,
         // the city screen). Coming back to the screen (EmpireOverviewScreen.resume) passes an empty caption and saves nothing.
         .onAppear {
             guard !didActivate else { return }
             didActivate = true
+            // NotificationsOverviewTable init: highlightCount2 from the stored count of this turn (else the start-of-turn
+            // count), then the current count stored - on opening the overview, on any page
+            let notifCount = me.notificationItems.count
+            notifHighlightCount2 = controller.overviewNotificationsLastCount.flatMap { $0.turn == s.turn ? $0.count : nil } ?? me.notificationCountAtStartTurn ?? notifCount
+            controller.overviewNotificationsLastCount = (s.turn, notifCount)
             controller.overviewReturn = nil   // whatever it had pushed has been popped, or the map was reset since
             controller.overviewReligionSelection = selectedReligion
+            Self.statsTabBuilt(s, me.id)
             if let t = tab { activated(t, s, me) }
+            scrollToUnit(highlightUnit)
         }
         .onChange(of: selectedReligion) { _, v in controller.overviewReligionSelection = v }
+        // Unciv UnitOverviewTab.select → setPageScrollY: the selected unit's row is scrolled to the middle
+        .onChange(of: highlightUnit) { _, id in scrollToUnit(id) }
         // Unciv UnitOverviewTabHelpers: clicking an upgrade icon opens the UnitUpgradeMenu over the overview and
         // refreshes the grid when it closes - the screen stays put and no gold moves until a button there is pressed.
         .overlay {
-            if let id = upgradeMenuUnit, let u = s.unit(id) {
-                UnitUpgradeMenuView(controller: controller, unit: u, onClose: { upgradeMenuUnit = nil })
+            if let m = upgradeMenuUnit, let u = s.unit(m.id) {
+                UnitUpgradeMenuView(controller: controller, unit: u, onClose: { upgradeMenuUnit = nil }, onlyTarget: m.target)
             }
         }
         // Unciv UnitRenamePopup(overviewScreen, unit) { update(); overviewScreen.select(Units, key) }: OK renames that unit
         // (an empty name clears it) and selects its row
         .overlay {
             if let id = renameUnitId, let u = s.unit(id) {
-                RenamePopup(title: L("Choose name for [\(u.name)]"), initial: u.customName ?? L(u.name), validate: { $0 != u.name },
+                RenamePopup(title: L("Choose name for [\(u.name)]"), icon: .unit(u.name), initial: u.customName ?? L(u.name), validate: { _ in true },
                             onDone: { n in if let n { controller.renameUnit(n, unitId: id); highlightUnit = id }; renameUnitId = nil })
             }
         }
@@ -109,6 +163,12 @@ struct OverviewScreen: View {
         .onChange(of: unitSort) { _, v in controller.overviewUnitSort = v }
         .screenShown("overview")
         .onChange(of: tab) { _, t in GameEvents.post(.screen("overview_" + (t ?? ""))) }
+    }
+    /// Scrolls to a unit's row once the Units page is laid out (the row may only now be built)
+    private func scrollToUnit(_ id: Int?) {
+        guard let id else { return }
+        unitScrollTarget = nil
+        DispatchQueue.main.async { unitScrollTarget = "unit-\(id)" }
     }
     /// Unciv TabbedPager.selectPage: nothing for the page already shown or a disabled one; otherwise the page's activated()
     private func select(_ t: String, _ s: GameState, _ me: Civilization) {
@@ -144,6 +204,9 @@ struct OverviewScreen: View {
     }
 
     private func sorted<T>(_ items: [T], _ sort: GameController.OverviewSort, _ key: (T) -> Double) -> [T] { items.sorted { sort.descending ? key($0) > key($1) : key($0) < key($1) } }
+    /// Unciv SortableGrid: `sortedWith(comparator)`, descending `comparator.reversed()` - stable, so equal rows keep the list's
+    /// order - for a column whose comparator has a `thenBy`
+    private func sorted<T>(_ items: [T], _ sort: GameController.OverviewSort, by less: (T, T) -> Bool) -> [T] { items.sorted { sort.descending ? less($1, $0) : less($0, $1) } }
     /// A text column: a locale collator (Unciv ISortableGridContentProvider.collator), descending the comparator reversed.
     /// `emptyLast` is UnitOverviewTabColumn's non-numeric comparator, which counts an empty cell as "😀zzz" - after every
     /// name ascending, before them descending; the Cities columns compare the plain text, so "" comes first ascending.
@@ -167,24 +230,77 @@ struct OverviewScreen: View {
         return !ascending.contains(column)
     }
 
+    /// Unciv SortableGrid: a grey separator under the header and another over the totals row (SortableGrid.kt:116-121)
+    private func gridSeparator(_ cols: [(String, CGFloat)]) -> some View {
+        Rectangle().fill(Theme.creamDim.opacity(0.5)).frame(width: cols.map { $0.1 }.reduce(0, +) + 4 * CGFloat(max(0, cols.count - 1)), height: 1).padding(.vertical, 2)
+    }
+    /// Unciv TabbedPager with a page's fixedContent (TabbedPager.kt:99-101, 397-408): the fixed part in a horizontal-only
+    /// LinkedScrollPane over the content's own ScrollPane, the two scrolled sideways together, so the fixed part stays put
+    /// while the content scrolls up and down. Ours: one horizontal scroll around both, the rows in their own vertical
+    /// scroll under the fixed part; `target` (with its anchor) scrolls the rows to a row's id, as setPageScrollY does
+    /// `centered`: a page narrower than the screen sits in the middle (as Unciv's TabbedPager centres a narrow page)
+    private func pinnedGrid<F: View, C: View>(target: String? = nil, centered: Bool = false, @ViewBuilder fixed: () -> F, @ViewBuilder content: () -> C) -> some View {
+        let rows = content()
+        let fixedPart = fixed()
+        return GeometryReader { geo in ScrollView(.horizontal, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 4) {
+                // the header row in the section labels' soft gold, a hairline under it (11 Nov)
+                fixedPart.foregroundStyle(Theme.goldDim)
+                Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        VStack(alignment: .leading, spacing: 4) { rows }
+                    }
+                    .onChange(of: target) { _, t in
+                        guard let t else { return }
+                        withAnimation { proxy.scrollTo(t, anchor: .center) }
+                    }
+                    .onAppear {
+                        guard let t = target else { return }
+                        DispatchQueue.main.async { proxy.scrollTo(t, anchor: .center) }
+                    }
+                }
+            }
+            // every overview table sits on the screens' card (11 Nov): the rows stood bare on the background
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .screenCard()
+            .frame(minWidth: centered ? geo.size.width : nil, maxHeight: .infinity, alignment: .top)
+        } }
+    }
+    /// A header's label: the column's stat icon where Unciv's header is one (ImageGetter.getStatIcon - Population, Food,
+    /// Culture, Movement), every other symbol through InlineIcons; ConstructionIcon's header is empty
+    private func headerLabel(_ id: String) -> Text {
+        if id == "🏗" { return Text(verbatim: "") }
+        if let stat = ["👥": "Population", "🍞": "Food", "🎭": "Culture", "👟": "Movement"][id] { return InlineIcons.art(stat, size: 12) }
+        return InlineIcons.text(id, size: 12)
+    }
     /// Unciv SortableGrid header with fixed column widths (the grid scrolls horizontally); toggleSort: the sorted column
     /// flips, another starts in its defaultSort (EditName's None makes it no button at all)
     private func gridHeader(_ cols: [(String, CGFloat)], _ sort: Binding<GameController.OverviewSort>) -> some View {
         HStack(spacing: 4) { ForEach(cols, id: \.0) { c in
-            Button { guard c.0 != "✏️" else { return }; if sort.wrappedValue.column == c.0 { sort.wrappedValue.descending.toggle() } else { sort.wrappedValue = GameController.OverviewSort(column: c.0, descending: defaultDescending(for: c.0)) } } label: {
-                HStack(spacing: 2) { Text(c.0).font(Theme.small.bold()).foregroundStyle(Theme.gold).lineLimit(1); if sort.wrappedValue.column == c.0 { Image(systemName: sort.wrappedValue.descending ? "chevron.down" : "chevron.up").font(.system(size: 8)).foregroundStyle(Theme.gold) } }
+            Button { guard c.0 != "✏️" && c.0 != "🏗" else { return }; if sort.wrappedValue.column == c.0 { sort.wrappedValue.descending.toggle() } else { sort.wrappedValue = GameController.OverviewSort(column: c.0, descending: defaultDescending(for: c.0)) } } label: {
+                // ConstructionIcon.getHeaderActor = null: an EmptyHeaderElement, no label and no sorting
+                HStack(spacing: 2) { headerLabel(c.0).font(Theme.small.bold()).foregroundStyle(Theme.gold).lineLimit(1); if sort.wrappedValue.column == c.0 { Image(systemName: sort.wrappedValue.descending ? "chevron.down" : "chevron.up").font(.system(size: 8)).foregroundStyle(Theme.gold) } }
                     .frame(width: c.1, alignment: .leading)
-            }.buttonStyle(.plain)
+            }.buttonStyle(.uncivPlain)
         } }
     }
     /// Unciv CityOverviewTabColumn: Name, Status, Construction, Population, Food, Gold, Science, Production, Culture, Faith, WLTK, Garrison, CityDefense, Religion
     /// - Population's header is its stat icon (ImageGetter.getStatIcon("Population")), here 👥 - no "Pop" text
-    private func cityColumns(_ s: GameState) -> [(String, CGFloat)] {
+    private func cityColumns(_ s: GameState) -> [(String, CGFloat)] { visibleCityColumns(s, allCityColumns()) }
+    /// Unciv 4.22.3/4.22.4 SortableGrid (a15c109b2, 734da71d4): a column whose isVisible(viewingPlayer) is false is left out of
+    /// the header, the rows and the totals - Faith and Religion `viewingPlayer.isReligionEnabled()`
+    private func visibleCityColumns<T>(_ s: GameState, _ items: [T]) -> [T] {
+        guard !s.religionEnabled else { return items }
+        let ids = allCityColumns().map(\.0)
+        return items.enumerated().filter { $0.offset >= ids.count || (ids[$0.offset] != "🕊" && ids[$0.offset] != L("Religion")) }.map(\.element)
+    }
+    private func allCityColumns() -> [(String, CGFloat)] {
         var cols: [(String, CGFloat)] = [(L("City"), 110), ("⚑", 24), ("🏗", 24), (L("Construction"), 140), ("👥", 34), ("🍞", 34), ("💰", 34), ("🔬", 34), ("⚙️", 34), ("🎭", 34)]
         cols.append(("😊", 34))   // Unciv CityOverviewTabColumn.Happiness
-        if s.religionEnabled { cols.append(("🕊", 34)) }
+        cols.append(("🕊", 34))
         cols += [("🎉", 80), ("🛡", 90), ("🏰", 64)]
-        if s.religionEnabled { cols.append((L("Religion"), 100)) }
+        cols.append((L("Religion"), 100))
         return cols
     }
     /// Unciv SortableGrid.getTotalsRow: the sums under the columns that have one.
@@ -198,15 +314,13 @@ struct OverviewScreen: View {
                                "\(stats.map { Self.roundToInt($0.foodSurplus) }.reduce(0, +))",
                                sum { $0.gold }, sum { $0.science }, sum { $0.production }, sum { $0.culture },
                                "\(list.map { Self.roundToInt(s.happinessBreakdown($0.civId, onlyCity: $0.id).total) }.reduce(0, +))"]
-        if s.religionEnabled { cells.append(sum { $0.faith }) }
+        cells.append(sum { $0.faith })
         cells += ["\(list.filter { $0.wltkdTurns > 0 }.count)", "\(list.filter { garrison(s, $0) != nil }.count)", ""]
         // Unciv Religion.getTotalsActor: nothing without cities or without a religion of our own (a pantheon is one, named
         // after its belief); otherwise the cities whose majority religion is ours
-        if s.religionEnabled {
-            if !list.isEmpty, let ours = me.religionName ?? me.pantheonBelief { cells.append("\(list.filter { s.majorityReligion(of: $0) == ours }.count)") }
-            else { cells.append("") }
-        }
-        return cells
+        if !list.isEmpty, let ours = me.religionName ?? me.pantheonBelief { cells.append("\(list.filter { s.majorityReligion(of: $0) == ours }.count)") }
+        else { cells.append("") }
+        return visibleCityColumns(s, cells)
     }
 
     @ViewBuilder
@@ -244,45 +358,61 @@ struct OverviewScreen: View {
             return ""
         }()
         // Unciv CityOverviewTabColumn.getEntryValue: currentCityStats[stat].roundToInt(), shown unsigned
-        var out = [L(c.name) + (c.isCapital ? " ★" : ""), cityStatus(c), buildingIcon, constructionText(s, c), "\(c.population)", "\(Self.roundToInt(st.foodSurplus))", "\(Self.roundToInt(st.total.gold))", "\(Self.roundToInt(st.total.science))", "\(Self.roundToInt(st.total.production))", "\(Self.roundToInt(st.total.culture))"]
+        var out = [L(c.name), cityStatus(c),   // EditName: `item.name.toTextButton(hideIcons = true)`, no capital mark (CityOverviewTabColumn.kt:49-53)
+                    buildingIcon, constructionText(s, c), "\(c.population)", "\(Self.roundToInt(st.foodSurplus))", "\(Self.roundToInt(st.total.gold))", "\(Self.roundToInt(st.total.science))", "\(Self.roundToInt(st.total.production))", "\(Self.roundToInt(st.total.culture))"]
         out.append("\(Self.roundToInt(s.happinessBreakdown(c.civId, onlyCity: c.id).total))")
-        if s.religionEnabled { out.append("\(Self.roundToInt(st.total.faith))") }
+        out.append("\(Self.roundToInt(st.total.faith))")
         out.append(c.wltkdTurns > 0 ? "🎉 \(c.wltkdTurns)" : (c.demandedResource.isEmpty ? "" : L(c.demandedResource)))
-        out.append(garrison(s, c).map { $0.customName ?? L($0.name) } ?? "")
+        out.append(garrison(s, c).map { L(s.uncivDisplayName($0)) } ?? "")   // Unciv Garrison: unit.displayName()
         out.append("\(Int(s.cityStrength(c).rounded()))/\(s.cityMaxHealth(c))")
-        if s.religionEnabled { out.append(s.majorityReligion(of: c) ?? "") }
-        return out
+        out.append(s.majorityReligion(of: c) ?? "")
+        return visibleCityColumns(s, out)
     }
     private func cities(_ s: GameState, _ me: Civilization) -> some View {
         let cols = cityColumns(s)
         return Panel(padding: 8) {
             VStack(alignment: .leading, spacing: 4) {
-                // Unciv CityOverviewTabColumn header tips
-                Text("⚑: " + L("Status\n(puppet, resistance or being razed)").replacingOccurrences(of: "\n", with: " ") + " · 🎉: " + L("We Love The King Day") + " · 🛡: " + L("Garrisoned by unit") + " · 🏰: " + L("City defense")).font(Theme.small).foregroundStyle(Theme.creamDim)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        gridHeader(cols, $citySort)
+                pinnedGrid {
+                    // CityOverviewTab.getFixedContent = grid.getHeader(): the header row and its separator
+                    gridHeader(cols, $citySort)
+                    gridSeparator(cols)
+                } content: {
                         ForEach(sortedCities(s, me)) { c in
                             HStack(spacing: 4) {
                                 ForEach(Array(zip(cityCells(s, c), cols).enumerated()), id: \.offset) { i, cell in
-                                    let label = Text(cell.0).font(Theme.small).lineLimit(1).frame(width: cell.1.1, alignment: .leading)
+                                    // the construction cell is two lines (getCityProductionText: the name, then its progress and turns)
+                                    let label = InlineIcons.text(cell.0, size: 10).font(Theme.small).lineLimit(cell.1.0 == L("Construction") ? 2 : 1).frame(width: cell.1.1, alignment: .leading)
                                     if i == 0 {
                                         // Unciv CityColumn: game.pushScreen { CityScreen(city) } - its exit comes back here
-                                        Button { push("city"); controller.selectedCityId = c.id; close(); controller.afterSheetDismiss { controller.showCity = true } } label: { label }.buttonStyle(.plain)
+                                        Button { push("city"); controller.selectedCityId = c.id; close(); controller.afterSheetDismiss { controller.showCity = true } } label: { label }.buttonStyle(.uncivPlain)
                                     } else if cell.1.0 == "🛡", let g = garrison(s, c) {
                                         // Unciv Garrison: overviewScreen.select(Units, unit.id) - the Units grid keeps its own sort
-                                        Button { highlightUnit = g.id; select("Units", s, me) } label: { label }.buttonStyle(.plain)
+                                        Button { highlightUnit = g.id; select("Units", s, me) } label: { label }.buttonStyle(.uncivPlain)
+                                    } else if cell.1.0 == "🏗" {
+                                        // Unciv ConstructionIcon.getEntryActor: getConstructionPortrait(currentConstructionFromQueue,
+                                        // iconSize) - the construction's own picture (our art), a perpetual's our stat image
+                                        Group {
+                                            if let p = c.currentProduction { ArtIcon(name: p.name, folder: p.isUnit ? "UnitIcons" : "BuildingIcons", fallback: p.isUnit ? "person.fill" : "building.2.fill", size: 20) }
+                                            else { PerpetualIcon(name: c.convertProductionTo, size: 20) }
+                                        }.frame(width: cell.1.1, alignment: .leading)
+                                    } else if cell.1.0 == L("Religion"), let r = s.majorityReligion(of: c), c.holyCityOf == r {
+                                        // Unciv Religion: `if (religionThisIsTheHolyCityOf == cityReligion.name)
+                                        // icon.addCapitalIndicator(..., "ReligionIcons/Holy")` (CityOverviewTabColumn.kt:196-198)
+                                        HStack(spacing: 2) {
+                                            ArtIcon(name: "Holy", folder: "ReligionIcons", fallback: "sparkle", size: 11)
+                                            InlineIcons.text(cell.0, size: 10).font(Theme.small).lineLimit(1)
+                                        }.frame(width: cell.1.1, alignment: .leading)
                                     } else if cell.1.0 == "🎉", c.wltkdTurns <= 0, !c.demandedResource.isEmpty {
                                         // Unciv WLTK: actionContext.showOneTimeNotification(getExploredResourcesNotification(civ, demandedResource))
-                                        Button { if let n = s.exploredResourcesNotification(me.id, resource: c.demandedResource) { close(); controller.showOneTimeNotification(n, inList: false) } } label: { label }.buttonStyle(.plain)
+                                        Button { if let n = s.exploredResourcesNotification(me.id, resource: c.demandedResource) { close(); controller.showOneTimeNotification(n, inList: false) } } label: { label }.buttonStyle(.uncivPlain)
                                     } else {
                                         label
                                     }
                                 }
                             }
                         }
+                        gridSeparator(cols)
                         cityTotals(s, me, cols)
-                    }
                 }
             }
         }
@@ -302,20 +432,32 @@ struct OverviewScreen: View {
         switch o.column {
         case L("City"): return sortedByName(list, o) { L($0.name) }   // Unciv: compareBy(collator) { it.name.tr(hideIcons = true) }
         case "⚑": return sorted(list, o) { $0.razing ? 3 : $0.resistanceTurns > 0 ? 2 : $0.isPuppet ? 1 : 0 }
-        case L("Construction"): return sortedByName(list, o) { $0.currentProduction?.name ?? "" }
+        // Unciv Construction.getComparator: `currentConstructionName().tr(hideIcons = true)` - a perpetual one by its own name
+        case L("Construction"): return sortedByName(list, o) { L($0.currentProduction?.name ?? $0.convertProductionTo) }
         case "👥": return sorted(list, o) { Double($0.population) }
-        case "🍞": return sorted(list, o) { s.computeStats(for: $0).foodSurplus }
-        case "⚙️": return sorted(list, o) { s.computeStats(for: $0).total.production }
-        case "💰": return sorted(list, o) { s.computeStats(for: $0).total.gold }
-        case "🔬": return sorted(list, o) { s.computeStats(for: $0).total.science }
-        case "🎭": return sorted(list, o) { s.computeStats(for: $0).total.culture }
-        case "🕊": return sorted(list, o) { s.computeStats(for: $0).total.faith }
-        case "🎉": return sorted(list, o) { $0.wltkdTurns > 0 ? 1 : 0 }
-        case "🛡": return sortedByName(list, o) { garrison(s, $0)?.name ?? "" }
-        case "🏰": return sorted(list, o) { s.cityStrength($0) }
-        case "😊": return sorted(list, o) { s.happinessBreakdown($0.civId, onlyCity: $0.id).total }
-        case "🏗": return sorted(list, o) { Double(s.turnsToComplete($0) ?? 999) }
-        case L("Religion"): return sortedByName(list, o) { s.majorityReligion(of: $0) ?? "" }
+        // Unciv CityOverviewTabColumn.getEntryValue: a stat column sorts on `currentCityStats[stat].roundToInt()` - the Int it
+        // shows - so 2.4 and 1.6 Gold tie at 2 and keep the city list's order (CityOverviewTabColumn.kt:265-266)
+        case "🍞": return sorted(list, o) { Double(Self.roundToInt(s.computeStats(for: $0).foodSurplus)) }
+        case "⚙️": return sorted(list, o) { Double(Self.roundToInt(s.computeStats(for: $0).total.production)) }
+        case "💰": return sorted(list, o) { Double(Self.roundToInt(s.computeStats(for: $0).total.gold)) }
+        case "🔬": return sorted(list, o) { Double(Self.roundToInt(s.computeStats(for: $0).total.science)) }
+        case "🎭": return sorted(list, o) { Double(Self.roundToInt(s.computeStats(for: $0).total.culture)) }
+        case "🕊": return sorted(list, o) { Double(Self.roundToInt(s.computeStats(for: $0).total.faith)) }
+        // WLTK: `super.getComparator().thenBy { it.demandedResource.tr(hideIcons = true) }` (:127-129)
+        case "🎉": return sorted(list, o) { a, b in
+            let ka = a.wltkdTurns > 0 ? 1 : 0, kb = b.wltkdTurns > 0 ? 1 : 0
+            return ka != kb ? ka < kb : L(a.demandedResource) < L(b.demandedResource)
+        }
+        // Garrison: compareBy(collator) { it.getGarrison()?.name?.tr(hideIcons = true) ?: "" } (:157-158)
+        case "🛡": return sortedByName(list, o) { garrison(s, $0).map { L($0.name) } ?? "" }
+        // CityDefense: `compareBy { getEntryValue(it) }.thenBy { it.getMaxHealth() }` (:178)
+        case "🏰": return sorted(list, o) { a, b in
+            let da = s.cityStrength(a), db = s.cityStrength(b)
+            return da != db ? da < db : s.cityMaxHealth(a) < s.cityMaxHealth(b)
+        }
+        case "😊": return sorted(list, o) { Double(Self.roundToInt(s.happinessBreakdown($0.civId, onlyCity: $0.id).total)) }
+        // Unciv Religion.getEntryValue, "used only for sorting": the followers of OUR religion in the city, 0 without one
+        case L("Religion"): return sorted(list, o) { c in (s.civ(c.civId).flatMap { $0.religionName ?? $0.pantheonBelief }).map { Double(s.followers(of: c)[$0] ?? 0) } ?? 0 }
         default: return list   // SortDirection.None: `data.asSequence()`, the civ's own city list
         }
     }
@@ -334,7 +476,7 @@ struct OverviewScreen: View {
         case "⚔": return sorted(list, o) { Double($0.def.strength) }
         case "🏹": return sorted(list, o) { Double($0.def.rangedStrength) }
         case "👟": return sorted(list, o) { s.maxMovement(of: $0) * 100 + $0.movementLeft }
-        case L("Closest city"): return sortedByName(list, o, emptyLast: true) { closestCity(s, $0, visible)?.name ?? "" }
+        case L("Closest city"): return sortedByName(list, o, emptyLast: true) { closestCity(s, $0, visible).map { L($0.name) } ?? "" }   // Unciv getEntryString: `name.tr(hideIcons = true)`
         // Unciv Promotions.getEntryValue: (canBePromoted() ? 10000 : 0) + promotions.size
         case L("Promotions"): return sorted(list, o) { Double((canBePromoted(s, $0) ? 10000 : 0) + $0.promotions.count) }
         case L("Upgrade"): return sortedByName(list, o, emptyLast: true) { UnitUpgradeMenuView.upgradeTargets(s, $0).first.map { L($0.name) } ?? "" }
@@ -344,55 +486,90 @@ struct OverviewScreen: View {
         default: return list
         }
     }
+    /// Unciv UnitPromotions.getPromotions(sorted = true) as UnitOverviewTabHelpers asks it: the ruleset's order once the unit
+    /// has several, else its own; names the ruleset does not know are skipped
+    static func overviewPromotions(_ s: GameState, _ u: Unit) -> [String] {
+        let names = u.promotions.count > 1 ? s.rs.promotionOrder.map(\.name).filter { u.promotions.contains($0) } : u.promotions
+        return names.filter { s.rs.promotions[$0] != nil }
+    }
     /// Unciv UnitPromotions.canBePromoted: a promotion to take - one the XP pays for, or a free one
     private func canBePromoted(_ s: GameState, _ u: Unit) -> Bool { !s.availablePromotions(for: u).isEmpty }
     /// Unciv UnitOverviewTabColumn totals: how many units, how many can upgrade, how many are hurt, total XP.
     @ViewBuilder
     private func unitTotals(_ s: GameState, _ me: Civilization, _ cols: [(String, CGFloat)]) -> some View {
         let list = s.units(of: me.id)
-        let cells = ["\(L("Total")) \(list.count)", "", "", "", "", "", "",
+        let cells = ["\(list.count)", "", "", "", "", "", "",   // Name's getTotalsActor: `items.count().toCenteredLabel()` (UnitOverviewTabColumn.kt:47)
                      "",
                      "\(list.filter { !UnitUpgradeMenuView.upgradeTargets(s, $0).isEmpty }.count)",
                      "\(list.filter { $0.health < 100 }.count)",
                      "\(list.reduce(0) { $0 + $1.currentXP })"]
         HStack(spacing: 4) {
-            ForEach(Array(zip(cells, cols).enumerated()), id: \.offset) { _, cell in
+            ForEach(Array(zip(cells, cols).filter { $0.1.1 > 0 }.enumerated()), id: \.offset) { _, cell in   // a hidden (0-wide) column left out
                 Text(cell.0).font(Theme.small.bold()).foregroundStyle(Theme.gold).lineLimit(1).frame(width: cell.1.1, alignment: .leading)
             }
         }
     }
 
+    /// Unciv UnitSupplyTable: an ExpanderTab "Unit Supply" over the units grid (UnitOverviewTab's fixed content), opened at
+    /// the start - with the exclamation icon - only while there is a deficit; its rows the supply breakdown
+    private func unitSupplyTable(_ s: GameState, _ me: Civilization) -> some View {
+        // Unciv addLabeledValue: getBaseUnitSupply, getUnitSupplyFromCities, getUnitSupplyFromPop - the civ's difficulty and
+        // its uniques under their conditionals, UnitSupplyPerPop included
+        let baseSupply = s.baseUnitSupply(me.id)
+        let citySupply = s.unitSupplyFromCities(me.id)
+        let popSupply = s.unitSupplyFromPop(me.id)
+        let deficit = s.unitSupplyDeficit(me.id)
+        // the ExpanderTab's icon: OtherIcons/ExclamationMark while there is a deficit
+        return Expander(L("Unit Supply"), open: Binding(get: { unitSupplyOpen ?? (deficit > 0) }, set: { unitSupplyOpen = $0 }), compact: true,
+                        icon: deficit > 0 ? "ExclamationMark" : nil) {
+            VStack(alignment: .leading, spacing: 2) {
+                supplyRow(L("Base Supply"), "\(baseSupply)"); supplyRow(L("Cities"), "\(citySupply)"); supplyRow(L("Population"), "\(popSupply)")
+                Divider2()
+                supplyRow(L("Total Supply"), "\(s.unitSupply(me.id))"); supplyRow(L("In Use"), "\(s.units(of: me.id).count)")
+                Divider2()
+                supplyRow(L("Supply Deficit"), "\(deficit)"); supplyRow(L("Production Penalty"), "\(Int(s.unitSupplyProductionPenalty(me.id)))%")
+                if deficit > 0 { Text(L("Increase your supply or reduce the amount of units to remove the production penalty")).font(Theme.small).foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true) }
+            }
+        }
+    }
     private func units(_ s: GameState, _ me: Civilization) -> some View {
         Panel(padding: 8) {
             VStack(alignment: .leading, spacing: 4) {
                 // Unciv UnitOverviewTabColumn: Name, Action, Strength, Ranged, Movement, Closest city, Promotions, Upgrade, Health, XP
-                let cols: [(String, CGFloat)] = [(L("Name"), 110), ("✏️", 26), (L("Action"), 70), ("⚔", 34), ("🏹", 34), ("👟", 44), (L("Closest city"), 90), (L("Promotions"), 84), (L("Upgrade"), 90), (L("Health"), 50), (L("XP"), 56)]
+                // EditName's isVisible since 4.22.3/4.22.4: `!viewingPlayer.isSpectator()` - a spectator gets no rename column
+                let cols: [(String, CGFloat)] = [(L("Name"), 110), ("✏️", me.isSpectator ? 0 : 26), (L("Action"), 70), ("⚔", 34), ("🏹", 34), ("👟", 44), (L("Closest city"), 90), (L("Promotions"), 120), (L("Upgrade"), 90), (L("Health"), 50), (L("XP"), 56)]
                 let w = cols.map { $0.1 }
+                let shownCols = cols.filter { $0.1 > 0 }
                 let visible = s.visibleTiles(for: me.id)
                 // Unciv UnitOverviewTabHelpers: `viewingPlayer.isCurrentPlayer() && GUI.isAllowedChangeState()`
                 let canEnable = controller.isMyTurn && !me.isSpectator
-                ScrollView(.horizontal, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        gridHeader(cols, $unitSort)
+                pinnedGrid(target: unitScrollTarget) {
+                    // UnitOverviewTab.getFixedContent: the Unit Supply table over the grid's header (UnitOverviewTab.kt:84-89)
+                    unitSupplyTable(s, me).frame(width: w.reduce(0, +) + 4 * CGFloat(shownCols.count - 1), alignment: .leading)
+                    gridHeader(shownCols, $unitSort)
+                    gridSeparator(shownCols)
+                } content: {
                         ForEach(sortedUnits(s, me)) { u in
                             let closest = closestCity(s, u, visible)
                             let promotable = canBePromoted(s, u)
                             HStack(spacing: 4) {
                                 // Unciv UnitOverviewTabColumn.Name: the unit's displayName() - "name ([unit])", its religion too;
                                 // showWorldScreenAt(unit): resetToWorldScreen, setCenterPosition(its tile, forceSelectUnit = unit)
-                                Button { close(); controller.setCenterPosition(u.coord, forceSelectUnit: u.id); controller.refresh(full: false) } label: { Text(L(s.uncivDisplayName(u))).font(Theme.small).lineLimit(1).foregroundStyle(highlightUnit == u.id ? Theme.gold : Theme.cream).frame(width: w[0], alignment: .leading) }.buttonStyle(.plain)
+                                Button { close(); controller.setCenterPosition(u.coord, forceSelectUnit: u.id); controller.refresh(full: false) } label: { Text(verbatim: L(s.uncivDisplayName(u))).font(Theme.small).lineLimit(1).foregroundStyle(highlightUnit == u.id ? Theme.gold : s.isIdle(u) ? Theme.cream : Color(white: 0.75)).frame(width: w[0], alignment: .leading) }.buttonStyle(.uncivPlain)   // a unit that is not idle: LIGHT_GRAY (UnitOverviewTabColumn.kt:36-40)
                                 // Unciv EditName: UnitRenamePopup over the overview for this row's unit; OK updates the
                                 // grid and selects the row - the map's selection is not touched
-                                Button { renameUnitId = u.id } label: {
-                                    Image(systemName: "pencil").font(.system(size: 10)).foregroundStyle(Theme.gold).frame(width: w[1], alignment: .leading)
-                                }.buttonStyle(.plain)
+                                if !me.isSpectator {
+                                    Button { renameUnitId = u.id } label: {
+                                        Image(systemName: "pencil").font(.system(size: 10)).foregroundStyle(Theme.gold).frame(width: w[1], alignment: .leading)
+                                    }.buttonStyle(.uncivPlain)
+                                }
                                 Text(actionText(s, u).map { L($0) } ?? "").font(Theme.small).lineLimit(1).frame(width: w[2], alignment: .leading)
                                 Text(u.def.strength > 0 ? trNum(u.def.strength) : "").font(Theme.small).frame(width: w[3], alignment: .leading)
                                 Text(u.def.rangedStrength > 0 ? trNum(u.def.rangedStrength) : "").font(Theme.small).frame(width: w[4], alignment: .leading)
                                 Text(L(UnitPanel.movementString(s, u)))   // Movement column: getMovementString().toLabel()
                                     .font(Theme.small).frame(width: w[5], alignment: .leading)
                                 // Unciv ClosestCity: showWorldScreenAt(closestCityTile) - setCenterPosition with selectUnit
-                                Button { if let cc = closest { close(); controller.setCenterPosition(cc.coord); controller.refresh(full: false) } } label: { Text(closest?.name ?? "").font(Theme.small).lineLimit(1).foregroundStyle(closest?.coord == u.coord ? Theme.good : Theme.cream).frame(width: w[6], alignment: .leading) }.buttonStyle(.plain)
+                                Button { if let cc = closest { close(); controller.setCenterPosition(cc.coord); controller.refresh(full: false) } } label: { Text(closest.map { L($0.name) } ?? "").font(Theme.small).lineLimit(1).foregroundStyle(closest?.coord == u.coord ? Theme.good : Theme.cream).frame(width: w[6], alignment: .leading) }.buttonStyle(.uncivPlain)
                                 // Unciv getPromotionsTable: the star while canBePromoted(), dimmed unless the unit could take it now;
                                 // a click opens the picker to promote (canEnable) or at least to look at the promotions it has
                                 // game.pushScreen { PromotionPickerScreen(unit) { update(); select(Units, key) } }: the picker for
@@ -402,50 +579,58 @@ struct OverviewScreen: View {
                                     push("promotions") { controller.state.unit(id).map { $0.promotions != before.0 || $0.customName != before.1 } == true ? "\(id)" : "" }
                                     controller.promotionUnitId = id; close(); controller.afterSheetDismiss { controller.showPromotions = true }
                                 } } label: {
-                                    HStack(spacing: 0) {
-                                        Text(u.promotions.isEmpty ? "" : "\(u.promotions.count)")
-                                        if promotable { Text(" ★").opacity(canEnable && u.hasMovement && u.attacksThisTurn == 0 ? 1 : 0.75) }
-                                    }.font(Theme.small).frame(width: w[7], alignment: .leading)
-                                }.buttonStyle(.plain)
+                                    // updatePromotionsTable: the promotions' portraits (getPromotions(sorted = true)) in lines of at
+                                    // most 8, the icon count (star included) spread evenly over them, then OtherIcons/Star in
+                                    // GOLDENROD - darkened a quarter unless the unit could take it now - after the last line
+                                    let promos = Self.overviewPromotions(s, u)
+                                    let iconCount = promos.count + (promotable ? 1 : 0)
+                                    let perLine = promos.isEmpty ? 1 : (iconCount - 1) / ((iconCount - 1) / 8 + 1) + 1
+                                    let lines = stride(from: 0, to: promos.count, by: perLine).map { Array(promos[$0..<min(promos.count, $0 + perLine)]) }
+                                    HStack(alignment: .bottom, spacing: 0) {
+                                        VStack(alignment: .leading, spacing: 0) {
+                                            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                                                HStack(spacing: 0) { ForEach(line, id: \.self) { p in PromotionPortrait(name: p, size: 13) } }
+                                            }
+                                        }
+                                        if promotable {
+                                            ArtIcon(name: "Star", folder: "OtherIcons", fallback: "star.fill", size: 13).colorMultiply(Color(red: 0.855, green: 0.647, blue: 0.125))
+                                                .brightness(canEnable && u.hasMovement && u.attacksThisTurn == 0 ? 0 : -0.25).padding(.leading, 4)
+                                        }
+                                    }.frame(width: w[7], alignment: .leading)
+                                }.buttonStyle(.uncivPlain)
                                 // Unciv UnitOverviewTabHelpers.getUpgradeTable: one icon per upgrade this unit could
                                 // take (getUpgradeActionAnywhere, so units abroad show it too), green when it can be
                                 // done right now and dimmed when not. Clicking opens the UnitUpgradeMenu - cost,
                                 // what changes and a confirm button - it never spends gold by itself.
                                 HStack(spacing: 3) {
                                     ForEach(UnitUpgradeMenuView.upgradeTargets(s, u)) { target in
-                                        Button { upgradeMenuUnit = u.id } label: {
+                                        Button { upgradeMenuUnit = (u.id, target.name) } label: {
                                             HStack(spacing: 2) {
                                                 ArtIcon(name: target.name, folder: "Units", fallback: "arrow.up.circle.fill", size: 16)
-                                                Text(L(target.name)).font(Theme.small).lineLimit(1)
-                                            }.foregroundStyle(UnitUpgradeMenuView.canPerform(s, u, to: target) ? Theme.good : Theme.good.opacity(0.5))
-                                        }.buttonStyle(.plain)
+                                                Text(verbatim: L(target.name)).font(Theme.small).lineLimit(1)
+                                            }.foregroundStyle(canEnable && UnitUpgradeMenuView.canPerform(s, u, to: target) ? Theme.good : Theme.good.opacity(0.5))   // enable = canEnable && action != null (UnitOverviewTabHelpers.kt:64-71)
+                                        }.buttonStyle(.uncivPlain)
                                     }
                                 }.frame(width: w[8], alignment: .leading)
                                 Text(u.health < 100 ? "\(u.health)" : "").font(Theme.small).frame(width: w[9], alignment: .leading)
                                 Text(u.isMilitary ? "\(u.currentXP)/\(u.xpForNextPromotion)" : "").font(Theme.small).lineLimit(1).frame(width: w[10], alignment: .leading)
                             }
+                            .id("unit-\(u.id)")
                         }
+                        gridSeparator(shownCols)
                         unitTotals(s, me, cols)
-                    }
-                }
-                Divider2()
-                // Unciv UnitSupplyTable
-                let myCities = s.cities(of: me.id)
-                let baseSupply = s.difficulty.unitSupplyBase + Int(s.civUniques(me.id).filter { $0.pattern == "[] Unit Supply" }.reduce(0.0) { $0 + $1.double(0) })
-                let citySupply = s.difficulty.unitSupplyPerCity * myCities.count + Int(s.civUniques(me.id).filter { $0.pattern == "[] Unit Supply per city" }.reduce(0.0) { $0 + $1.double(0) } * Double(myCities.count))
-                let popSupply = Int(Double(myCities.reduce(0) { $0 + $1.population }) * s.rs.constants.unitSupplyPerPopulation)
-                let deficit = s.unitSupplyDeficit(me.id)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L("Unit Supply") + (deficit > 0 ? " ❗" : "")).font(Theme.heading(14)).foregroundStyle(deficit > 0 ? Theme.danger : Theme.gold)
-                    supplyRow(L("Base Supply"), "\(baseSupply)"); supplyRow(L("Cities"), "\(citySupply)"); supplyRow(L("Population"), "\(popSupply)")
-                    Divider2()
-                    supplyRow(L("Total Supply"), "\(s.unitSupply(me.id))"); supplyRow(L("In Use"), "\(s.units(of: me.id).count)")
-                    Divider2()
-                    supplyRow(L("Supply Deficit"), "\(deficit)"); supplyRow(L("Production Penalty"), "\(Int(s.unitSupplyProductionPenalty(me.id)))%")
-                    if deficit > 0 { Text(L("Increase your supply or reduce the amount of units to remove the production penalty")).font(Theme.small).foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true) }
                 }
             }
         }
+    }
+    /// A narrow column's header: one word to a line, each line kept whole and shrunk to the column's width
+    static func stackedHeader(_ text: String) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(text.split(separator: " ").enumerated()), id: \.offset) { _, word in
+                Text(String(word)).font(Theme.small.bold()).lineLimit(1).minimumScaleFactor(0.6)
+            }
+        }
+        .frame(maxWidth: .infinity)
     }
     private func supplyRow(_ label: String, _ value: String) -> some View { HStack { Text(label).font(Theme.small); Spacer(); Text(value).font(Theme.small.bold()) } }
     /// Unciv UnitOverviewTabHelpers.getActionText, untranslated: what the unit's `action` says, nil (an empty cell) when it
@@ -507,8 +692,10 @@ struct OverviewScreen: View {
             addUnimproved(c)
         }
         for o in s.civs where me.metCivs.contains(o.id) {
-            // Unciv: the resources the requests we sent would bring us (the trade's theirOffers)
-            for off in s.pendingOffers where off.from == me.id && off.to == o.id && !off.isFriendshipRequest { for r in off.want.resources where s.rs.resources[r] != nil { add(r, "TradeOffer", 1) } }
+            // Unciv: `otherCiv.tradeRequests.filter { requestingCiv == us }` → `trade.theirOffers` - the request is stored
+            // reversed (TradeTable / automation: `currentTrade.reverse()`), so its theirOffers are what WE offer ("Resources
+            // we're offering in trades")
+            for off in s.pendingOffers where off.from == me.id && off.to == o.id && !off.isFriendshipRequest { for r in off.give.resources where s.rs.resources[r] != nil { add(r, "TradeOffer", 1) } }
             if o.isCityState && s.ally(of: o.id) == me.id { for c in s.cities(of: o.id) { addUnimproved(c) } }
         }
         for r in s.rs.resources.values where r.resourceType == "Strategic" && s.canSeeResource(r.name, civId: me.id) { add(r.name, "No source", 0) }
@@ -533,10 +720,6 @@ struct OverviewScreen: View {
             if let i = grouped.firstIndex(where: { $0.key == k }) { grouped[i].members.append(o) } else { grouped.append((k, [o])) }
         }
         let extraCaptions = ["Unimproved": "Unimproved", "CelebratingWLTK": "WLTK+", "DemandingWLTK": "WLTK-", "TradeOffer": "Trade offer", "Stockpile": "Stockpile"]
-        let extraTips = ["Unimproved": "Number of tiles with this resource\nin your territory, without an\nappropriate improvement to use it",
-                         "CelebratingWLTK": "Number of your cities celebrating\n'We Love The King Day' thanks\nto access to this resource",
-                         "DemandingWLTK": "Number of your cities\ndemanding this resource for\n'We Love The King Day'",
-                         "TradeOffer": "Resources we're offering in trades", "Stockpile": "The currently accumulated stockpile amount"]
         var extraOrigins: [String] = []
         for o in extra.map(\.origin) where extraCaptions[o] != nil && !extraOrigins.contains(o) { extraOrigins.append(o) }
         func amount(_ r: String, _ o: String) -> Int? { drill.contains { $0.resource == r && $0.origin == o } ? drill.filter { $0.resource == r && $0.origin == o }.reduce(0) { $0 + $1.amount } : nil }
@@ -552,46 +735,103 @@ struct OverviewScreen: View {
         func label(_ r: ResourceDef, _ o: String, _ n: Int) -> some View {
             Text((r.isStockpiled && n >= 0 && o != "Stockpile" ? "+" : "") + "\(n)").font(Theme.caption).foregroundStyle(deficit(r, o, n) ? Color.red : Theme.cream)
         }
-        return ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .center, horizontalSpacing: 14, verticalSpacing: 8) {
-                GridRow {
-                    Color.clear.frame(width: 1, height: 1); Color.clear.frame(width: 1, height: 1)
-                    ForEach(grouped, id: \.key) { g in Text(L(g.key)).font(Theme.caption.bold()) }
-                    Text(L("Total")).font(Theme.caption.bold())
-                    ForEach(extraOrigins, id: \.self) { o in
-                        Text(L(extraCaptions[o]!)).font(Theme.caption.bold()).help(L(extraTips[o]!))
-                    }
-                }
-                Divider().gridCellUnsizedAxes(.horizontal)
-                ForEach(resources, id: \.name) { r in
-                    GridRow {
-                        Button {
-                            if let n = s.exploredResourcesNotification(me.id, resource: r.name) { close(); controller.showOneTimeNotification(n, inList: false) }
-                        } label: { ArtIcon(name: r.name, folder: "ResourceIcons", fallback: "leaf.fill", size: 36) }.buttonStyle(.plain)
-                        Button { push("civilopedia"); close(); controller.civilopediaEntry = "Resource/\(r.name)"; controller.showCivilopedia = true } label: {
-                            Text(L(r.name)).font(Theme.caption).foregroundStyle(deficit(r, "Total", total(r.name)) ? Color.red : Theme.cream)
-                        }.buttonStyle(.plain).gridColumnAlignment(.leading)
-                        ForEach(grouped, id: \.key) { g in
-                            HStack(spacing: 10) { ForEach(g.members, id: \.self) { o in if let n = amount(r.name, o) { label(r, o, n) } } }
-                        }
-                        label(r, "Total", total(r.name))
-                        ForEach(extraOrigins, id: \.self) { o in
-                            if let n = extraAmount(r.name, o) {
-                                if o == "Unimproved" {
-                                    Button {
-                                        if let item = s.exploredResourcesNotification(me.id, resource: r.name, filter: { t in
-                                            guard let owner = t.ownerCivId, owner == me.id || (s.civ(owner)?.isCityState == true && s.ally(of: owner) == me.id) else { return false }
-                                            return countAsUnimproved(s, me, t)
-                                        }) { close(); controller.showOneTimeNotification(item, inList: false) }
-                                    } label: { label(r, o, n) }.buttonStyle(.plain)
-                                } else { label(r, o, n) }
-                            } else { Color.clear.frame(width: 1, height: 1) }
-                        }
-                    }
-                }
-            }
-            .padding(10)
+        let horizontalCaptions = ["Unimproved": "Unimproved", "CelebratingWLTK": "We Love The King Day", "DemandingWLTK": "WLTK demand", "TradeOffer": "Trade offer", "Stockpile": "Stockpiled resources"]
+        func resourceImage(_ r: ResourceDef) -> some View {
+            Button {
+                if let n = s.exploredResourcesNotification(me.id, resource: r.name) { close(); controller.showOneTimeNotification(n, inList: false) }
+            } label: { ArtIcon(name: r.name, folder: "ResourceIcons", fallback: "leaf.fill", size: 36) }.buttonStyle(.uncivPlain)
         }
+        @ViewBuilder func extraLabel(_ r: ResourceDef, _ o: String) -> some View {
+            if let n = extraAmount(r.name, o) {
+                if o == "Unimproved" {
+                    Button {
+                        if let item = s.exploredResourcesNotification(me.id, resource: r.name, filter: { t in
+                            guard let owner = t.ownerCivId, owner == me.id || (s.civ(owner)?.isCityState == true && s.ally(of: owner) == me.id) else { return false }
+                            return countAsUnimproved(s, me, t)
+                        }) { close(); controller.showOneTimeNotification(item, inList: false) }
+                    } label: { label(r, o, n) }.buttonStyle(.uncivPlain)
+                } else { label(r, o, n) }
+            } else { Color.clear.frame(width: 1, height: 1) }
+        }
+        // Unciv getTurnImage: the "Turn right" icon in a light grey circle (turned a quarter in the vertical layout) - a tap
+        // switches between the two layouts (ResourcesTabPersistableData.vertical, horizontal by default)
+        let turnButton = Button { resourcesVertical.toggle(); UserSettings.overviewResourcesVertical = resourcesVertical } label: {
+            ArtIcon(name: "Turn right", folder: "OtherIcons", fallback: "arrow.turn.up.right", size: 24).colorMultiply(Theme.panelDark)
+                .rotationEffect(.degrees(resourcesVertical ? 90 : 0))
+                .frame(width: 36, height: 36).background(Circle().fill(Theme.creamDim))
+        }.buttonStyle(.uncivPlain)
+        let vSep = Rectangle().fill(Theme.creamDim.opacity(0.5)).frame(width: 1).gridCellUnsizedAxes(.vertical)   // addSeparatorVertical(Color.GRAY)
+        let cw = columnWidths["Resources"] ?? [:]
+        return Group { if !resourcesVertical {
+          ScrollView(.horizontal, showsIndicators: false) {
+                // updateHorizontal: the icons across the top; a row per origin; a grey separator; Total; a separator and a
+                // row per origin outside the totals
+                Grid(alignment: .center, horizontalSpacing: 14, verticalSpacing: 8) {
+                    GridRow { turnButton; ForEach(resources, id: \.name) { r in resourceImage(r) } }
+                    Divider2().gridCellUnsizedAxes(.horizontal)
+                    ForEach(origins, id: \.self) { o in
+                        GridRow {
+                            Text(L(o.hasSuffix("+") ? String(o.dropLast()) : o)).font(Theme.caption).gridColumnAlignment(.leading)
+                            ForEach(resources, id: \.name) { r in if let n = amount(r.name, o) { label(r, o, n) } else { Color.clear.frame(width: 1, height: 1) } }
+                        }
+                    }
+                    Rectangle().fill(Theme.creamDim.opacity(0.5)).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+                    GridRow {
+                        Text(L("Total")).font(Theme.caption)
+                        ForEach(resources, id: \.name) { r in label(r, "Total", total(r.name)) }
+                    }
+                    if !extraOrigins.isEmpty {
+                        Divider2().gridCellUnsizedAxes(.horizontal)
+                        ForEach(extraOrigins, id: \.self) { o in
+                            GridRow {
+                                Text(L(horizontalCaptions[o]!)).font(Theme.caption)
+                                ForEach(resources, id: \.name) { r in extraLabel(r, o) }
+                            }
+                        }
+                    }
+                }
+                .padding(10)
+          }
+        } else {
+            // updateVertical: the origin captions across the top with grey vertical separators before the origins and after
+            // Total, a separator under them - the page's fixedContent, above the rows' scroll, its columns equalized with
+            // the rows' (equalizeColumns(fixedContent, this)); a row per resource
+            let g0 = 2, total0 = 2 + grouped.count, extra0 = 3 + grouped.count
+            pinnedGrid(centered: true) {
+                Grid(alignment: .center, horizontalSpacing: 14, verticalSpacing: 8) {
+                    GridRow {
+                        turnButton.overviewColumn(0, cw); Color.clear.frame(width: 1, height: 1).overviewColumn(1, cw); vSep
+                        // (Unciv's toLabel() does not wrap: a caption keeps its one line and the table grows - the page scrolls)
+                        ForEach(Array(grouped.enumerated()), id: \.element.key) { i, g in Text(L(g.key)).font(Theme.caption).overviewColumn(g0 + i, cw) }
+                        Text(L("Total")).font(Theme.caption).overviewColumn(total0, cw)
+                        vSep
+                        ForEach(Array(extraOrigins.enumerated()), id: \.element) { i, o in Text(L(extraCaptions[o]!)).font(Theme.caption).overviewColumn(extra0 + i, cw) }
+                    }
+                    Divider2().gridCellUnsizedAxes(.horizontal)
+                }
+                .padding(.horizontal, 10).padding(.top, 10)
+            } content: {
+                Grid(alignment: .center, horizontalSpacing: 14, verticalSpacing: 8) {
+                    ForEach(resources, id: \.name) { r in
+                        GridRow {
+                            resourceImage(r).overviewColumn(0, cw)
+                            Button { push("civilopedia"); close(); controller.civilopediaEntry = "Resource/\(r.name)"; controller.showCivilopedia = true } label: {
+                                Text(verbatim: L(r.name)).font(Theme.caption).foregroundStyle(deficit(r, "Total", total(r.name)) ? Color.red : Theme.cream)
+                            }.buttonStyle(.uncivPlain).overviewColumn(1, cw, alignment: .leading)
+                            vSep
+                            ForEach(Array(grouped.enumerated()), id: \.element.key) { i, g in
+                                HStack(spacing: 10) { ForEach(g.members, id: \.self) { o in if let n = amount(r.name, o) { label(r, o, n) } } }.overviewColumn(g0 + i, cw)
+                            }
+                            label(r, "Total", total(r.name)).overviewColumn(total0, cw)
+                            vSep
+                            ForEach(Array(extraOrigins.enumerated()), id: \.element) { i, o in extraLabel(r, o).overviewColumn(extra0 + i, cw) }
+                        }
+                    }
+                }
+                .padding(.horizontal, 10).padding(.bottom, 10)
+            }
+            .onPreferenceChange(OverviewColumnWidths.self) { columnWidths["Resources"] = $0 }
+        } }
     }
 
     /// Unciv WonderOverviewTab / WonderInfo.collectInfo: the world wonders the player may see (shouldBeDisplayed: not hidden
@@ -615,14 +855,28 @@ struct OverviewScreen: View {
             }
         let placed = Dictionary(s.map.tiles.compactMap { t in t.naturalWonder.map { ($0, t) } }, uniquingKeysWith: { a, _ in a })
         let naturalWonders = placed.keys.sorted { LocaleCode.compare(L($0), L($1)) == .orderedAscending }
-        return Grid(alignment: .center, horizontalSpacing: 18, verticalSpacing: 10) {
-            GridRow { Color.clear.frame(width: 1, height: 1); Text(L("Name")); Text(L("Status")); Text(L("Location")) }.font(Theme.caption.bold())
+        let cw = columnWidths["Wonders"] ?? [:]
+        // the era and Natural Wonders lines span the four columns with no width of their own (gridCellUnsizedAxes): the
+        // rows' cells size the grid, and the line fills what they leave - a width added up from the measured columns came
+        // out wider than the grid and pushed the era's name past its right edge
+        // WonderOverviewTab.fixedContent: an empty cell, Name, Status, Location - above the rows' scroll, its columns
+        // equalized with the rows' (equalizeColumns(fixedContent, this))
+        return pinnedGrid(centered: true) {
+            Grid(alignment: .center, horizontalSpacing: 18, verticalSpacing: 10) {
+                GridRow {
+                    Color.clear.frame(width: 1, height: 1).overviewColumn(0, cw)
+                    Text(L("Name")).overviewColumn(1, cw, alignment: .leading); Text(L("Status")).overviewColumn(2, cw, alignment: .leading); Text(L("Location")).overviewColumn(3, cw, alignment: .leading)
+                }.font(Theme.caption)
+            }.padding(.top, 6)
+        } content: {
+          Grid(alignment: .center, horizontalSpacing: 18, verticalSpacing: 10) {
             ForEach(all) { w in
                 let era = eraOf(w)
                 let groupName = era.map { s.rs.eras[min($0, s.rs.eras.count - 1)].name } ?? "Other"
                 if all.first(where: { eraOf($0) == era })?.name == w.name {
                     let color = era.map { eraColor(s, $0) } ?? Color.white
-                    HStack(spacing: 4) { Rectangle().fill(color).frame(height: 2); Text(L(groupName)).font(Theme.caption).foregroundStyle(color) }.gridCellColumns(4)
+                    // (Unciv 4X's minimal look, 20 Oct: a hairline and the era's name in small caps, in its colour)
+                    Color.clear.frame(height: 12).frame(maxWidth: .infinity).overlay { HStack(spacing: 6) { Rectangle().fill(color.opacity(0.45)).frame(height: 0.5); Text(L(groupName).uppercased()).font(.system(size: 9, weight: .semibold)).tracking(1).foregroundStyle(color.opacity(0.9)).fixedSize() } }.gridCellUnsizedAxes(.horizontal).gridCellColumns(4)
                 }
                 // collectInfo walks gameInfo.getCities() (civ by civ) and the last city with the wonder writes the entry
                 let owner = s.civs.flatMap { s.cities(of: $0.id) }.last { $0.buildings.contains(w.name) }
@@ -635,41 +889,49 @@ struct OverviewScreen: View {
                 GridRow {
                     Button { push("civilopedia"); close(); controller.civilopediaEntry = "Wonder/\(w.name)"; controller.showCivilopedia = true } label: {
                         ArtIcon(name: w.name, folder: "BuildingIcons", fallback: "building.columns.fill", size: 36)
-                    }.buttonStyle(.plain)
-                    Text(L(w.name)).font(Theme.caption)
-                    Text(status).font(Theme.caption)
-                    if let o = owner, o.civId == me.id || me.explored.contains(o.coord) {
-                        // Unciv WonderOverviewTab: resetToWorldScreen, setCenterPosition(wonder.location.position)
-                        Button { close(); controller.setCenterPosition(o.coord); controller.refresh(full: false) } label: { Text(L(o.name)).font(Theme.caption) }.buttonStyle(.plain)
-                    } else { Color.clear.frame(width: 1, height: 1) }
+                    }.buttonStyle(.uncivPlain).overviewColumn(0, cw)
+                    Text(verbatim: L(w.name)).font(Theme.caption).overviewColumn(1, cw, alignment: .leading)
+                    Text(status).font(Theme.caption).overviewColumn(2, cw, alignment: .leading)
+                    Group {
+                        if let o = owner, o.civId == me.id || me.explored.contains(o.coord) {
+                            // Unciv WonderOverviewTab: resetToWorldScreen, setCenterPosition(wonder.location.position)
+                            Button { close(); controller.setCenterPosition(o.coord); controller.refresh(full: false) } label: { Text(verbatim: L(o.name)).font(Theme.caption) }.buttonStyle(.uncivPlain)
+                        } else { Color.clear.frame(width: 1, height: 1) }
+                    }.overviewColumn(3, cw, alignment: .leading)
                 }
             }
             if !naturalWonders.isEmpty {
                 let forest = Color(red: 0.13, green: 0.55, blue: 0.13)
-                HStack(spacing: 4) { Rectangle().fill(forest).frame(height: 2); Text(L("Natural Wonders")).font(Theme.caption).foregroundStyle(forest) }.gridCellColumns(4)
+                Color.clear.frame(height: 12).frame(maxWidth: .infinity).overlay { HStack(spacing: 6) { Rectangle().fill(forest.opacity(0.45)).frame(height: 0.5); Text(L("Natural Wonders").uppercased()).font(.system(size: 9, weight: .semibold)).tracking(1).foregroundStyle(forest).fixedSize() } }.gridCellUnsizedAxes(.horizontal).gridCellColumns(4)
                 ForEach(naturalWonders, id: \.self) { name in
                     let t = placed[name]!
                     let owned = t.ownerCivId == me.id
                     let seen = me.seenNaturalWonders.contains(name)
                     // Unciv: a natural wonder not found stays "Unknown" unless a quest names it
-                    let fromQuest = s.civs.contains { cs in cs.quests.contains { $0.name == "Find Natural Wonder" && $0.target == name && ($0.assigneeId == nil || $0.assigneeId == me.id) && $0.completedBy == nil } }
+                    let fromQuest = knownFromQuest(s, me, name)
                     let unknown = !owned && !seen && !fromQuest
                     GridRow {
-                        if unknown { Color.clear.frame(width: 1, height: 1) } else {
-                            Button { push("civilopedia"); close(); controller.civilopediaEntry = "Terrain/\(name)"; controller.showCivilopedia = true } label: {
-                                ArtIcon(name: name, folder: "Tiles", fallback: "mountain.2.fill", size: 40)
-                            }.buttonStyle(.plain)
-                        }
-                        Text(unknown ? L("Unknown") : L(name)).font(Theme.caption)
-                        Text(unknown ? L("Unknown") : owned ? L("Owned") : seen ? (t.ownerCivId.flatMap { s.civ($0)?.nation }.map { L($0) } ?? L("Known")) : L("Not found")).font(Theme.caption)
-                        if owned || seen {
-                            Button { close(); controller.setCenterPosition(t.coord); controller.refresh(full: false) } label: { Text(naturalWonderLocation(t, s, me)).font(Theme.caption) }.buttonStyle(.plain)
-                        } else { Color.clear.frame(width: 1, height: 1) }
+                        Group {
+                            if unknown { Color.clear.frame(width: 1, height: 1) } else {
+                                Button { push("civilopedia"); close(); controller.civilopediaEntry = "Terrain/\(name)"; controller.showCivilopedia = true } label: {
+                                    ArtIcon(name: name, folder: "Tiles", fallback: "mountain.2.fill", size: 40)
+                                }.buttonStyle(.uncivPlain)
+                            }
+                        }.overviewColumn(0, cw)
+                        Text(unknown ? L("Unknown") : L(name)).font(Theme.caption).overviewColumn(1, cw, alignment: .leading)
+                        Text(unknown ? L("Unknown") : owned ? L("Owned") : seen ? (t.ownerCivId.flatMap { s.civ($0)?.nation }.map { L($0) } ?? L("Known")) : L("Not found")).font(Theme.caption).overviewColumn(2, cw, alignment: .leading)
+                        Group {
+                            if owned || seen {
+                                Button { close(); controller.setCenterPosition(t.coord); controller.refresh(full: false) } label: { Text(naturalWonderLocation(t, s, me)).font(Theme.caption) }.buttonStyle(.uncivPlain)
+                            } else { Color.clear.frame(width: 1, height: 1) }
+                        }.overviewColumn(3, cw, alignment: .leading)
                     }
                 }
             }
+          }
+          .padding(.bottom, 10)
         }
-        .frame(maxWidth: .infinity)
+        .onPreferenceChange(OverviewColumnWidths.self) { columnWidths["Wonders"] = $0 }
     }
 
     /// Unciv Era.getColor: the era's iconRGB
@@ -697,7 +959,18 @@ struct OverviewScreen: View {
         let diploOrder = s.diplomacyOrder(me.id)
         // `diplomacy.otherCiv.tradeRequests.filter { it.requestingCiv == civID }`, diplomacy by diplomacy
         let pendingAll = s.pendingOffers.filter { $0.from == me.id && !$0.isFriendshipRequest }   // tradeRequests only
-        let pending = diploOrder.flatMap { cid in pendingAll.filter { $0.to == cid } }
+        // Unciv 5.0.1 (3e51b598c): the diplomacies with a request are stable-sorted by
+        // `(civs.indexOf(otherCiv) - civs.indexOf(viewingPlayer)).mod(civs.size)` - "civs take their turns in list order,
+        // starting with the one after us", so the requests evaluated first are on top. (4.22.16's
+        // `indexOf(otherCiv) % indexOf(viewingPlayer)` divided by zero for the first civ and sorted wrongly for the others.)
+        let myIndex = s.civs.firstIndex { $0.id == me.id } ?? -1   // Kotlin indexOf: -1 when absent
+        func turnKey(_ cid: Int) -> Int {
+            let n = s.civs.count, d = (s.civs.firstIndex { $0.id == cid } ?? -1) - myIndex
+            return n == 0 ? 0 : ((d % n) + n) % n
+        }
+        let pendingCivs = diploOrder.filter { cid in pendingAll.contains { $0.to == cid } }
+        let pending = Array(pendingCivs.enumerated()).sorted { (turnKey($0.element), $0.offset) < (turnKey($1.element), $1.offset) }
+            .flatMap { e in pendingAll.filter { $0.to == e.element } }
         let trades = s.currentTrades(me)
         // `if (offers.isEmpty()) 0 else offers.maxByOrNull { it.duration }!!.duration`
         func key(_ id: Int) -> Int { trades[id]?.first?.ours.map { $0.duration }.max() ?? 0 }
@@ -712,8 +985,8 @@ struct OverviewScreen: View {
                 Text(L("Pending trades")).font(Theme.heading(18)).padding(.top, 6)
                 ForEach(pending) { o in
                     // Unciv createOffersTable: one row per offer, its getOfferText (a turns line stays with its offer)
-                    let give = s.offerTexts(o.give, tail: o.evTailGive)
-                    let want = s.offerTexts(o.want, tail: o.evTailWant)
+                    let give = s.offerTexts(o.give, tail: o.evTailGive, request: o, part: "give")
+                    let want = s.offerTexts(o.want, tail: o.evTailWant, request: o, part: "want")
                     tradeTable(s, me, s.civ(o.to), ours: give, theirs: want)
                 }
             }
@@ -744,9 +1017,9 @@ struct OverviewScreen: View {
         let outer = Color(uiColor: UIColor(rgb: civ.nationDef?.outerColor ?? [60, 60, 60]))
         let inner = Color(uiColor: UIColor(rgb: civ.nationDef?.innerColor ?? [230, 230, 230]))
         return VStack(spacing: 8) {
-            HStack(spacing: 5) { NationBadge(nation: civ.nationDef, size: 30); Text(L(civ.nation)).font(Theme.caption.bold()).foregroundStyle(inner) }
+            HStack(spacing: 5) { NationBadge(nation: civ.nationDef, size: 30); Text(verbatim: L(civ.nation)).font(Theme.caption.bold()).foregroundStyle(inner) }
             Rectangle().fill(inner.opacity(0.5)).frame(height: 1)
-            ForEach(Array(offers.enumerated()), id: \.offset) { _, t in Text(t.contains("\n") ? t : t + "\n").font(Theme.caption).foregroundStyle(inner).multilineTextAlignment(.center) }
+            ForEach(Array(offers.enumerated()), id: \.offset) { _, t in InlineIcons.text(t.contains("\n") ? t : t + "\n", size: 12).font(Theme.caption).foregroundStyle(inner).multilineTextAlignment(.center) }
             ForEach(0..<pad, id: \.self) { _ in Text("\n").font(Theme.caption) }
         }
         .padding(10).frame(maxWidth: .infinity).background(outer)
@@ -773,56 +1046,87 @@ struct OverviewScreen: View {
 
     private func politicsTable(_ s: GameState, _ me: Civilization) -> some View {
         let civs = (me.isSpectator ? [] : [me]) + knownCivsSorted(s, me, cityStates: false)
-        return Grid(alignment: .top, horizontalSpacing: 16, verticalSpacing: 14) {
-            GridRow {
-                Color.clear.frame(width: 1, height: 1)
-                Text(L("Civilization Info")); Text(L("Social policies")); Text(L("Wonders"))
-                VStack(spacing: 6) {
-                    Text(L("Relations"))
-                    Button(L("Show diagram")) { controller.overviewShowDiagram = true; overviewRevision += 1 }.buttonStyle(ThemedButtonStyle(compact: true))
-                }
-            }.font(Theme.caption.bold())
-            ForEach(civs) { c in
-                Divider().gridCellUnsizedAxes(.horizontal)
+        // Unciv createGlobalPoliticsHeader / createGlobalPoliticsTable: nine columns, five of content and a grey vertical
+        // separator between each two (addSeparatorVertical(Color.GRAY)), a grey separator under the header and between rows
+        let grey = Theme.creamDim.opacity(0.5)
+        func vSep() -> some View { Rectangle().fill(grey).frame(width: 1).gridCellUnsizedAxes(.vertical) }
+        let cw = columnWidths["Politics"] ?? [:]
+        return pinnedGrid(centered: true) {
+            // createGlobalPoliticsHeader (fixedContent): the empty portrait column, the four captions - Relations with the
+            // diagram button under it - the grey vertical separators, and a grey separator under it all
+            Grid(alignment: .center, horizontalSpacing: 16, verticalSpacing: 6) {
                 GridRow {
-                    NationBadge(nation: c.nationDef, size: 64)
+                    Color.clear.frame(width: 1, height: 1).overviewColumn(0, cw)
+                    vSep(); Text(L("Civilization Info")).overviewColumn(1, cw); vSep(); Text(L("Social policies")).overviewColumn(2, cw); vSep(); Text(L("Wonders")).overviewColumn(3, cw); vSep()
+                    VStack(spacing: 6) {
+                        Text(L("Relations"))
+                        Button(L("Show diagram")) { controller.overviewShowDiagram = true; overviewRevision += 1 }.buttonStyle(ThemedButtonStyle(compact: true))
+                    }.overviewColumn(4, cw)
+                }.font(Theme.caption)
+                Rectangle().fill(grey).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+            }.padding(.top, 6)
+        } content: {
+          // createGlobalPoliticsTable: "We already have a separator under the fixed header, we only need them here between rows"
+          Grid(alignment: .top, horizontalSpacing: 16, verticalSpacing: 14) {
+            ForEach(Array(civs.enumerated()), id: \.element.id) { i, c in
+                if i > 0 { Rectangle().fill(grey).frame(height: 1).gridCellUnsizedAxes(.horizontal) }
+                GridRow {
+                    NationBadge(nation: c.nationDef, size: 64).overviewColumn(0, cw)
+                    vSep()
                     // Unciv getCivInfoTable: leader, civ, era
                     VStack(spacing: 3) {
                         Text(L(c.nationDef?.leaderName ?? "")).font(Theme.heading(18))
-                        Text(L(c.nation)).font(Theme.caption)
+                        Text(verbatim: L(c.nation)).font(Theme.caption)
                         Text(L(c.eraName)).font(Theme.caption)
-                    }
+                    }.overviewColumn(1, cw, alignment: .top)
+                    vSep()
                     // Unciv getPoliciesTable: "[branch]: adopted count" for each adopted branch
                     VStack(spacing: 3) {
                         ForEach(s.rs.policyBranches.filter { c.openBranches.contains($0.name) }, id: \.name) { br in
                             Text(L("[\(br.name)]: \(1 + br.policies.filter { c.policies.contains($0.name) && !$0.isBranchCompletion }.count)")).font(Theme.caption)
                         }
-                    }
-                    wondersOfCiv(s, me, c)
-                    relationsOfCiv(s, me, c)
+                    }.overviewColumn(2, cw, alignment: .top)
+                    vSep()
+                    wondersOfCiv(s, me, c).overviewColumn(3, cw, alignment: .top)
+                    vSep()
+                    relationsOfCiv(s, me, c).overviewColumn(4, cw, alignment: .top)
                 }
             }
+          }
+          .padding(.bottom, 10)
         }
-        .frame(maxWidth: .infinity)
+        .onPreferenceChange(OverviewColumnWidths.self) { columnWidths["Politics"] = $0 }
     }
 
     /// Unciv getWondersOfCivTable: the built wonders and owned natural wonders of the civ, each tappable while its tile is visible
     private func wondersOfCiv(_ s: GameState, _ me: Civilization, _ c: Civilization) -> some View {
         let visible = s.visibleTiles(for: me.id)
+        // Unciv `WonderInfo().collectInfo(viewingPlayer)` filtered to this civ: the built wonders in WonderOverviewTab's order -
+        // by era number (a wonder with no era last), then by translated name - and the natural wonders after them by name
+        func eraOf(_ name: String) -> Int { s.rs.buildings[name]?.requiredTech.flatMap { s.rs.techs[$0]?.era }.map { s.rs.eraIndex($0) } ?? 100 }
         let built: [(String, HexCoord)] = s.cities(of: c.id).flatMap { city in city.buildings.filter { s.rs.buildings[$0]?.isWonder == true }.map { ($0, city.coord) } }
-            .sorted { LocaleCode.compare(L($0.0), L($1.0)) == .orderedAscending }
+            .sorted { a, b in
+                let ea = eraOf(a.0), eb = eraOf(b.0)
+                return ea != eb ? ea < eb : LocaleCode.compare(L(a.0), L(b.0)) == .orderedAscending
+            }
         let natural: [(String, HexCoord)] = s.map.tiles.filter { $0.naturalWonder != nil && $0.ownerCivId == c.id }.map { ($0.naturalWonder!, $0.coord) }
-            .filter { n in c.id == me.id || me.seenNaturalWonders.contains(n.0) }
+            // WonderOverviewTab.collectInfo keeps a natural wonder not found when a quest names it (knownFromQuest), its owner set
+            .filter { n in c.id == me.id || me.seenNaturalWonders.contains(n.0) || knownFromQuest(s, me, n.0) }
+            .sorted { L($0.0).localizedCompare(L($1.0)) == .orderedAscending }
         return VStack(alignment: .leading, spacing: 3) {
             ForEach(Array((built + natural).enumerated()), id: \.offset) { _, w in
                 if visible.contains(w.1) {
                     // resetToWorldScreen, setCenterPosition(wonder.location.position)
-                    Button { close(); controller.setCenterPosition(w.1); controller.refresh(full: false) } label: { Text(L(w.0)).font(Theme.caption) }.buttonStyle(.plain)
-                } else { Text(L(w.0)).font(Theme.caption) }
+                    Button { close(); controller.setCenterPosition(w.1); controller.refresh(full: false) } label: { InlineIcons.text(LI(w.0), size: 12).font(Theme.caption) }.buttonStyle(.uncivPlain)
+                } else { InlineIcons.text(LI(w.0), size: 12).font(Theme.caption) }
             }
         }
     }
 
+    /// Unciv WonderOverviewTab.knownFromQuest: a city-state's "Find Natural Wonder" quest for us names it
+    private func knownFromQuest(_ s: GameState, _ me: Civilization, _ name: String) -> Bool {
+        s.civs.contains { cs in cs.quests.contains { $0.name == "Find Natural Wonder" && $0.target == name && ($0.assigneeId == nil || $0.assigneeId == me.id) && $0.completedBy == nil } }
+    }
     /// Unciv getPoliticsOfCivTable: nothing for a civ we do not know; "Defeated"; wars in red, defensive pacts in cyan or
     /// friendships in green with their turns, denunciations in red with their turns, allied city-states in cyan
     private func relationsOfCiv(_ s: GameState, _ me: Civilization, _ c: Civilization) -> some View {
@@ -832,19 +1136,19 @@ struct OverviewScreen: View {
         return VStack(alignment: .leading, spacing: 3) {
             if known {
                 if !c.isAlive { Text(L("Defeated") + " ☠").font(Theme.caption) } else {
-                    ForEach(theirs.filter { c.isAtWar(with: $0.id) }) { o in Text(L("At war with [\(civName(s, me, o))]")).font(Theme.caption).foregroundStyle(Color.red) }
+                    ForEach(theirs.filter { c.isAtWar(with: $0.id) }) { o in InlineIcons.text(LI("At war with [\(civName(s, me, o))]"), size: 14).font(Theme.caption).foregroundStyle(Color.red) }
                     ForEach(theirs) { o in
                         if c.defensivePacts.contains(o.id) {
-                            Text(L("Defensive pact with [\(civName(s, me, o))]") + " (\(s.flag(c.id, o.id, "DefensivePact"))⏳)").font(Theme.caption).foregroundStyle(Color.cyan)
+                            InlineIcons.text(L("Defensive pact with [\(civName(s, me, o))]") + " (\(s.flag(c.id, o.id, "DefensivePact"))⏳)", size: 12).font(Theme.caption).foregroundStyle(Color.cyan)
                         } else if s.hasFlag(c.id, o.id, "DeclarationOfFriendship") {
-                            Text(L("Friends with [\(civName(s, me, o))]") + " (\(s.flag(c.id, o.id, "DeclarationOfFriendship"))⏳)").font(Theme.caption).foregroundStyle(Color.green)
+                            InlineIcons.text(L("Friends with [\(civName(s, me, o))]") + " (\(s.flag(c.id, o.id, "DeclarationOfFriendship"))⏳)", size: 12).font(Theme.caption).foregroundStyle(Color.green)
                         }
                     }
                     ForEach(theirs.filter { s.hasFlag(c.id, $0.id, "Denunciation") }) { o in
-                        Text(L("Denounced [\(civName(s, me, o))]") + " (\(s.flag(c.id, o.id, "Denunciation"))⏳)").font(Theme.caption).foregroundStyle(Color.red)
+                        InlineIcons.text(L("Denounced [\(civName(s, me, o))]") + " (\(s.flag(c.id, o.id, "Denunciation"))⏳)", size: 12).font(Theme.caption).foregroundStyle(Color.red)
                     }
                     ForEach(s.civs.filter { $0.isCityState && $0.isAlive && s.ally(of: $0.id) == c.id }) { cs in
-                        Text(L("Allied with [\(civName(s, me, cs))]")).font(Theme.caption).foregroundStyle(Color.cyan)
+                        InlineIcons.text(LI("Allied with [\(civName(s, me, cs))]"), size: 14).font(Theme.caption).foregroundStyle(Color.cyan)
                     }
                 }
             }
@@ -860,7 +1164,7 @@ struct OverviewScreen: View {
         let defeated = knownCivsSorted(s, me, cityStates: withCS, defeated: true).filter { !$0.isAlive }
         // Unciv updateDiagram: `shouldHideCivCount() || includeCityStates && hideCityStateCount()`
         let hideCount = s.shouldHideCivCount(me) || (withCS && s.hideCityStateCount(me))
-        let relevantCount = hideCount ? "?" : "\(s.civs.filter { !$0.isSpectator && !$0.isBarbarian && (withCS || !$0.isCityState) }.count)"
+        let relevantCount = hideCount ? "?" : trNum(s.civs.filter { !$0.isSpectator && !$0.isBarbarian && (withCS || !$0.isCityState) }.count)
         return VStack(spacing: 12) {
             HStack(spacing: 10) {
                 Button(L("City-States")) { controller.overviewDiagramCityStates.toggle(); overviewRevision += 1 }
@@ -868,7 +1172,8 @@ struct OverviewScreen: View {
                 Button(L("Show global politics")) { controller.overviewShowDiagram = false; overviewRevision += 1 }.buttonStyle(ThemedButtonStyle(compact: true))
             }
             if undefeated.contains(where: { $0.id != me.id }) {
-                PoliticsDiagram(state: s, civs: undefeated).frame(width: 300, height: 300)
+                // Unciv updateDiagram builds a new GlobalPoliticsDiagramGroup each time - every civ and relation selected again
+                PoliticsDiagram(state: s, civs: undefeated).frame(width: 300, height: 300).id(overviewRevision)
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text(L("[\(relevantCount)] Civilizations in the game")).font(Theme.caption).frame(maxWidth: .infinity)
@@ -880,6 +1185,7 @@ struct OverviewScreen: View {
                 ForEach([("alive", undefeated.filter { $0.id != me.id }), ("defeated", defeated)], id: \.0) { cat in
                     Divider()
                     Text(L("Known and \(cat.0) ([\(cat.1.count)])")).font(Theme.caption).frame(maxWidth: .infinity)
+                    if !cat.1.isEmpty { Divider() }   // addCivsCategory: a second separator under the caption when the list is not empty
                     ForEach(cat.1) { c in
                         HStack { civMini(s, me, c); Spacer(); if c.isMajor { Text(trNum(s.score(c))).font(Theme.caption) } }
                     }
@@ -897,7 +1203,7 @@ struct OverviewScreen: View {
         Button {
             guard c.isAlive, !me.isSpectator, c.id != me.id else { return }
             push("diplomacy"); close(); controller.afterSheetDismiss { controller.diplomacyCiv = c.id; controller.showDiplomacy = true }
-        } label: { HStack(spacing: 5) { NationBadge(nation: c.nationDef, size: 25); Text(L(c.nation)).font(Theme.caption) } }.buttonStyle(.plain)
+        } label: { HStack(spacing: 5) { NationBadge(nation: c.nationDef, size: 25); Text(verbatim: L(c.nation)).font(Theme.caption) } }.buttonStyle(.uncivPlain)
     }
 
     private func legend(_ color: Color, _ text: String) -> some View { HStack(spacing: 3) { Rectangle().fill(color).frame(width: 14, height: 3); Text(text).font(Theme.small).foregroundStyle(Theme.creamDim) } }
@@ -907,7 +1213,12 @@ struct OverviewScreen: View {
     /// name, founder, holy city, followers and beliefs.
     private func religion(_ s: GameState, _ me: Civilization) -> some View {
         // Unciv gameInfo.civilizations.mapNotNull { religionManager.religion }: a pantheon is its belief's religion
+        // - since 4.22.12 (8a4535232) `.sortedBy { it.foundingTurn }`, a stable sort
         let existing: [(key: String, civ: Civilization)] = s.civs.compactMap { c in (c.religionName ?? c.pantheonBelief).map { ($0, c) } }
+            .enumerated().sorted { a, b in
+                let x = a.element.civ.religionFoundingTurn ?? 0, y = b.element.civ.religionFoundingTurn ?? 0
+                return x != y ? x < y : a.offset < b.offset
+            }.map(\.element)
         let selected = existing.first { $0.key == selectedReligion }
         return VStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
@@ -917,7 +1228,7 @@ struct OverviewScreen: View {
                     }
                 }
                 if s.canGenerateProphetIgnoringFaith(me), let prophet = s.greatProphetEquivalent(me.id) {
-                    HStack(alignment: .top) { Text(L("Minimal Faith required for\nthe next [\(prophet.name)]:")).font(Theme.caption); Spacer(); Text(trNum(Int(s.prophetCost(me)) + 1)).font(Theme.caption) }
+                    HStack(alignment: .top) { InlineIcons.text(LI("Minimal Faith required for\nthe next [\(prophet.name)]:"), size: 14).font(Theme.caption); Spacer(); Text(trNum(Int(s.prophetCost(me)) + 1)).font(Theme.caption) }
                 }
                 HStack { Text(L("Religious status:")).font(Theme.caption); Spacer(); Text(L(s.religionStateText(me))).font(Theme.caption) }
             }
@@ -938,8 +1249,10 @@ struct OverviewScreen: View {
                             }
                             .padding(5)
                             .background(RoundedRectangle(cornerRadius: 10).fill(isSel ? Theme.gold.opacity(0.2) : Theme.fill))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(isSel ? Theme.gold : Theme.hairline, lineWidth: isSel ? 1.5 : 1))
-                        }.buttonStyle(.plain).disabled(isSel)
+                            // Unciv loadReligionButtons: the selected religion's button is only disabled - one border for all, the
+                            // state in the fill
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline, lineWidth: 1))
+                        }.buttonStyle(.uncivPlain).disabled(isSel)
                     }
                 }.padding(.horizontal, 4)
             }
@@ -949,14 +1262,18 @@ struct OverviewScreen: View {
                 Text(L("Click an icon to see the stats of this religion")).font(Theme.caption)
             }
             Rectangle().fill(Theme.hairline).frame(height: 1)
+            // ReligionOverviewTab.getFixedContent = headerTable (the civ's stats, the religion buttons, their label and the
+            // separator): it stays while the religion's stats and beliefs scroll under it
+            ScrollView(.vertical) {
+            VStack(alignment: .center, spacing: 10) {
             if let r = selected {
                 let founderKnown = r.civ.id == me.id || me.metCivs.contains(r.civ.id)
                 let isMajor = r.civ.religionName != nil
                 VStack(alignment: .leading, spacing: 4) {
                     HStack { Text(L(isMajor ? "Religion Name:" : "Pantheon Name:")); Spacer(); Text(L(r.civ.religionDisplayName ?? r.key)) }
-                    HStack { Text(L("Founding Civ:")); Spacer(); Text(founderKnown ? L(r.civ.nation) : "???") }
+                    HStack { Text(L("Founding Civ:")); Spacer(); InlineIcons.text(founderKnown ? LI(r.civ.nation) : "???", size: 12) }   // foundingCivName.toLabel()
                     if isMajor, let holy = s.cities.first(where: { $0.isHolyCity && $0.holyCityOf == r.key }) {
-                        HStack { Text(L("Holy City:")); Spacer(); Text(me.explored.contains(holy.coord) ? holy.name : "???") }
+                        HStack { Text(L("Holy City:")); Spacer(); Text(me.explored.contains(holy.coord) ? L(holy.name) : "???") }
                     }
                     // Unciv numberOfCitiesFollowingThisReligion / numberOfFollowersFollowingThisReligion("in all cities")
                     HStack { Text(L("Cities following this religion:")); Spacer(); Text(trNum(s.citiesFollowing(r.key).count)) }
@@ -974,6 +1291,8 @@ struct OverviewScreen: View {
                     }
                 }
             }
+            }.frame(maxWidth: .infinity)
+            }
         }
         .frame(maxWidth: .infinity)
     }
@@ -987,17 +1306,19 @@ struct OverviewScreen: View {
         let score = s.scoreBreakdown(me)
         let scoreRows: [(String, Double)] = javaHashMapOrder(score.map { $0.0 }).map { k in (k, score.first { $0.0 == k }?.1 ?? 0) }
         let scoreTotal = scoreRows.reduce(0.0) { $0 + $1.1 }
-        func statTable(_ title: String, _ icon: String, _ value: @escaping (Stats) -> Double) -> some View {
+        func statTable(_ title: String, extra: AnyView? = nil, _ value: @escaping (Stats) -> Double) -> some View {
             // Unciv updateStatTable: every source goes into the Float total; addLabeledValue only leaves out the rows
             // whose roundToInt() is 0, and addTotal shows total.roundToInt()
             let rows = statMap.filter { Self.roundToInt(value($0.1)) != 0 }
             let total = statMap.reduce(Float(0)) { $0 + Float(value($1.1)) }
             return Panel(padding: 8) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("\(L(title)) \(icon)").font(Theme.heading(14)).foregroundStyle(Theme.gold)
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, r in HStack { Text(L(r.0)).font(Theme.small); Spacer(); Text(trNum(Self.roundToInt(value(r.1)))).font(Theme.small) } }
+                    // Unciv addHeading: the stat's name alone, a separator under it; addTotal: a plain "Total" row
+                    Text(L(title)).font(Theme.heading(14)).foregroundStyle(Theme.gold)
                     Divider2()
-                    HStack { Text(L("Total")).font(Theme.small.bold()); Spacer(); Text(trNum(Self.roundToInt(Double(total)))).font(Theme.small.bold()) }
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, r in HStack { Text(L(r.0)).font(Theme.small); Spacer(); Text(trNum(Self.roundToInt(value(r.1)))).font(Theme.small) } }
+                    HStack { Text(L("Total")).font(Theme.small); Spacer(); Text(trNum(Self.roundToInt(Double(total)))).font(Theme.small) }
+                    if let extra { extra }
                 }
             }
         }
@@ -1008,47 +1329,62 @@ struct OverviewScreen: View {
             Panel(padding: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(L("Happiness")).font(Theme.heading(14)).foregroundStyle(Theme.gold)
+                    Divider2()
                     // Unciv getHappinessBreakdown is a HashMap<String, Float>: its rows come in bucket order, and the
                     // total is `values.sum()` over every key (HappinessBreakdown.total)
                     ForEach(javaHashMapOrder(h.keys), id: \.self) { k in labeled(k, h[k]) }
-                    Divider2()
-                    HStack { Text(L("Total")).font(Theme.small.bold()); Spacer(); Text(trNum(Self.roundToInt(h.total))).font(Theme.small.bold()) }
+                    HStack { Text(L("Total")).font(Theme.small); Spacer(); Text(trNum(Self.roundToInt(h.total))).font(Theme.small) }
                 }
             }
+            // Unciv UnhappinessTable: `getMatchingUniques(conditionalType).filter { it.params.last() == "Happiness" }` for the
+            // three happiness-range CONDITIONAL types - a unique map keyed by each unique's own type, so only a unique that is
+            // itself one of those conditionals is found (none in the shipped rulesets; the table is then not shown). Ours
+            // gathered every unique carrying such a conditional and showed five rules Unciv never lists.
             let unhappinessRules = Array(Set(s.civUniques(me.id).filter { u in
-                isPlayerFacing(u.text) && u.conditionals.contains { c in
-                    (c.pattern.hasPrefix("when between [] and [] []") || c.pattern.hasPrefix("when below [] []") || c.pattern.hasPrefix("when above [] []"))
-                        && c.params.last == "Happiness"
-                }
+                isPlayerFacing(u.text) && (u.pattern.hasPrefix("when between [] and [] []") || u.pattern.hasPrefix("when below [] []") || u.pattern.hasPrefix("when above [] []"))
+                    && u.params.last == "Happiness"
             }.map { $0.text })).sorted()
             if !unhappinessRules.isEmpty {
             Panel(padding: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     // Unciv StatsOverviewTab.UnhappinessTable: the rules that change with the happiness level.
-                    Text(L("Unhappiness")).font(Theme.heading(14)).foregroundStyle(Theme.gold)
+                    // the Malcontent stat icon before the heading, a separator under it
+                    HStack(spacing: 2) { ArtIcon(name: "Malcontent", folder: "StatIcons", fallback: "face.dashed", size: 16); Text(L("Unhappiness")).font(Theme.heading(14)).foregroundStyle(Theme.gold) }
+                    Divider2()
                     ForEach(unhappinessRules, id: \.self) { t in Text(L(t)).font(Theme.small).foregroundStyle(Theme.creamDim) }
                 }
             }
             }
-            statTable("Gold", "💰") { $0.gold }
-            // Unciv StatsOverviewTab.addGoldSlider (ModOptions "Can convert gold to science with sliders")
-            if s.rs.modOptionUniques.contains(where: { $0.pattern == "Can convert gold to science with sliders" }) {
-                Panel(padding: 8) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(L("Convert gold to science")).font(Theme.heading(14)).foregroundStyle(Theme.gold)
-                        Slider(value: Binding(get: { controller.state.civ(me.id)?.goldPercentConvertedToScience ?? 0.6 },
-                                              set: { v in if !controller.isProcessing, let i = controller.state.civIndex(me.id) { controller.state.civs[i].goldPercentConvertedToScience = v; controller.state.invalidateHappiness(me.id); controller.refresh() } }),
-                               in: 0...1, step: 0.1).tint(Theme.gold).disabled(controller.isProcessing)
-                        Text(trNum(Int((controller.state.civ(me.id)?.goldPercentConvertedToScience ?? 0.6) * 100 + 0.5)) + "%").font(Theme.small)
-                    }
+            // Unciv goldAndSliderTable: the gold table, and under it - a separator, "Convert gold to science" and the
+            // slider (addGoldSlider) - when the ruleset's ModOptions "Can convert gold to science with sliders"; the
+            // slider's percentage is its drag tip, not a label
+            statTable("Gold", extra: AnyView(VStack(spacing: 3) {
+                if s.rs.modOptionUniques.contains(where: { $0.pattern == "Can convert gold to science with sliders" }) {
+                    Divider2()
+                    Text(L("Convert gold to science")).font(Theme.small).frame(maxWidth: .infinity)
+                    // UncivSlider(0f, 1f, 0.1f) sets the Float field to libGDX ProgressBar.round's value:
+                    // `Math.round(value / stepSize) * stepSize` in Float (StatsOverviewTab.kt:180-186, CivView.kt:126-127),
+                    // then every city's stats are updated with the new rate (tryUpdateAllCityStats, CivView.kt:130-133)
+                    // before the tab is (StatsOverviewTab.kt:183-186)
+                    // UncivSlider with its "-" / "+" circles and formatPercent tip
+                    UncivSliderView(value: Binding(get: { controller.state.civ(me.id)?.goldPercentConvertedToScience ?? Double(Float(0.6)) },
+                                          set: { v in if canChangeState, controller.state.civIndex(me.id) != nil {
+                                              let step = Float(0.1), snapped = Float((Float(v) / step).rounded(.toNearestOrAwayFromZero)) * step
+                                              controller.state.trySetGoldPercentConvertedToScience(me.id, min(Float(1), max(Float(0), snapped))); controller.state.invalidateHappiness(me.id)
+                                              controller.state.tryUpdateAllCityStats(me.id)
+                                              controller.refresh() } }),
+                           range: 0...1, step: 0.1, tip: { Translations.shared.numberTr(Int(Float($0) * 100 + 0.5)) + "%" })
+                        .disabled(!canChangeState).padding(.top, 8)   // isDisabled = !worldScreen.canChangeState (StatsOverviewTab.kt:188)
                 }
-            }
-            statTable("Science", "🔬") { $0.science }
-            statTable("Culture", "🎵") { $0.culture }
-            if s.religionEnabled { statTable("Faith", "🕊") { $0.faith } }
+            })) { $0.gold }
+            statTable("Science") { $0.science }
+            statTable("Culture") { $0.culture }
+            if s.religionEnabled { statTable("Faith") { $0.faith } }
             Panel(padding: 8) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(L("Great person points")).font(Theme.heading(14)).foregroundStyle(Theme.gold)
+                    // Unciv greatPeopleHeader: the Specialist stat icon (tinted) before the heading, a separator under it
+                    HStack(spacing: 2) { ArtIcon(name: "Specialist", folder: "StatIcons", fallback: "person", size: 16).colorMultiply(Theme.accent); Text(L("Great person points")).font(Theme.heading(14)).foregroundStyle(Theme.gold) }
+                    Divider2()
                     // Unciv updateGreatPeopleTable: a row per greatPersonPointsCounter entry (a Counter: points not zero) with
                     // "$points/$pointsToGreatPerson" through tr() and its points per turn (Int.toLabel), then a row per
                     // greatGeneralPointsCounter entry with "$points/$pointsToGreatGeneral" (200 until the first one is born: getNewGreatPerson writes Unciv's 200 each turn, this
@@ -1056,18 +1392,19 @@ struct OverviewScreen: View {
                     // The rows come in the Counters' (LinkedHashMap) first-insertion order: greatPersonOrder / greatGeneralOrder,
                     // which GreatPersonManager keeps as the points are added (an entry going back to zero leaves it), any key
                     // missing from it last by name.
-                    HStack { Text("").frame(width: 90, alignment: .leading); Text(L("Current points")).font(Theme.small.bold()).frame(maxWidth: .infinity); Text(L("Points per turn")).font(Theme.small.bold()).frame(maxWidth: .infinity) }
+                    // the headers a word to a line, each shrunk to its column rather than broken in the middle ("Mevcu / t puan")
+                    HStack { Text("").frame(width: 90, alignment: .leading); OverviewScreen.stackedHeader(L("Current points")); OverviewScreen.stackedHeader(L("Points per turn")) }
                     ForEach(Self.counterOrder(me.greatPersonOrder, me.greatPersonPoints.filter { Int($0.value) != 0 }.keys), id: \.self) { gp in
                         HStack {
                             Text(L(gp)).font(Theme.small).frame(width: 90, alignment: .leading).lineLimit(1)
-                            Text(L("\(Int(me.greatPersonPoints[gp] ?? 0))/\(Int(s.greatPersonThreshold(me, for: gp)))")).font(Theme.small).frame(maxWidth: .infinity)
+                            Text(L("\(Int(me.greatPersonPoints[gp] ?? 0))/\(s.getPointsRequiredForGreatPerson(me.id, gp))")).font(Theme.small).frame(maxWidth: .infinity)
                             Text(trNum(Int((gpPerTurn[gp] ?? 0).rounded()))).font(Theme.small).frame(maxWidth: .infinity)
                         }
                     }
                     ForEach(Self.counterOrder(me.greatGeneralOrder, me.greatGeneralPoints.filter { $0.value != 0 }.keys), id: \.self) { gg in
                         HStack {
                             Text(L(gg)).font(Theme.small).frame(width: 90, alignment: .leading).lineLimit(1)
-                            Text(L("\(me.greatGeneralPoints[gg] ?? 0)/\(me.pointsForNextGreatGeneralCounter[gg] ?? 200)")).font(Theme.small).frame(maxWidth: .infinity)
+                            Text(L("\(me.greatGeneralPoints[gg] ?? 0)/\(me.pointsForNextGreatGeneralCounter[gg] ?? 0)")).font(Theme.small).frame(maxWidth: .infinity)
                             Text("").frame(maxWidth: .infinity)
                         }
                     }
@@ -1075,12 +1412,13 @@ struct OverviewScreen: View {
             }
             Panel(padding: 8) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(L("Score")).font(Theme.heading(14)).foregroundStyle(Theme.gold)
+                    // Unciv scoreHeader: the Score icon (tinted) before the heading, a separator under it
+                    HStack(spacing: 2) { ArtIcon(name: "Score", folder: "OtherIcons", fallback: "star", size: 16).colorMultiply(Theme.danger); Text(L("Score")).font(Theme.heading(14)).foregroundStyle(Theme.gold) }
+                    Divider2()
                     // Unciv updateScoreTable: addLabeledValue(label, value.toFloat()) per row, then
                     // addTotal(values.sum().toFloat()) - rounded here, where the politics table and rankings truncate
                     ForEach(Array(scoreRows.enumerated()), id: \.offset) { _, r in labeled(r.0, Stats.f32(r.1)) }
-                    Divider2()
-                    HStack { Text(L("Total")).font(Theme.small.bold()); Spacer(); Text(trNum(Self.roundToInt(Stats.f32(scoreTotal)))).font(Theme.small.bold()) }
+                    HStack { Text(L("Total")).font(Theme.small); Spacer(); Text(trNum(Self.roundToInt(Stats.f32(scoreTotal)))).font(Theme.small) }
                 }
             }
         }
@@ -1093,7 +1431,7 @@ struct OverviewScreen: View {
     private func notifications(_ s: GameState, _ me: Civilization) -> some View {
         let current = me.notificationItems
         let h1 = me.notificationCountAtStartTurn ?? current.count
-        let h2 = controller.overviewNotificationsLastCount.flatMap { $0.turn == s.turn ? $0.count : nil } ?? h1
+        let h2 = notifHighlightCount2 ?? h1
         let turns: [(turn: Int, items: [NotificationItem], highlight: Bool)] =
             (current.isEmpty ? [] : [(s.turn, current, true)]) + me.notificationLog.reversed().map { ($0.turn, $0.items, false) }
         return ScrollViewReader { proxy in
@@ -1102,12 +1440,25 @@ struct OverviewScreen: View {
                     Spacer()
                     Menu {
                         ForEach(turns, id: \.turn) { t in
-                            Button(t.turn == s.turn ? L("Current turn") : turnLabel(s, t.turn)) {
+                            Button {
+                                notifSelectedTurn = t.turn
                                 controller.overviewClosedTurns = Set(turns.map(\.turn)).subtracting([t.turn]); notifRevision += 1
                                 withAnimation { proxy.scrollTo("turn\(t.turn)", anchor: .top) }
+                            } label: {
+                                // the SelectBox's list draws ⏳ with the font's image: a menu item takes one image of its own
+                                // beside its title - our OtherIcons/Timer hourglass, the title the rest of the label
+                                let label = t.turn == s.turn ? L("Current turn") : turnLabel(s, t.turn)
+                                if label.hasPrefix("⏳ "), let timer = Art.shared.image("Timer", folder: "OtherIcons") {
+                                    Label { Text(verbatim: String(label.dropFirst(2))) } icon: { Image(uiImage: timer).renderingMode(.original) }
+                                } else { Text(verbatim: label) }
                             }
                         }
-                    } label: { HStack(spacing: 4) { Text(L("Current turn")); Image(systemName: "chevron.down") }.font(Theme.caption) }
+                    } label: {
+                        // Unciv's SelectBox shows its selected item - at first the first one: "Current turn", or with no
+                        // notification this turn the newest logged turn's label (NotificationsOverviewTable.kt:161-163, 212-223)
+                        let shown = turns.first { $0.turn == notifSelectedTurn }?.turn ?? turns.first?.turn ?? s.turn
+                        HStack(spacing: 4) { InlineIcons.text(shown == s.turn ? L("Current turn") : turnLabel(s, shown), size: 12); Image(systemName: "chevron.down") }.font(Theme.caption)
+                    }
                 }
                 ForEach(turns, id: \.turn) { t in
                     let open = (t.highlight && h2 < current.count) || !controller.overviewClosedTurns.contains(t.turn)
@@ -1116,9 +1467,9 @@ struct OverviewScreen: View {
                             if open { controller.overviewClosedTurns.insert(t.turn) } else { controller.overviewClosedTurns.remove(t.turn) }
                             notifRevision += 1
                         } label: {
-                            HStack { Spacer(); Text((t.turn == s.turn ? L("Current turn") + " | " : "") + turnLabel(s, t.turn)).font(Theme.heading(15)); Spacer(); Image(systemName: open ? "chevron.up" : "chevron.down") }
+                            HStack { Spacer(); InlineIcons.text((t.turn == s.turn ? L("Current turn") + " | " : "") + turnLabel(s, t.turn), size: 15).font(Theme.heading(15)); Spacer(); Image(systemName: open ? "chevron.up" : "chevron.down") }
                                 .padding(10).background(RoundedRectangle(cornerRadius: 8).fill(Theme.fill))
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(.uncivPlain)
                         if open {
                             ForEach(NotificationCategory.allCases, id: \.self) { cat in
                                 let items = t.items.filter { $0.meta.category == cat }
@@ -1129,10 +1480,9 @@ struct OverviewScreen: View {
                                     ForEach(items) { item in
                                         let tint: Color? = !t.highlight ? nil : item.index >= h2 ? Color(red: 0xf5 / 255, green: 0xc9 / 255, blue: 0x93 / 255) : item.index >= h1 ? Color(red: 0xf0 / 255, green: 0xea / 255, blue: 0xd6 / 255) : nil
                                         HStack(spacing: 4) {
-                                            Text(L(item.text)).font(Theme.caption).foregroundStyle(Color(white: 0.2)).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                                            InlineIcons.text(FontRulesetIcons.showing { L(item.text) }, size: 12).font(Theme.caption).foregroundStyle(Color(white: 0.2)).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
                                             ForEach(Array(item.meta.icons.reversed().enumerated()), id: \.offset) { _, ic in
-                                                let parts = notificationIconPath(ic, s.rs).split(separator: "/", maxSplits: 1).map(String.init)
-                                                ArtIcon(name: parts.count == 2 ? parts[1] : ic, folder: parts.count == 2 ? parts[0] : "OtherIcons", fallback: "circle", size: 20)
+                                                NotificationIconImage(icon: ic, rs: s.rs, size: 20)
                                             }
                                         }
                                         .padding(.horizontal, 10).padding(.vertical, 6).frame(maxWidth: 420)
@@ -1149,13 +1499,21 @@ struct OverviewScreen: View {
             }
             .frame(maxWidth: .infinity)
             .id(notifRevision)
-            .onDisappear { controller.overviewNotificationsLastCount = (s.turn, current.count) }
+
         }
     }
 
     /// A Counter's keys in its first-insertion order (`order`), keys the order lacks after them by name
     static func counterOrder(_ order: [String], _ keys: Dictionary<String, Int>.Keys) -> [String] { counterOrder(order, Array(keys)) }
     static func counterOrder(_ order: [String], _ keys: Dictionary<String, Double>.Keys) -> [String] { counterOrder(order, Array(keys)) }
+    /// Unciv EmpireOverviewScreen builds every page that is not Hidden as it opens (EmpireOverviewScreen.kt:47-66) - the
+    /// Stats page always, disabled for a spectator - and StatsOverviewTab.updateGreatPeopleTable reads
+    /// `getPointsRequiredForGreatPerson` for each greatPersonPointsCounter entry (StatsOverviewTab.kt:208-210), which writes
+    /// a pool still at 0 as 100: opening the overview, on whichever page, changes the saved game that way
+    static func statsTabBuilt(_ s: GameState, _ civId: Int) {
+        guard let civ = s.civ(civId) else { return }
+        for gp in counterOrder(civ.greatPersonOrder, civ.greatPersonPoints.filter { Int($0.value) != 0 }.keys) { s.getPointsRequiredForGreatPerson(civId, gp) }
+    }
     static func counterOrder(_ order: [String], _ keys: [String]) -> [String] {
         let present = Set(keys)
         var out: [String] = []
@@ -1260,13 +1618,46 @@ struct PoliticsDiagram: View {
                                     Rectangle().fill(r.color).frame(width: 60, height: 3)
                                     Text(L(r.label)).font(Theme.caption)
                                 }
-                            }.buttonStyle(.plain)
+                            }.buttonStyle(.uncivPlain)
                         }
                     }
                     .padding(12).background(RoundedRectangle(cornerRadius: 10).fill(Theme.panelDark))
-                    .overlay(alignment: .topTrailing) { Button { showLegend = false } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).padding(6) }
+                    .overlay(alignment: .topTrailing) { Button { showLegend = false } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.uncivPlain).padding(6) }
                 }
             }
         }
+    }
+}
+
+extension GameState {
+    /// Unciv CivInfoStatsForNextTurn.getUnitSupplyFromPop: the citizens times unitSupplyPerPopulation plus every
+    /// "[] Unit Supply per [] population []" (UnitSupplyPerPop), as an Int - the Population row of the Unit Supply table.
+    /// The same sum unitSupply(_:) adds in.
+    func unitSupplyFromPop(_ civId: Int) -> Int {
+        let myCities = cities(of: civId)
+        let ctx = UniqueContext(civId: civId)
+        var popSupply = Double(myCities.reduce(0) { $0 + $1.population }) * rs.constants.unitSupplyPerPopulation
+        for u in civUniques(civId) where u.pattern == "[] Unit Supply per [] population []" && conditionalsHold(u, ctx) {
+            let per = max(1, u.int(1))
+            popSupply += u.double(0) * Double(myCities.filter { cityMatchesFilter(u.param(2), city: $0, viewer: civId) }.reduce(0) { $0 + $1.population / per })
+        }
+        return Int(popSupply)
+    }
+}
+
+/// Unciv EmpireOverviewTab.equalizeColumns(fixedContent, this): a page's fixed header and its scrolled rows are two
+/// tables, and each column of both gets the wider of the two. Ours: every cell reports its own (unconstrained) width,
+/// the page keeps the widest per column (`columnWidths`) and both grids lay that column out at that width
+struct OverviewColumnWidths: PreferenceKey {
+    static var defaultValue: [Int: CGFloat] = [:]
+    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) { value.merge(nextValue(), uniquingKeysWith: max) }
+}
+
+extension View {
+    /// A cell of column `i` in a header or row grid that equalizeColumns keeps aligned (OverviewColumnWidths)
+    func overviewColumn(_ i: Int, _ widths: [Int: CGFloat], alignment: Alignment = .center) -> some View {
+        fixedSize()
+            .background(GeometryReader { g in Color.clear.preference(key: OverviewColumnWidths.self, value: [i: g.size.width]) })
+            .frame(width: widths[i], alignment: alignment)
     }
 }

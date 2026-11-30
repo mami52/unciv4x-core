@@ -11,8 +11,15 @@ struct PediaLine {
     let text: String
     /// Unciv FormattedLine.link: "Category/Name", a bare "Category", or an external URL. Nil for a plain line.
     let link: String?
-    /// Unciv FormattedLine.extraImage: a picture line from the json (drawn by Unciv, not here).
+    /// Unciv FormattedLine.extraImage: a picture line from the json - an atlas image ("OtherIcons/Keyboard") or a png / jpg
+    /// in ExtraImages - drawn alone on its line (renderExtraImage), `imageSize` its larger side (else the line's width)
     var extraImage: String? = nil
+    var imageSize: Double? = nil
+    var centered = false
+    /// Unciv FormattedLine.color: the text's own colour ("#F42" for a Consumes line, "#A00" for Impassable)
+    var color: Color? = nil
+    /// Unciv FormattedLine.starred: an OtherIcons/Star in front of the text
+    var starred = false
     init(_ text: String, link: String? = nil) { self.text = text; self.link = link }
 }
 
@@ -74,7 +81,7 @@ struct CivilopediaScreen: View {
         isHiddenFromCivilopedia(uniques) || (state?.isUnavailableBySettings(uniques.map(Unique.init)) ?? false)
     }
     init(controller: GameController) { self.state = controller.state; self.rs = controller.state.rs; self.onClose = { controller.showCivilopedia = false }; self.openLink = controller.civilopediaEntry; self.openSearchOnAppear = controller.civilopediaSearch; controller.civilopediaSearch = false }
-    init(ruleset: Ruleset, onClose: @escaping () -> Void) { self.state = nil; self.rs = ruleset; self.onClose = onClose; self.openSearchOnAppear = false; self.openLink = nil }
+    init(ruleset: Ruleset, state: GameState? = nil, link: String? = nil, onClose: @escaping () -> Void) { self.state = state; self.rs = ruleset; self.onClose = onClose; self.openSearchOnAppear = false; self.openLink = link }
 
     /// Unciv CivilopediaCategories, in its own order (which is the order of the buttons on top).
     static let allCategories = ["Buildings", "Wonders", "Resources", "Terrains", "Tile Improvements", "Units", "Unit types", "Nations", "Personalities", "Technologies", "Promotions", "Policies", "Religions and Beliefs", "Tutorials", "Victory Types", "Unit Names", "Difficulty levels", "Eras", "Speeds"]
@@ -91,10 +98,9 @@ struct CivilopediaScreen: View {
     /// Unciv UnitMovementType, in its declared order (UnitType.getCivilopediaIterator adds one "Domain: [X]" entry per value).
     private static let domains = ["Land", "Water", "Air"]
 
-    /// Unciv CivilopediaScreen.lastCategory / lastEntryName (companion object): where the pedia was left, kept
-    /// for as long as the app runs so a plain re-open resumes there.
-    private nonisolated(unsafe) static var lastCategory: String? = nil
-    private nonisolated(unsafe) static var lastEntryName: String? = nil
+    /// The category of CivilopediaHistory's current entry (Unciv 4.22.15 replaced lastCategory / lastEntryName with the
+    /// history, 8349837c0) - read by KeySoundProbe
+    static var lastCategory: String? { CivilopediaHistory.current()?.category }
 
     /// Unciv CivilopediaScreen.categoryToEntries, built once when the screen opens.
     @State private var pedia: [PediaCategory] = []
@@ -104,11 +110,21 @@ struct CivilopediaScreen: View {
     @State private var entryPerCategory: [String: String] = [:]
     /// Asks the entry list to bring an entry into view (Unciv selectEntry sets entrySelectScroll.scrollY).
     @State private var listScroll: ListScroll? = nil
+    /// Unciv flavourScroll.scrollY: the index of the text line at the top of the entry's page (nil = its top)
+    @State private var detailLine: Int? = nil
+    /// Unciv CivilopediaHistoryMenu, opened by a long press on the back button
+    @State private var showHistoryMenu = false
+    /// Unciv updateNavigationState: the back button is redrawn when the history changes
+    @State private var historyTick = 0
     @State private var showSearch = false
     @State private var searchText = ""
     @State private var searchResults: [SearchHit]? = nil
     @State private var resultsExpanded = true
     @State private var searchToast: String? = nil   // Unciv CivilopediaSearchPopup ToastPopup
+    /// Unciv CivilopediaSearchPopup.modSelect: nil for "-Combined-" (selectedIndex 0), else the mod whose own ruleset is searched
+    @State private var searchMod: String? = nil
+    /// RulesetCache[mod] of the mods searched so far: each read alone, once per screen
+    @State private var searchRulesets: [String: Ruleset] = [:]
     @FocusState private var searchFocused: Bool
 
     private struct ListScroll: Equatable { let name: String; let token: Int }
@@ -145,7 +161,7 @@ struct CivilopediaScreen: View {
         .foregroundStyle(Theme.cream)
         .presentationBackground(Theme.bg)
         .presentationDragIndicator(.visible)
-        .overlay { if showSearch { searchPopup } }
+        .overlay { if showSearch { searchPopup.keyPopup() } }
         .onAppear { setUp() }
         .screenShown("pedia")
         .onAppear { GameEvents.post(.pediaOpened) }
@@ -160,7 +176,7 @@ struct CivilopediaScreen: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(buttonCategories, id: \.self) { c in
-                            Button { selectCategory(c) } label: {
+                            Button { navigateCategory(c) } label: {
                                 HStack(spacing: 5) {
                                     if let icon = Self.headerIcons[c] { art(icon.name, icon.folder, 16) }
                                     Text(L(c))
@@ -182,15 +198,61 @@ struct CivilopediaScreen: View {
                     DispatchQueue.main.async { withAnimation { proxy.scrollTo(c, anchor: .center) } }
                 }
             }
-            // Unciv CivilopediaScreen search button opens CivilopediaSearchPopup.
-            Button { openSearch() } label: { Image(systemName: "magnifyingglass") }.buttonStyle(ThemedButtonStyle(compact: true))
-            Button(action: onClose) {
+            // Unciv CivilopediaScreen search button opens CivilopediaSearchPopup: "OtherIcons/Search".toImageButton - the bare
+            // icon surrounded with a circle, as the close button beside it (CivilopediaScreen.kt:261; Scene2dExtensions.kt:299-306)
+            backButton
+            Button { openSearch() } label: {
+                Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.cream)
+                    .frame(width: 34, height: 34).background(Circle().fill(Theme.fill)).overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
+            }
+            Button(action: close) {
                 Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.cream)
                     .frame(width: 34, height: 34).background(Circle().fill(Theme.fill)).overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
             }
-            .keyboardShortcut(showSearch ? nil : KeyboardShortcut(.escape, modifiers: []))   // Unciv getCloseButton: `keyShortcuts.add(KeyCharAndCode.BACK)` - the search popup's Close takes it while open
+            // Unciv getCloseButton: `onActivation(action)` and `keyShortcuts.add(KeyCharAndCode.BACK)` (Scene2dExtensions.kt:322-323) -
+            // the key clicks as the tap does; the search popup's Close takes it while open
+            .modifier(ActivationKey(key: showSearch ? nil : .escape, action: close))
         }
         .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 8)
+    }
+
+    /// Unciv 4.22.15 CivilopediaScreen backButton ("OtherIcons/ArrowLeft".toImageButton, between the categories and the
+    /// search button): a tap goes one step back in CivilopediaHistory, a long press (Unciv: right click) opens
+    /// CivilopediaHistoryMenu; disabled while there is nothing valid to go back to
+    private var backButton: some View {
+        let enabled = historyTick >= 0 && CivilopediaHistory.hasBack(isValid: isValidHistoryEntry)
+        return Image(systemName: "arrow.left").font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.cream)
+            .frame(width: 34, height: 34).background(Circle().fill(Theme.fill)).overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
+            .opacity(enabled ? 1 : 0.38)
+            .contentShape(Circle())
+            .longPressIndicator(enabled)
+            .onTapGesture { guard enabled else { return }; Audio.shared.playButton(.click); CivilopediaHistory.back(isValid: isValidHistoryEntry) { _ = navigateToHistoryEntry($0) } }
+            .onLongPressGesture(minimumDuration: UserSettings.longPressSeconds) { if enabled { showHistoryMenu = true } }
+            .accessibilityAddTraits(.isButton)
+            .themedMenu(isPresented: $showHistoryMenu, width: 280) { historyMenu }
+    }
+    /// Unciv CivilopediaHistoryMenu: every entry, newest first, as "{category} - {entry}"; the current one shown apart and
+    /// disabled, as is one this pedia cannot show
+    @ViewBuilder private var historyMenu: some View {
+        let current = CivilopediaHistory.position
+        let all = Array(CivilopediaHistory.entries.enumerated()).reversed()
+        ForEach(Array(all), id: \.offset) { index, entry in
+            let isCurrent = index == current
+            let enabled = !isCurrent && isValidHistoryEntry(entry)
+            Button {
+                showHistoryMenu = false
+                CivilopediaHistory.navigateTo(index, entry) { _ = navigateToHistoryEntry($0) }
+            } label: {
+                Text(verbatim: L(entry.category) + " - " + L(entry.entry)).font(Theme.font(13))
+                    .foregroundStyle(isCurrent ? Theme.good : Theme.cream).lineLimit(2).multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: Theme.R.row, style: .continuous).fill(Theme.fill))
+            }
+            .buttonStyle(.uncivPlain)
+            .disabled(!enabled)
+            .opacity(enabled || isCurrent ? 1 : 0.38)
+        }
     }
 
     /// Unciv CivilopediaScreen.selectCategory: the entry buttons, with a SubCategoryTable header wherever
@@ -241,19 +303,21 @@ struct CivilopediaScreen: View {
     /// Unciv CivilopediaScreen entryButton: the entry's icon and name; the selected one is tinted.
     private func entryButton(_ e: PediaEntry) -> some View {
         let selected = e.name == currentEntry
-        return Button { selectEntry(e.name, scroll: false) } label: {
+        return Button { navigateEntry(e.name) } label: {
             HStack(spacing: 8) {
                 entryIcon(e, size: 26)
-                Text(L(e.name)).font(Theme.font(14)).foregroundStyle(selected ? Theme.gold : Theme.cream)
+                Text(verbatim: L(e.name)).font(Theme.font(14)).foregroundStyle(selected ? Theme.gold : Theme.cream)
                     .lineLimit(2).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8).padding(.vertical, 7)
             .background(RoundedRectangle(cornerRadius: Theme.R.row, style: .continuous).fill(selected ? Theme.gold.opacity(0.16) : Theme.fill))
-            .overlay(RoundedRectangle(cornerRadius: Theme.R.row, style: .continuous).stroke(selected ? Theme.gold.opacity(0.7) : Theme.hairline, lineWidth: 1))
+            // Unciv selectEntry tints the selected button (`it.color = BLUE`) - fill and label - with no outline of its own:
+            // one border for every entry
+            .overlay(RoundedRectangle(cornerRadius: Theme.R.row, style: .continuous).stroke(Theme.hairline, lineWidth: 1))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.uncivPlain)
         .id(e.name)
     }
 
@@ -265,46 +329,55 @@ struct CivilopediaScreen: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 10) {
                         entryIcon(e, size: 36)
-                        Text(L(e.name)).font(Theme.heading(20)).foregroundStyle(Theme.gold).fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: L(e.name)).font(Theme.heading(20)).foregroundStyle(Theme.gold).fixedSize(horizontal: false, vertical: true)
                     }
                     Divider2().padding(.vertical, 4)
-                    // Unciv BaseUnitDescriptions: "Size of Unitset art in Civilopedia" puts the unit's art on top, centred.
-                    if c == "Units", UserSettings.civilopediaUnitArtSize > 0 {
+                    // Unciv BaseUnitDescriptions: "Size of Unitset art in Civilopedia" puts the unit's art on top, centred -
+                    // not with the "None" unit set (`settings.unitSet.isNullOrEmpty()`)
+                    if c == "Units", UserSettings.civilopediaUnitArtSize > 0, Art.shared.unitSet != nil {
                         HStack { Spacer(); ArtIcon(name: e.name, folder: "Units", fallback: "person", size: CGFloat(UserSettings.civilopediaUnitArtSize)); Spacer() }
                     }
-                    ForEach(Array(lines(c, e.name).enumerated()), id: \.offset) { _, l in lineView(l, own: e.name) }
+                    // Unciv FormattedLine.render: tr() with its icons, unless the line's own link icon stands in front (lineView strips them)
+                    ForEach(Array(FontRulesetIcons.showing { lines(c, e.name) }.enumerated()), id: \.offset) { i, l in lineView(l, own: e.name).id(i) }
                 }
+                .scrollTargetLayout()
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .scrollPosition(id: $detailLine, anchor: .top)
         .id((currentCategory ?? "") + "/" + currentEntry)
+        // Unciv updateCurrentHistoryScrollY: the page's scroll is kept on its history entry
+        .onChange(of: detailLine) { _, _ in updateCurrentHistoryScrollY() }
     }
 
     /// Unciv CivilopediaScreen: the category and entry keys, disabled while the search popup is open
-    /// (a Popup vetoes the screen's shortcuts).
+    /// (a Popup vetoes the screen's shortcuts). Sounds: a category's key and the search key activate their buttons
+    /// (CivilopediaScreen.kt:251, 262 `onActivation(binding = ...)`) and click as a tap does (ActivationActionMap.kt:53-54);
+    /// the arrows, page keys, Home and End are globalShortcuts (:309-316), which only run their action. The hidden buttons
+    /// are plain: a SwiftUI key skips a style, so the click is played here.
     private var shortcutButtons: some View {
         ZStack {
+            // (the Tutorials category's F1 among them: KeyboardBinding.PediaTutorials, before the world screen's F1, which
+            // is under this screen)
             ForEach(buttonCategories.filter { Self.hasBinding("Pedia: \($0)") }, id: \.self) { c in
-                let spec = KeyBindings.spec("Pedia: \(c)")
-                if let key = spec.equivalent { Button("") { selectCategory(c) }.keyboardShortcut(key, modifiers: spec.mods) }
+                Color.clear.onKey(binding: "Pedia: \(c)", sound: .click) { navigateCategory(c) }
             }
-            let search = KeyBindings.spec("Open the Search Dialog")   // Unciv KeyboardBinding.PediaSearch
-            if let key = search.equivalent { Button("") { openSearch() }.keyboardShortcut(key, modifiers: search.mods) }
+            Color.clear.onKey(binding: "Open the Search Dialog", sound: .click) { openSearch() }   // Unciv KeyboardBinding.PediaSearch
             // Unciv CivilopediaScreen globalShortcuts: arrows, page up/down, home and end.
-            Button("") { navigateCategories(-1) }.keyboardShortcut(.leftArrow, modifiers: [])
-            Button("") { navigateCategories(1) }.keyboardShortcut(.rightArrow, modifiers: [])
-            Button("") { navigateEntries(-1) }.keyboardShortcut(.upArrow, modifiers: [])
-            Button("") { navigateEntries(1) }.keyboardShortcut(.downArrow, modifiers: [])
-            Button("") { navigateEntries(-10) }.keyboardShortcut(.pageUp, modifiers: [])
-            Button("") { navigateEntries(10) }.keyboardShortcut(.pageDown, modifiers: [])
-            Button("") { navigateEntries(Int.min) }.keyboardShortcut(.home, modifiers: [])
-            Button("") { navigateEntries(Int.max) }.keyboardShortcut(.end, modifiers: [])
+            Color.clear.onKey(KeySpec("←")) { navigateCategories(-1) }
+            Color.clear.onKey(KeySpec("→")) { navigateCategories(1) }
+            Color.clear.onKey(KeySpec("↑")) { navigateEntries(-1) }
+            Color.clear.onKey(KeySpec("↓")) { navigateEntries(1) }
+            Color.clear.onKey(KeySpec("PgUp")) { navigateEntries(-10) }
+            Color.clear.onKey(KeySpec("PgDn")) { navigateEntries(10) }
+            Color.clear.onKey(KeySpec("Home")) { navigateEntries(Int.min) }
+            Color.clear.onKey(KeySpec("End")) { navigateEntries(Int.max) }
         }
-        .frame(width: 0, height: 0).opacity(0)
+        .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
         .disabled(showSearch)
     }
-    /// Only the categories Unciv gives a KeyboardBinding (Personalities has none; Tutorials is F1, not bound on this screen).
+    /// Only the categories Unciv gives a KeyboardBinding (Personalities has none; Tutorials is F1, "Pedia: Tutorials").
     private static func hasBinding(_ name: String) -> Bool { KeyBindings.groups.contains { $0.1.contains { $0.0 == name } } }
 
     /// An icon from the bundled art, or nothing when the art does not exist (Unciv shows no image then).
@@ -316,7 +389,25 @@ struct CivilopediaScreen: View {
     /// Unciv CivilopediaCategories.getImage: nations get their portrait, the rest their icon if the category has one.
     @ViewBuilder private func entryIcon(_ e: PediaEntry, size: CGFloat) -> some View {
         if currentCategory == "Nations", let n = rs.nations[e.name] { NationBadge(nation: n, size: size) }
+        else if currentCategory == "Policies" { policyIcon(e.name, size: size) }
         else if let icon = e.icon { art(icon.name, icon.folder, size) }
+    }
+    /// Unciv CivilopediaImageGetters.policy (CivilopediaImageGetters.kt:70-83): a branch's PolicyBranchIcons image tinted
+    /// CHARCOAL - BROWN for its "[branch] Complete" entry (Policy.branchCompleteSuffix stripped) - else the entry's own
+    /// PolicyIcons image, each in a white circle (surroundWithCircle: the image at 0.75 of it); nothing when neither exists
+    /// (a completion entry without a branch image). Our PolicyIcons are full-colour medallions, drawn as they are.
+    @ViewBuilder private func policyIcon(_ name: String, size: CGFloat) -> some View {
+        let complete = name.hasSuffix(" Complete")
+        let policyName = complete ? name.replacingOccurrences(of: " Complete", with: "") : name
+        if let img = Art.shared.image(policyName, folder: "PolicyBranchIcons") {
+            Image(uiImage: img).renderingMode(.template).resizable().interpolation(.medium)
+                .foregroundStyle(complete ? Color(red: 0x8b / 255, green: 0x45 / 255, blue: 0x13 / 255) : Color(red: 0x11 / 255, green: 0x11 / 255, blue: 0x11 / 255))   // libGDX Color.BROWN, ImageGetter.CHARCOAL
+                .frame(width: size * 0.75, height: size * 0.75)
+                .frame(width: size, height: size)
+                .background(Circle().fill(Color.white))
+        } else if Art.shared.image(name, folder: "PolicyIcons") != nil {
+            art(name, "PolicyIcons", size)
+        }
     }
 
     // MARK: Unciv CivilopediaScreen selection
@@ -325,60 +416,105 @@ struct CivilopediaScreen: View {
     private func setUp() {
         guard pedia.isEmpty else { return }
         pedia = buildPedia()
-        let link = openLink ?? ""
-        if link.isEmpty {
-            // Generic open (e.g. keyboard shortcut, menu button) - resume where we left off
-            let resumeCategory = Self.lastCategory ?? "Tutorials"
-            let resumeEntry = Self.lastEntryName     // capture before selectCategory overwrites it
-            selectCategory(resumeCategory)
-            if let e = resumeEntry, currentSorted.contains(where: { $0.name == e }) { selectEntry(e) }
-            else if resumeCategory == "Tutorials" { selectDefaultEntry() }
-        } else if link.contains("/") {
-            selectLink(link)
-        } else {
-            selectCategory("Tutorials")
-            selectEntry(link)
-        }
-        // Unciv would stay blank if the remembered category has no button any more (religion switched off);
+        // Unciv 4.22.15 `CivilopediaHistory.setContext(ruleset)`: `ruleset.mods` (the base ruleset among them)
+        CivilopediaHistory.setContext([state?.settings.baseRuleset ?? Ruleset.currentBaseRuleset] + rs.mods)
+        navigateToDefault("Tutorials", openLink ?? "")
+        // Unciv would stay blank if nothing could be opened (a remembered category religion has since switched off);
         // open the default category instead.
-        if currentCategory == nil { selectCategory("Tutorials"); selectDefaultEntry() }
-        if openSearchOnAppear { openSearch() }
+        if currentCategory == nil { _ = navigateTo("Tutorials", chooseDefaultTutorial(), scroll: nil, updateHistory: true) }
+        if openSearchOnAppear || StoreShots.pediaSearch != nil { openSearch() }   // (the store shots' `--pedia-search`)
+    }
+    /// Unciv getCloseButton: `updateCurrentHistoryScrollY(); game.popScreen()`
+    private func close() { updateCurrentHistoryScrollY(); onClose() }
+
+    // MARK: Unciv 4.22.15 CivilopediaScreen navigation helpers (8349837c0)
+
+    /// Unciv isValidHistoryEntry: the category is shown here and has that entry
+    private func isValidHistoryEntry(_ e: CivilopediaHistory.Entry) -> Bool {
+        pedia.first { $0.name == e.category }?.sorted.contains { $0.name == e.entry } == true
+    }
+    /// Unciv updateNavigationState: `backButton.isDisabled = !CivilopediaHistory.hasBack(::isValidHistoryEntry)`
+    private func updateNavigationState() { historyTick += 1 }
+
+    private func navigateToHistoryEntry(_ e: CivilopediaHistory.Entry?) -> Bool {
+        guard let e else { return false }
+        return navigateTo(e.category, e.entry, scroll: e.scroll, updateHistory: false)
     }
 
-    /// Unciv CivilopediaScreen.selectLink: "Category/Entry" selects both, a bare "Category" only the category.
-    private func selectLink(_ link: String) {
-        let parts = link.split(separator: "/", maxSplits: 1).map(String.init)
-        guard let first = parts.first else { return }
-        selectCategory(first)
-        if parts.count >= 2 { selectEntry(parts[1]) }
+    /// Unciv navigateToDefault: a "Category/Entry" link; a bare entry of `category`; or, with no link, the history's
+    /// current entry, else the one before it, else the default tutorial
+    private func navigateToDefault(_ category: String, _ link: String) {
+        if link.contains("/") { return navigateToLink(link) }
+        var entry = link
+        if entry.isEmpty {
+            // Generic open (e.g. keyboard shortcut, menu button) - resume where we left off
+            if let resume = CivilopediaHistory.current(), navigateToHistoryEntry(resume) { return }
+            if CivilopediaHistory.back(isValid: isValidHistoryEntry, { _ = navigateToHistoryEntry($0) }) { return }
+            entry = category == "Tutorials" ? chooseDefaultTutorial() : ""
+        }
+        _ = navigateTo(category, entry, scroll: nil, updateHistory: true)
     }
 
-    /// Unciv CivilopediaScreen.selectCategory: unknown names are ignored; otherwise the category's last
-    /// selected entry (this visit) is selected again, or its first entry.
-    private func selectCategory(_ name: String) {
-        guard let c = Self.categoryForLink(name), let cat = pedia.first(where: { $0.name == c }), !cat.sorted.isEmpty else { return }
+    /// Unciv chooseDefaultTutorial: the base ruleset's own tutorial if it has one, else "Civilopedia".
+    private func chooseDefaultTutorial() -> String {
+        let names = Set(pedia.first { $0.name == "Tutorials" }?.sorted.map(\.name) ?? [])
+        return (rs.mods.filter { Ruleset.baseRulesets.contains($0) } + ["Civilopedia"]).first(where: { names.contains($0) }) ?? ""
+    }
+
+    /// Unciv navigateToLink: "Category/Entry" selects both, a bare "Category" the category (its last entry seen)
+    private func navigateToLink(_ link: String) {
+        let parts = link.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard let first = parts.first, let category = Self.categoryForLink(first) else { return }   // unknown categories are ignored
+        _ = navigateTo(category, parts.count >= 2 ? parts[1] : "", scroll: nil, updateHistory: true)
+    }
+
+    /// Unciv navigateTo, the main navigation: false (and nothing changes) when the category has no entries here or the
+    /// entry is not one of them; an empty entry is the category's last one seen, else its first
+    private func navigateTo(_ category: String, _ entry: String, scroll: Int?, updateHistory: Bool) -> Bool {
+        updateCurrentHistoryScrollY()
+        guard let cat = pedia.first(where: { $0.name == category }), !cat.sorted.isEmpty else { return false }
+        if !entry.isEmpty && !cat.sorted.contains(where: { $0.name == entry }) { return false }
+        updateCategory(category)
+        let entry = entry.isEmpty ? (entryPerCategory[category] ?? cat.sorted.first?.name ?? "") : entry
+        selectEntry(entry)
+        detailLine = scroll
+        if scroll != nil { DispatchQueue.main.async { detailLine = scroll } }   // once the entry's page is laid out
+        if updateHistory { CivilopediaHistory.push(category, entry, scroll: scroll) }
+        updateNavigationState()
+        return true
+    }
+
+    /// Unciv updateCategory: the category's entry list
+    private func updateCategory(_ c: String) {
         currentCategory = c
         GameEvents.post(.screen("pedia_" + c))
-        Self.lastCategory = c
         currentEntry = ""
-        if let e = entryPerCategory[c] { selectEntry(e) }
-        else if let first = cat.sorted.first { selectEntry(first.name) }
     }
 
-    /// Unciv CivilopediaScreen.selectEntry: an entry of the current category; unknown names are ignored.
+    /// Unciv selectEntry / updateEntry: an entry of the current category; unknown names are ignored.
     private func selectEntry(_ name: String, scroll: Bool = true) {
         guard let c = currentCategory, currentSorted.contains(where: { $0.name == name }) else { return }
         currentEntry = name
-        Self.lastEntryName = name
         entryPerCategory[c] = name
         if scroll { listScroll = ListScroll(name: name, token: (listScroll?.token ?? 0) + 1) }
     }
 
-    /// Unciv CivilopediaScreen.selectDefaultEntry: the base ruleset's own tutorial if it has one, else "Civilopedia".
-    private func selectDefaultEntry() {
-        let names = Set(currentSorted.map(\.name))
-        guard let name = (rs.mods.filter { Ruleset.baseRulesets.contains($0) } + ["Civilopedia"]).first(where: { names.contains($0) }) else { return }
-        selectEntry(name)
+    private func navigateCategory(_ c: String) { _ = navigateTo(c, "", scroll: nil, updateHistory: true) }
+
+    /// Unciv navigateEntry: a tapped entry (not the current one) opens at its top and is recorded
+    private func navigateEntry(_ name: String, scrollList: Bool = false) {
+        guard name != currentEntry else { return }
+        updateCurrentHistoryScrollY()
+        selectEntry(name, scroll: scrollList)
+        detailLine = nil
+        if let c = currentCategory { CivilopediaHistory.push(c, name, scroll: nil) }
+        updateNavigationState()
+    }
+
+    /// Unciv updateCurrentHistoryScrollY
+    private func updateCurrentHistoryScrollY() {
+        guard let c = currentCategory else { return }
+        CivilopediaHistory.updateScroll(c, currentEntry, detailLine)
     }
 
     /// Unciv CivilopediaScreen.navigateCategories: left/right cycle through the category buttons.
@@ -386,14 +522,14 @@ struct CivilopediaScreen: View {
         let keys = buttonCategories
         guard !keys.isEmpty else { return }
         let index = keys.firstIndex(of: currentCategory ?? "") ?? -1
-        selectCategory(keys[((index + keys.count + direction) % keys.count + keys.count) % keys.count])
+        navigateCategory(keys[((index + keys.count + direction) % keys.count + keys.count) % keys.count])
     }
 
     /// Unciv CivilopediaScreen.navigateEntries: up/down, page up/down, home/end move through the list, wrapping around.
     private func navigateEntries(_ direction: Int) {
         let names = currentSorted.map(\.name)
         guard !names.isEmpty else { return }
-        guard let index = names.firstIndex(of: currentEntry) else { selectEntry(names[0]); return }
+        guard let index = names.firstIndex(of: currentEntry) else { navigateEntry(names[0], scrollList: true); return }
         let n = names.count
         let newIndex: Int
         switch direction {
@@ -401,7 +537,7 @@ struct CivilopediaScreen: View {
         case Int.max: newIndex = n - 1
         default: newIndex = ((index + direction) % n + n) % n
         }
-        selectEntry(names[newIndex])
+        navigateEntry(names[newIndex], scrollList: true)
     }
 
     // MARK: Unciv CivilopediaCategories.getCategoryIterator + ICivilopediaText.getSortGroup / getSubCategory
@@ -586,8 +722,47 @@ struct CivilopediaScreen: View {
 
     // MARK: Unciv ICivilopediaText.assembleCivilopediaText - each entry's lines
 
-    /// The text lines the right pane shows for an entry, from the same generators the pedia always used.
+    /// The text lines the right pane shows for an entry: the entry's own, then - assembleCivilopediaText's tail - with
+    /// extension mods loaded (`ruleset.mods.size > 1`, which counts the base ruleset) an empty line and the starred
+    /// "Mod: [originRuleset]" in #daa520.
     func lines(_ c: String, _ name: String) -> [PediaLine] {
+        var out = entryLines(c, name)
+        guard !rs.mods.isEmpty else { return out }
+        let origin = originRuleset(c, name)
+        if !origin.isEmpty {
+            var mod = PediaLine(L("Mod: [\(origin)]"))
+            mod.color = Color(red: 0xda / 255, green: 0xa5 / 255, blue: 0x20 / 255); mod.starred = true
+            out += [PediaLine(""), mod]
+        }
+        return out
+    }
+    /// Unciv IRulesetObject.originRuleset of an entry (Ruleset.origin's "<json file>/<name>"); "" for one that is no
+    /// ruleset object (the Domain entries, the Beliefs/Religions overviews, the tutorials, the unit name groups)
+    private func originRuleset(_ c: String, _ name: String) -> String {
+        switch c {
+        case "Units": return rs.origin("Units", name)
+        case "Buildings", "Wonders": return rs.origin("Buildings", name)
+        case "Technologies": return rs.origin("Techs", name)
+        case "Terrains": return rs.origin("Terrains", name)
+        case "Resources": return rs.origin("TileResources", name)
+        case "Tile Improvements": return rs.origin("TileImprovements", name)
+        case "Promotions": return rs.origin("UnitPromotions", name)
+        case "Unit types": return rs.origin("UnitTypes", name)
+        case "Nations": return rs.origin("Nations", name)
+        case "Personalities": return rs.origin("Personalities", name)
+        // Ruleset.load: `policy.originRuleset = name` - the Policies.json the branch came from
+        case "Policies": return rs.policyBranches.first { $0.name == name || $0.policies.contains { $0.name == name } }.map { rs.origin("Policies", $0.name) } ?? ""
+        case "Religions and Beliefs": return rs.origin("Beliefs", name)
+        case "Victory Types": return rs.origin("VictoryTypes", name)
+        case "Difficulty levels": return rs.origin("Difficulties", name)
+        case "Eras": return rs.origin("Eras", name)
+        case "Speeds": return rs.origin("Speeds", name)
+        default: return ""
+        }
+    }
+    /// The entry's own lines (CivilopediaSearchPopup.searchEntry reads these: the header, civilopediaText and
+    /// getCivilopediaTextLines, not the "Mod:" line), from the same generators the pedia always used.
+    func entryLines(_ c: String, _ name: String) -> [PediaLine] {
         switch c {
         case "Units":
             guard let u = rs.units[name] else { return [] }
@@ -672,52 +847,73 @@ struct CivilopediaScreen: View {
 
     /// Unciv CivilopediaSearchPopup: "Search text:" field, the Results expander, Search! (Return) and Close.
     private var searchPopup: some View {
-        ZStack {
-            Color.black.opacity(0.55).ignoresSafeArea().bleedIntoCutout().onTapGesture { guard !UserSettings.neverCloseByTapOutside else { return }; showSearch = false }
-            Panel(highlighted: true) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Text(L("Search text:")).font(Theme.heading(14)).foregroundStyle(Theme.gold)
-                        TextField("", text: $searchText).textFieldStyle(.plain).foregroundStyle(.black).padding(8)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Color.white)).autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                            .focused($searchFocused)
-                            .onAppear { searchFocused = true }   // Unciv showListeners: keyboardFocus = searchText
-                            .onSubmit { runSearch() }
-                            // Unciv: searchText.maxLength = 100
-                            .onChange(of: searchText) { _, t in if t.count > 100 { searchText = String(t.prefix(100)) } }
-                    }
-                    if let results = searchResults {
-                        // Unciv ExpanderTab("Results")
-                        Button { withAnimation { resultsExpanded.toggle() } } label: {
-                            HStack { Text(L("Results")).font(Theme.heading(13)).foregroundStyle(Theme.gold); Spacer(); Image(systemName: resultsExpanded ? "chevron.up" : "chevron.down").foregroundStyle(Theme.creamDim) }
-                        }.buttonStyle(.plain)
-                        if resultsExpanded {
-                            if results.isEmpty {
-                                // Unciv finishSearch: FormattedLine("Nothing found!", color = "#f53", header = 3, centered = true)
-                                Text(L("Nothing found!")).font(Theme.heading(16)).foregroundStyle(Color(red: 1, green: 0.2, blue: 0.2)).frame(maxWidth: .infinity)
-                            } else {
-                                ScrollView {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        ForEach(results) { r in
-                                            Button { open(r) } label: {
-                                                Text(L(r.name)).font(Theme.body).foregroundStyle(Theme.cream).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                                            }.buttonStyle(.plain)
-                                        }
-                                    }
-                                }.frame(maxHeight: 220)
+        GeometryReader { geo in
+            ZStack {
+                Color.black.opacity(0.55).ignoresSafeArea().bleedIntoCutout().onTapGesture { guard !UserSettings.neverCloseByTapOutside else { return }; showSearch = false }
+                Panel(highlighted: true) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Text(L("Search text:")).font(Theme.heading(14)).foregroundStyle(Theme.gold)
+                            TextField("", text: $searchText).textFieldStyle(.plain).foregroundStyle(.black).padding(8)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white)).autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                                .focused($searchFocused)
+                                .onAppear { searchFocused = true; if let t = StoreShots.pediaSearch, searchResults == nil { searchText = t; searchMod = StoreShots.pediaSearchMod; runSearch() } }   // Unciv showListeners: keyboardFocus = searchText
+                                .onSubmit { runSearch() }
+                                // Unciv: searchText.maxLength = 100
+                                .onChange(of: searchText) { _, t in if t.count > 100 { searchText = String(t.prefix(100)) } }
+                        }
+                        // Unciv: add("Mod filter:".toLabel()); add(modSelect).growX()
+                        HStack(spacing: 8) {
+                            Text(L("Mod filter:")).font(Theme.heading(14)).foregroundStyle(Theme.gold)
+                            Menu {
+                                Button { searchMod = nil } label: { Text(L("-Combined-")) }
+                                ForEach(searchModEntries, id: \.self) { m in Button { searchMod = m } label: { Text(m) } }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(searchMod ?? L("-Combined-")).lineLimit(1).foregroundStyle(Theme.cream)
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "chevron.up.chevron.down").foregroundStyle(Theme.gold)
+                                }
+                                .font(Theme.body).padding(8)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.fill))
+                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.hairline, lineWidth: 1))
                             }
                         }
+                        if let results = searchResults {
+                            // Unciv ExpanderTab("Results")
+                            Button { withAnimation { resultsExpanded.toggle() } } label: {
+                                HStack { Text(L("Results")).font(Theme.heading(13)).foregroundStyle(Theme.gold); Spacer(); Image(systemName: resultsExpanded ? "chevron.up" : "chevron.down").foregroundStyle(Theme.creamDim) }
+                            }.buttonStyle(.uncivPlain)
+                            if resultsExpanded {
+                                if results.isEmpty {
+                                    // Unciv finishSearch: FormattedLine("Nothing found!", color = "#f53", header = 3, centered = true)
+                                    Text(L("Nothing found!")).font(Theme.heading(16)).foregroundStyle(Color(red: 1, green: 0.2, blue: 0.2)).frame(maxWidth: .infinity)
+                                } else {
+                                    ScrollView {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            ForEach(results) { r in
+                                                Button { open(r) } label: {
+                                                    Text(verbatim: L(r.name)).font(Theme.body).foregroundStyle(Theme.cream).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                                }.buttonStyle(.uncivPlain)
+                                            }
+                                        }
+                                    }.frame(maxHeight: min(220, geo.size.height * 0.35))   // a phone in landscape keeps the buttons on screen
+                                }
+                            }
+                        }
+                        HStack {
+                            Button(L("Search!")) { runSearch() }.buttonStyle(ThemedButtonStyle(filled: true, compact: true))
+                            // Popup.addCloseButton: the button's activation, with `keyShortcuts.add(KeyCharAndCode.BACK)` (Popup.kt:365) - a click
+                            Button(L("Close")) { showSearch = false }.buttonStyle(ThemedButtonStyle(compact: true)).modifier(ActivationKey(key: .escape) { showSearch = false })
+                        }
+                        if let toast = searchToast {
+                            Text(toast).font(Theme.caption).foregroundStyle(Theme.danger).frame(maxWidth: .infinity)
+                        }
                     }
-                    HStack {
-                        Button(L("Search!")) { runSearch() }.buttonStyle(ThemedButtonStyle(filled: true, compact: true))
-                        Button(L("Close")) { showSearch = false }.buttonStyle(ThemedButtonStyle(compact: true)).keyboardShortcut(.cancelAction)
-                    }
-                    if let toast = searchToast {
-                        Text(toast).font(Theme.caption).foregroundStyle(Theme.danger).frame(maxWidth: .infinity)
-                    }
-                }
-            }.frame(maxWidth: 440)
+                }.frame(maxWidth: 440)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
     }
 
@@ -744,20 +940,54 @@ struct CivilopediaScreen: View {
             check = { line in words.allSatisfy { line.range(of: $0, options: .caseInsensitive) != nil } }
         }
         searchToast = nil
+        // Unciv `ruleset = modSelect.selectedRuleset()`: the pedia's own ruleset for "-Combined-", else the mod's own
+        // (RulesetCache[mod] - an extension mod's files alone), walked and described on that ruleset
+        var searcher = self
+        var isBaseRuleset = true   // a combined ruleset's ModOptions are isBaseRuleset (RulesetCache.getComplexRuleset)
+        if let m = searchMod, let modRs = searchRulesets[m] ?? Self.rulesetAlone(m) {
+            searchRulesets[m] = modRs
+            searcher = state.map { CivilopediaScreen(state: $0, ruleset: modRs) } ?? CivilopediaScreen(ruleset: modRs, onClose: {})
+            isBaseRuleset = Ruleset.builtinBaseRulesets.contains(m) || Ruleset.isBaseRulesetMod(m)
+        }
+        // searchLoop: every CivilopediaCategories entry, the Religions and Beliefs ones too when religion's category is not shown
+        let categories: [(name: String, entries: [PediaEntry])] = searchMod == nil
+            ? Self.allCategories.map { c in (c, pedia.first { $0.name == c }?.entries ?? iterator(c)) }
+            : Self.allCategories.map { ($0, searcher.iterator($0)) }
         var hits: [SearchHit] = []
-        for cat in pedia {
-            for e in cat.entries where check(L(e.name)) || lines(cat.name, e.name).contains(where: { check($0.text) }) {
-                hits.append(SearchHit(category: cat.name, name: e.name))
+        for cat in categories {
+            // searchLoop (:119-130): with a mod that is no base ruleset the Tutorials are not searched, nor the "Domain:"
+            // entries of the unit types (`sort < 2` - which also takes the Land unit types, sort group 1), nor the beliefs
+            // of type None (the "Beliefs" and "Religions" entries among them)
+            if !isBaseRuleset && cat.name == "Tutorials" { continue }
+            for e in cat.entries {
+                if !isBaseRuleset && (cat.name == "Unit types" && e.sortBy < 2 || cat.name == "Religions and Beliefs" && e.sortBy == 0) { continue }
+                if check(L(e.name)) || searcher.entryLines(cat.name, e.name).contains(where: { check($0.text) }) {
+                    hits.append(SearchHit(category: cat.name, name: e.name))
+                }
             }
         }
         searchResults = hits
         resultsExpanded = true
     }
+    /// Unciv ModSelectBox (CivilopediaSearchPopup.kt:176-186): after "-Combined-", the pedia ruleset's mods - its base first,
+    /// then the extension mods (RulesetCache.getComplexRuleset's `mods`) - that RulesetCache holds (`mods.intersect(
+    /// RulesetCache.keys)`)
+    private var searchModEntries: [String] {
+        let cache = Set(Ruleset.builtinBaseRulesets + Ruleset.availableMods())
+        var seen = Set<String>()
+        return ([state?.settings.baseRuleset ?? Ruleset.currentBaseRuleset] + rs.mods).filter { cache.contains($0) && seen.insert($0).inserted }
+    }
+    /// RulesetCache[mod]: a shipped or a base-ruleset mod as the game reads it, an extension mod's own files alone
+    private static func rulesetAlone(_ mod: String) -> Ruleset? {
+        Ruleset.builtinBaseRulesets.contains(mod) || Ruleset.isBaseRulesetMod(mod) ? try? Ruleset(named: mod) : try? Ruleset(named: mod, alone: true)
+    }
     /// Unciv CivilopediaSearchPopup.addResult: a result opens its entry's link and closes the popup.
     private func open(_ r: SearchHit) {
         showSearch = false
-        selectCategory(r.category)
-        selectEntry(r.name)
+        // a hit in a category this pedia does not show (religion off) leaves the pedia as it is - Unciv's selectLink then
+        // empties the entry list instead (selectCategory finds no button); here nothing is selected
+        guard shownCategories.contains(r.category) else { return }
+        _ = navigateTo(r.category, r.name, scroll: nil, updateHistory: true)   // Unciv 4.22.15: navigateToLink
     }
 
     // MARK: Line generators
@@ -1061,7 +1291,7 @@ struct CivilopediaScreen: View {
             let text = L(l.text)
             // FormattedLine from json: its own link only (getUniqueLink is for lines made from a Unique)
             var line = PediaLine(String(repeating: "  ", count: l.indent) + text, link: l.link)
-            line.extraImage = l.extraImage
+            line.extraImage = l.extraImage; line.imageSize = l.imageSize; line.centered = l.centered
             return line
         }
     }
@@ -1128,34 +1358,49 @@ struct CivilopediaScreen: View {
         guard let c = categoryForLink(parts[0]), shown.contains(c) else { return nil }
         return (c, parts.count == 2 ? parts[1] : "")
     }
-    /// Unciv MarkupRenderer linkAction -> CivilopediaScreen.selectLink: select the linked category, then its entry.
+    /// Unciv MarkupRenderer linkAction -> CivilopediaScreen.navigateToLink: the linked category and entry, recorded in the history.
     private func follow(_ dest: (category: String, name: String)) {
-        selectCategory(dest.category)
-        if !dest.name.isEmpty { selectEntry(dest.name) }
+        _ = navigateTo(dest.category, dest.name, scroll: nil, updateHistory: true)
     }
     /// Unciv FormattedLine.render: a linked line gets the linked object's icon in front and opens it when tapped.
     @ViewBuilder private func lineView(_ line: PediaLine, own: String) -> some View {
-        let color = line.text.hasPrefix(" ") ? Theme.creamDim : Theme.gold.opacity(0.85)
-        if line.text.isEmpty && line.link == nil {
+        let color = line.color ?? (line.text.hasPrefix(" ") ? Theme.creamDim : Theme.gold.opacity(0.85))
+        if let name = line.extraImage, !name.isEmpty {
+            // Unciv FormattedLine.renderExtraImage: nothing when the image is not found
+            if let img = Self.extraImage(name) {
+                let maxSize = CGFloat(line.imageSize ?? 0)
+                Image(uiImage: img).resizable().aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: maxSize > 0 ? maxSize : .infinity, maxHeight: maxSize > 0 ? maxSize : nil)
+                    .frame(maxWidth: .infinity, alignment: line.centered ? .center : .leading)
+            }
+        } else if line.text.isEmpty && line.link == nil {
             Color.clear.frame(height: 6)   // Unciv FormattedLine(): an empty line is a spacer
         } else if let link = line.link, link.hasPrefix("http") {
             // Unciv LinkType.External: opens outside the game
             SwiftUI.Link(destination: URL(string: link) ?? URL(string: "https://unciv.app")!) {
                 HStack(alignment: .top, spacing: 4) {
                     Image(systemName: "link").font(.system(size: 9)).foregroundStyle(Theme.gold).padding(.top, 2)
-                    Text(line.text.isEmpty ? link : line.text).font(Theme.caption).foregroundStyle(Theme.gold).underline().fixedSize(horizontal: false, vertical: true)
+                    Text(line.text.isEmpty ? link : FontRulesetIcons.strip(line.text)).font(Theme.caption).foregroundStyle(Theme.gold).underline().fixedSize(horizontal: false, vertical: true)
                 }
             }
         } else if let dest = line.link.flatMap({ destination($0) }), dest.name != own {
             Button { follow(dest) } label: {
                 HStack(alignment: .top, spacing: 4) {
-                    ArtIcon(name: dest.name, folder: Self.iconFolder(dest.category), fallback: "link", size: 15).padding(.top, 1)
-                    Text(line.text).font(Theme.caption).foregroundStyle(color).underline().multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    // FormattedLine.render draws the link's icon with the category's getImage - for a policy branch
+                    // and its "Complete" entry that is CivilopediaImageGetters.policy's PolicyBranchIcons in a white circle
+                    if dest.category == "Policies" { policyIcon(dest.name, size: 15).padding(.top, 1) }
+                    else { ArtIcon(name: dest.name, folder: Self.iconFolder(dest.category), fallback: "link", size: 15).padding(.top, 1) }
+                    InlineIcons.text(FontRulesetIcons.strip(line.text), size: 12).font(Theme.caption).foregroundStyle(color).underline().multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
-            }.buttonStyle(.plain)
+            }.buttonStyle(.uncivPlain)
+        } else if line.starred {
+            HStack(alignment: .top, spacing: 4) {
+                ArtIcon(name: "Star", folder: "OtherIcons", fallback: "star.fill", size: 12).padding(.top, 1)
+                InlineIcons.text(line.text, size: 12).font(Theme.caption).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
+            }
         } else {
-            Text(line.text).font(Theme.caption).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
+            InlineIcons.text(line.text, size: 12).font(Theme.caption).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -1163,4 +1408,23 @@ struct CivilopediaScreen: View {
 extension CivilopediaScreen {
     /// A pedia over a game in progress without a controller (a save read on its own).
     init(state: GameState, ruleset: Ruleset) { self.state = state; self.rs = ruleset; self.onClose = {}; self.openSearchOnAppear = false; self.openLink = nil }
+}
+
+extension CivilopediaScreen {
+    /// Unciv FormattedLine.renderExtraImage's getExtraImage: an atlas image first (ImageGetter.imageExists, "Folder/Name"),
+    /// then ImageGetter.findExternalImage - the mods' ExtraImages folders, then the game's own, the name as it is, with
+    /// ".png" or with ".jpg". (Unciv's own World_Screen.png - its world screen with numbered callouts - is not bundled:
+    /// our world screen is laid out otherwise, so the tutorial shows no picture there.)
+    static func extraImage(_ name: String) -> UIImage? {
+        if let slash = name.firstIndex(of: "/"), let img = Art.shared.image(String(name[name.index(after: slash)...]), folder: String(name[..<slash])) { return img }
+        var folders = Ruleset.shared.mods.map { Ruleset.modsDirectory.appendingPathComponent($0).appendingPathComponent("ExtraImages") }
+        if let own = Bundle.main.resourceURL?.appendingPathComponent("GameData/ExtraImages") { folders.append(own) }
+        for folder in folders {
+            for ext in ["", ".png", ".jpg"] {
+                let url = folder.appendingPathComponent(name + ext)
+                if FileManager.default.fileExists(atPath: url.path), let img = UIImage(contentsOfFile: url.path) { return img }
+            }
+        }
+        return nil
+    }
 }

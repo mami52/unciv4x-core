@@ -52,7 +52,14 @@ enum WesnothImporter {
                 if start && !starts.contains(hex) { starts.append(hex) }
             }
         }
-        return CustomMap(map: map, starts: starts)
+        // `map.mapParameters.apply { type = MapType.empty; shape = MapShape.rectangular; mapSize = MapSize(width, height) }`
+        // (MapEditorWesnothImporter.kt:117-121): a fresh MapParameters otherwise, its size a custom one
+        var custom = CustomMap(map: map, starts: starts)
+        custom.parameters = MapParameters()
+        custom.parameters.type = "Empty"; custom.parameters.shape = "Rectangular"
+        custom.parameters.mapSize = UncivMapSize(width: width, height: height, shape: "Rectangular")
+        custom.parameters.seed = MapParameters.clockSeed()   // the fresh MapParameters' System.currentTimeMillis()
+        return custom
     }
 
     private static func translate(_ code: String?) -> [String] {

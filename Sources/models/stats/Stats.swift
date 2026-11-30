@@ -18,7 +18,7 @@ struct Stats: Codable, Equatable {
     /// the amount through Number.tr() (that language's NumberFormat, "1,000" / "1.000") and each stat's name through
     /// `name.tr(hideStats = false)` behind its font character - "+100 ¤Gold" in English, "+100 ¤Altın" in Turkish, which
     /// the notification keeps as it is (no stats string for translateIndividualWord to re-translate).
-    /// Only the natural wonder's discovery notification is written with it.
+    /// The natural wonder's discovery notification writes only its icon with it (its text, since 4.22.18, with uncivText).
     var uncivTextWithIcons: String {
         L10n.ensureLoaded()   // the settings' language, as UncivGame.Current.settings.language always is
         var parts: [String] = []
@@ -28,6 +28,17 @@ struct Stats: Codable, Equatable {
         add(production, "Production", "\u{2699}"); add(food, "Food", "\u{2042}"); add(gold, "Gold", "\u{00A4}"); add(science, "Science", "\u{237E}")
         add(culture, "Culture", "\u{266A}"); add(happiness, "Happiness", "\u{2323}"); add(faith, "Faith", "\u{262E}")
         return parts.joined(separator: ", ")
+    }
+
+    /// Unciv TileInfoTable.getStatsTable: `key.character + value.toInt().toString()` per stat in the iterator's order - Production,
+    /// Food, Gold, Science, Culture, Happiness, Faith (Stats.asSequence) - each its own label, untranslated digits (TileInfoTable.kt:57-62)
+    var uncivTileInfoText: String {
+        var parts: [String] = []
+        // Unciv 4.22.15 BasicTileInfo.getStatsTable (0b0f47789): `key.character + value.roundToInt()` - 4.22.1's world table truncated
+        func add(_ v: Double, _ icon: String) { if v != 0 { parts.append(icon + String(Stats.floatRoundToInt(Float(v)))) } }
+        add(production, "\u{2699}"); add(food, "\u{2042}"); add(gold, "\u{00A4}"); add(science, "\u{237E}")
+        add(culture, "\u{266A}"); add(happiness, "\u{2323}"); add(faith, "\u{262E}")
+        return parts.joined(separator: "  ")
     }
 
     var food: Double = 0
@@ -50,6 +61,15 @@ struct Stats: Codable, Equatable {
     /// Kotlin `roundToInt()` is Java `Math.round`: floor(x + 0.5), so -0.5 goes to 0 where Swift's `.rounded()`
     /// goes to -1 (half away from zero). They differ only on negative halves.
     @inline(__always) static func roundToInt(_ x: Double) -> Int { Int((x + 0.5).rounded(.down)) }
+    /// Kotlin `Float.roundToInt()` (Math.round(float)): exact floor(x + 0.5) in between, Int.MAX_VALUE / Int.MIN_VALUE
+    /// beyond the Int range - a battle damage against a 1-health city (BattleDamage.calculateDamageToDefender) is
+    /// that large, and HeadTowardsEnemyCityAutomation sums such values.
+    static func floatRoundToInt(_ x: Float) -> Int {
+        if x.isNaN { return 0 }
+        if x >= Float(Int32.max) { return Int(Int32.max) }
+        if x <= Float(Int32.min) { return Int(Int32.min) }
+        return roundToInt(Double(x))
+    }
     /// Kotlin `Double.roundToInt()` whole: IllegalArgumentException("Cannot round NaN value.") on NaN, Int.MAX_VALUE /
     /// Int.MIN_VALUE beyond them (the infinities too), Math.round in between - where `roundToInt` above stops the app on
     /// all three.

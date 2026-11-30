@@ -27,6 +27,10 @@ struct Tile: Codable {
     var riverEdges: Set<Int> = []          // directions SE(0), SW(4), S(5) owned by this tile
     var riverAdjacent: Bool = false        // precomputed: any of the six edges carries a river
     @Lenient var history: [Int: TileHistoryEntry] = [:]   // Unciv TileHistory: turn -> owner / city-centre state
+    /// Unciv Tile.exploredBy's insertion order (a HashSet<String>, Tile.kt: `exploredBy.add(civ.civID)` in setExplored): the civs
+    /// in the order they explored this tile, or the file's - which civ comes first inside a hash bucket of the Unciv file.
+    /// Only that file reads it (GameState.noteExplored); each civ's own `explored` stays what the game asks
+    @Lenient var exploredBy: [Int] = []
     /// Unciv Tile.continent: written once by TileMap.assignContinents during map generation (after the ice, before
     /// rivers and natural wonders) and saved with the tile. Optional so that saves from before it load as -1.
     @Lenient var storedContinent: Int? = nil
@@ -55,11 +59,16 @@ struct Tile: Codable {
     }
     var improvementToPillage: String? { canPillageImprovement ? improvement : canPillageRoad ? (railroad ? "Railroad" : "Road") : nil }
     var canPillageTile: Bool { canPillageImprovement || canPillageRoad }
+    /// Unciv Tile.isImpassible (Tile.kt:325): `lastTerrain.impassable` - the last feature, else the natural wonder, else
+    /// the base terrain (Tile.kt:960-964). A natural wonder blocks only through its own `impassable` flag: Vanilla's
+    /// all set it, DeCiv-Redux's Underwater City does not and embarked units sail across it.
     var isImpassable: Bool {
         let rs = Ruleset.shared
-        if rs.terrains[baseTerrain]?.impassable == true { return true }
-        if naturalWonder != nil { return true }
-        return features.contains { rs.terrains[$0]?.impassable == true }
+        let last: Terrain?
+        if let f = features.last { last = rs.terrains[f] ?? rs.terrains[baseTerrain] }
+        else if let w = naturalWonder { last = rs.terrains[w] ?? rs.terrains[baseTerrain] }
+        else { last = rs.terrains[baseTerrain] }
+        return last?.impassable == true
     }
     /// Unciv Tile.isRough: baseTerrainObject.isRough || terrainFeatureObjects.any { it.isRough } — the ruleset's "Rough terrain" unique decides
     var isRough: Bool {
@@ -248,8 +257,21 @@ struct GameMap: Codable {
     /// Unciv TileMap.continentSizes (continent id -> tile count). @Transient there and here: not saved, filled by
     /// `assignContinents` - at generation by Assign, after a load by the first Ensure.
     var continentSizes: [Int: Int] = [:]
+    /// Unciv TileMap.mapParameters: the parameters this map was made with, which a map file, a save and the editor keep
+    /// with it. A fresh grid has MapParameters' defaults until its maker gives it its own (`hasOwnParameters`).
+    var mapParameters = MapParameters() { didSet { hasOwnParameters = true } }
+    /// Whether `mapParameters` were given to this map - false for a grid just built and for a map saved before they were
+    /// kept, which GameState.init and the save readers fill from the setup it was made with. Not saved.
+    var hasOwnParameters = false
     /// Unciv TileMap.mapParameters' mapSize and shape (nil on maps saved before it was kept).
-    var uncivSize: UncivMapSize? = nil
+    var uncivSize: UncivMapSize? {
+        get { mapParameters.mapSize }
+        set {
+            let own = hasOwnParameters   // the size alone does not make the parameters the map's own
+            mapParameters.mapSize = newValue; if let shape = newValue?.shape { mapParameters.shape = shape }
+            hasOwnParameters = own
+        }
+    }
     /// Unciv tileMap.values: the tile list in file order.
     func tilesInUncivOrder() -> [Tile] { uncivOrder.isEmpty ? tiles : uncivOrder.map { tiles[$0] } }
 
@@ -269,8 +291,19 @@ struct GameMap: Codable {
         coastAdjacency.values[i] = value ? 1 : 0
         return value
     }
-    /// Unciv WorldScreen.nextTurn plays the turn on `gameInfo.clone()`, whose fresh tiles work their lazies out again.
-    func resetCoastAdjacency() { coastAdjacency.values = [] }
+    /// Unciv TileMap.resourceObjects: `by lazy { tileList.mapNotNull { it.tileResource }.toSet() }` (TileMap.kt:112) - the
+    /// resources on the map at its first read, kept for the life of the TileMap object. A resource a trigger replaces
+    /// later ("Add [Stone] to this tile" over the last Gold Ore) stays in it. Same lifetime as coastAdjacency.
+    final class ResourceObjectsCache { var values: Set<String>? = nil }
+    private var resourceObjectsCache = ResourceObjectsCache()
+    func resourceObjects() -> Set<String> {
+        if let v = resourceObjectsCache.values { return v }
+        let v = Set(tiles.compactMap { $0.resource })
+        resourceObjectsCache.values = v
+        return v
+    }
+    /// Unciv WorldScreen.nextTurn plays the turn on `gameInfo.clone()`, whose fresh tiles (and TileMap) work their lazies out again.
+    func resetCoastAdjacency() { coastAdjacency.values = []; resourceObjectsCache.values = nil }
     /// Unciv tileMap.values.size: a hexagonal map has getNumberOfTilesInHexagon(radius) tiles
     var realTileCount: Int { missing.isEmpty ? (hexRadius.map { 1 + 3 * $0 * ($0 + 1) } ?? tiles.count) : tiles.count - missing.count }
 
@@ -281,6 +314,7 @@ struct GameMap: Codable {
 
     init(width: Int, height: Int, tiles: [Tile], wrapX: Bool = false) {
         self.width = width; self.height = height; self.tiles = tiles; self.wrapX = wrapX
+        mapParameters.worldWrap = wrapX   // in an initializer: not yet the map's own
         buildNeighborTable()
     }
 
@@ -306,13 +340,11 @@ struct GameMap: Codable {
         buildNeighborTable()   // `missing` just changed what `contains` answers
     }
 
-    /// Unciv's own position of a tile of this grid (UncivSave.Frame.forExport). A wrapping grid that holds Unciv's last
+    /// Unciv's own position of a tile of this grid (UncivSave.Frame.forMap). A wrapping grid that holds Unciv's last
     /// column in its column 0 (see `init(uncivPositions:)`) gives that column its Unciv number.
     func uncivPosition(_ c: HexCoord) -> HexMath.Position {
-        var p = UncivSave.Frame.forExport(width: width, height: height).unciv(col: c.offsetCol, row: c.offsetRow)
-        let column = HexMath.column(p)
-        if wrapX && column < -(width / 2) { let twoRows = p.x + p.y, wrapped = column + width; p = ((twoRows - wrapped) / 2, (twoRows + wrapped) / 2) }
-        return p
+        let p = UncivSave.Frame.forMap(self).unciv(col: c.offsetCol, row: c.offsetRow)
+        return (p.x, p.y)
     }
     /// Unciv TileMap.tileMatrix.size: how many x values (the 10 o'clock axis) the map's tiles span
     var uncivTileMatrixSize: Int {
@@ -329,7 +361,7 @@ struct GameMap: Codable {
         neighborTable = table
     }
 
-    private enum CodingKeys: String, CodingKey { case width, height, tiles, wrapX, hexRadius, missing, uncivOrder, uncivSize }
+    private enum CodingKeys: String, CodingKey { case width, height, tiles, wrapX, hexRadius, missing, uncivOrder, mapParameters, uncivSize }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         width = try c.decode(Int.self, forKey: .width); height = try c.decode(Int.self, forKey: .height)
@@ -340,14 +372,23 @@ struct GameMap: Codable {
         // Unciv serializes tileList in its order, so a save, an autosave, an undo snapshot or a map file keeps it
         uncivOrder = (try? c.decodeIfPresent([Int].self, forKey: .uncivOrder)) ?? []
         if uncivOrder.contains(where: { $0 < 0 || $0 >= tiles.count }) { uncivOrder = [] }
-        uncivSize = try? c.decodeIfPresent(UncivMapSize.self, forKey: .uncivSize)
+        if let p = try? c.decodeIfPresent(MapParameters.self, forKey: .mapParameters) {
+            mapParameters = p; hasOwnParameters = true
+        } else {
+            // a map saved before it kept its MapParameters: only its size and shape (the old "uncivSize") and its wrap;
+            // the rest is the setup's, which the save's reader fills in (hasOwnParameters stays false)
+            mapParameters.mapSize = try? c.decodeIfPresent(UncivMapSize.self, forKey: .uncivSize)
+            mapParameters.shape = mapParameters.mapSize?.shape ?? (hexRadius == nil ? "Rectangular" : "Hexagonal")
+            mapParameters.worldWrap = wrapX
+            hasOwnParameters = false
+        }
         buildNeighborTable()
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(width, forKey: .width); try c.encode(height, forKey: .height); try c.encode(tiles, forKey: .tiles); try c.encode(wrapX, forKey: .wrapX); try c.encodeIfPresent(hexRadius, forKey: .hexRadius); if !missing.isEmpty { try c.encode(missing, forKey: .missing) }
         if !uncivOrder.isEmpty { try c.encode(uncivOrder, forKey: .uncivOrder) }
-        try c.encodeIfPresent(uncivSize, forKey: .uncivSize)
+        try c.encode(mapParameters, forKey: .mapParameters)
     }
 
     /// Canonical coordinate: on a wrapping map the column is taken modulo the width.
@@ -407,6 +448,7 @@ struct GameMap: Codable {
     func tilesInDistanceUncivOrder(_ c: HexCoord, radius: Int) -> [HexCoord] {
         var raw: [HexCoord] = [c]
         if radius > 0 {
+            raw.reserveCapacity(1 + 3 * radius * (radius + 1))
             for d in 1...radius {
                 var q = 0, r = d
                 for (dq, dr) in [(-1, 0), (0, -1), (1, -1)] {
@@ -416,6 +458,12 @@ struct GameMap: Codable {
                     }
                 }
             }
+        }
+        // The rings hold every tile once; only a wrapped map narrower than the rings' span folds two of them onto one.
+        guard wrapX && 2 * radius + 3 > width else {
+            var out: [HexCoord] = []; out.reserveCapacity(raw.count)
+            for t in raw { let n = wrapX ? normalize(t) : t; if contains(n) { out.append(n) } }
+            return out
         }
         var seen: Set<HexCoord> = []; var out: [HexCoord] = []
         for t in raw { let n = wrapX ? normalize(t) : t; if contains(n) && seen.insert(n).inserted { out.append(n) } }

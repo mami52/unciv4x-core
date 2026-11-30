@@ -136,7 +136,9 @@ extension UnitDef {
 }
 
 extension Unit {
-    var isGreatPersonOfWar: Bool { def.uniqueObjects.contains { $0.pattern == "Great Person - []" && $0.param(0) == "War" } || def.hasStrengthBonusInRadius }
+    /// Unciv MapUnit.isGreatPersonOfType("War") (BaseUnit.kt:485): a "Great Person - [War]" unique and nothing else - a
+    /// mod's aura unit of another type (RekMOD's Great Admiral, "Great Person - [Navy]") is an ordinary civilian
+    var isGreatPersonOfWar: Bool { def.uniqueObjects.contains { $0.pattern == "Great Person - []" && $0.param(0) == "War" } }
     /// Unciv MapUnit.hasMovement: any movement above zero - the Float crumbs a path leaves behind included
     var hasMovement: Bool { movementLeft > 0 }
 }
@@ -168,7 +170,7 @@ extension GameState {
         }
         return v
     }
-    static let mightProbe = ProcessInfo.processInfo.environment["MIGHTQ"] != nil
+    static let mightProbe = ProcEnv["MIGHTQ"] != nil
     /// Unciv Civilization.resetMilitaryMightCache.
     func resetMilitaryMightCache(_ civId: Int) { militaryMightCache[civId] = nil }
     /// Unciv Civilization.calculateMilitaryMight.
@@ -256,6 +258,10 @@ extension GameState {
     }
 
     func knownCivs(_ civId: Int) -> [Civilization] {
+        knownCivsWithSpectators(civId).filter { !$0.isSpectator }   // Unciv getKnownCivs
+    }
+    /// Unciv Civilization.getKnownCivsWithSpectators: the known civs, a spectator among them
+    func knownCivsWithSpectators(_ civId: Int) -> [Civilization] {
         diplomacyOrder(civId).compactMap { civ($0) }.filter { $0.isAlive && !$0.isBarbarian }
     }
     /// Unciv Civilization.getPersonality: the nation's personality belongs to an AI (or a civ being auto-played);
@@ -293,6 +299,21 @@ extension GameState {
     func smoothedOpinionDelta(_ civId: Int, _ other: Int) -> Double { opinion(of: civId, toward: other) - (civ(civId)?.smoothedOpinion[other] ?? 0) }
 
     // MARK: - ThreatManager
+    /// Unciv 4.22.15 AutomationCache: ThreatManager is stateless now, and its "closest enemy" cache lives in an
+    /// AutomationCache its callers hand down - one made in NextTurnAutomation.automateCivMoves for the automateUnits pass
+    /// (getUnitPriority and every automateUnitMoves of it share it), and a new one for every other entry:
+    /// MapUnit.doAction's `automateUnitMoves(view)` / `automatedExplore(view)` (default `cache = AutomationCache()`) - a
+    /// nested doAction inside the pass included - and the AutoPlay menu's one per loop. Ours keeps the entries in
+    /// `threatManagerCache`; a scope starts empty and gives the enclosing one back untouched when it ends.
+    /// (4.22.1 kept one per civ, `Civilization.threatManager`, cleared only in TurnManager.startTurn.)
+    @discardableResult
+    func withFreshAutomationCache<T>(_ body: () -> T) -> T {
+        let saved = threatManagerCache
+        threatManagerCache = [:]
+        defer { threatManagerCache = saved }
+        return body()
+    }
+
     /// Unciv ThreatManager.doesTileHaveMilitaryEnemy
     func tileHasMilitaryEnemy(_ c: HexCoord, for civId: Int) -> Bool {
         guard let civ = civ(civId), civ.explored.contains(c) else { return false }
@@ -321,10 +342,12 @@ extension GameState {
         return out
     }
 
-    /// Unciv ThreatManager.getDistanceToClosestEnemyUnit, with its per-civ, per-tile cache - which is cleared only
-    /// in TurnManager.startTurn, so within a civ's turn the answer goes stale on purpose: an enemy our own units
-    /// reveal inside rings already searched is not seen, and a "none within N" stays true. Ours searched live on
-    /// every call, and read enemies Unciv's AI does not know it has seen yet.
+    /// Unciv ThreatManager.getDistanceToClosestEnemyUnit, with its per-tile cache - which lives as long as the
+    /// AutomationCache it is in (withFreshAutomationCache), so within the AI's unit pass the answer goes stale on purpose:
+    /// an enemy our own units reveal inside rings already searched is not seen, and a "none within N" stays true. Ours
+    /// searched live on every call, and read enemies Unciv's AI does not know it has seen yet.
+    /// 4.22.15 walks `tile.getExploredTilesAtDistance(i)` - the same ring with the unexplored tiles left out, which
+    /// doesTileHaveMilitaryEnemy turned down anyway.
     func distanceToClosestEnemyUnit(_ c: HexCoord, civId: Int, maxDist: Int, takeLargerValues: Bool = true) -> Int {
         let tileData = threatManagerCache[civId]?[c]
         // Needs to be a high value, but not the max value so we can still add to it (NextTurnAutomation sorting)
@@ -377,37 +400,49 @@ extension GameState {
         else { threatManagerCache[civId, default: [:]][c] = ThreatClosestEnemyTileData(maxDist, dataList) }
         return tilesWithEnemies
     }
+    /// Unciv 4.22.15 ThreatManager.getEnemyUnitsOnTiles: `enemyTile.getVisibleUnits()` - only the units isVisibleTo us
+    /// (4.22.1 took every unit on the tile, an undetected submarine or one on a tile in fog included).
     func enemyUnitsOnTiles(_ tiles: [HexCoord], civId: Int) -> [Unit] {
-        tiles.flatMap { units(at: $0) }.filter { $0.isMilitary && areAtWar(civId, $0.civId) }
+        let visible = visibleTiles(for: civId)
+        func isVisibleTo(_ u: Unit) -> Bool {   // MapUnit.isVisibleTo(civ)
+            if u.civId == civId { return true }
+            if !visible.contains(u.coord) { return false }
+            return !u.def.isInvisible || canSeeInvisibleUnit(u, from: civId)
+        }
+        return tiles.flatMap { units(at: $0).filter(isVisibleTo) }.filter { $0.isMilitary && areAtWar(civId, $0.civId) }
     }
     /// Unciv ThreatManager.getDangerousTiles: tiles enemy units can strike, city bombardment reach, damaging terrain.
     func dangerousTiles(for unit: Unit, distance: Int = 3) -> Set<HexCoord> { Set(dangerousTilesInUncivOrder(for: unit, distance: distance)) }
     /// Unciv ThreatManager.getDangerousTiles: `(tilesInRangeOfAttack + tilesWithinBombardmentRange + tilesWithTerrainDamage)
     /// .toHashSet()` - a HashSet<Tile>, which under the reference's identity hash 1 walks as JavaHash1Set does over
     /// that list (duplicates and all count toward the capacity Kotlin sizes it with).
+    /// 4.22.15 takes every one of the three from `getExploredTilesInDistance`: tiles we have not explored are never dangerous.
     func dangerousTilesInUncivOrder(for unit: Unit, distance: Int = 3) -> [HexCoord] {
         let enemyTiles = tilesWithEnemyUnitsInDistance(unit.coord, civId: unit.civId, maxDist: distance)
+        let explored = civ(unit.civId)?.explored ?? []
         var list: [HexCoord] = []
-        for e in enemyUnitsOnTiles(enemyTiles, civId: unit.civId) { list += map.tilesWithin(e.coord, radius: max(1, attackRange(e))) }
-        for t in enemyTiles { if let city = city(at: t), areAtWar(unit.civId, city.civId) { list += map.tilesWithin(t, radius: rs.constants.baseCityBombardRange) } }
-        for t in map.tilesWithin(unit.coord, radius: distance) where damageFromTerrain(unit, at: t) > 0 { list.append(t) }
+        for e in enemyUnitsOnTiles(enemyTiles, civId: unit.civId) { list += map.tilesWithin(e.coord, radius: max(1, attackRange(e))).filter { explored.contains($0) } }
+        for t in enemyTiles { if let city = city(at: t), areAtWar(unit.civId, city.civId) { list += map.tilesWithin(t, radius: rs.constants.baseCityBombardRange).filter { explored.contains($0) } } }
+        for t in map.tilesWithin(unit.coord, radius: distance) where explored.contains(t) && damageFromTerrain(unit, at: t) > 0 { list.append(t) }
         return JavaHash1Set.iterationOrder(list, initialCapacity: JavaHash1Set.kotlinCollectionCapacity(list.count))
     }
     /// Unciv UnitAutomation.getDangerousTiles (movement + range aware version used for civilians).
+    /// Unciv 4.22.15 reads it through the view: only explored tiles (around the unit, around each enemy, around each
+    /// city) and only the enemy units that are visible to us (TileView.getVisibleUnits).
     func dangerousTilesForCivilian(_ unit: Unit) -> Set<HexCoord> {
         var out: Set<HexCoord> = []
-        for t in map.tilesWithin(unit.coord, radius: 3) {
-            for e in units(at: t) where areAtWar(unit.civId, e.civId) {
-                if ProcessInfo.processInfo.environment["DANGERX"] != nil {
+        for t in exploredTilesInDistance(unit.coord, 3, civId: unit.civId) {
+            for e in units(at: t) where areAtWar(unit.civId, e.civId) && unitIsVisibleTo(e, unit.civId) {
+                if ProcEnv["DANGERX"] != nil {
                     let p = uncivPosition(e.coord), u0 = uncivPosition(unit.coord)
                     print("DANGERX t=\(turn) for=\(unit.name)@\(u0.x),\(u0.y) enemy=\(e.name)@\(p.x),\(p.y) mov=\(maxMovement(of: e)) range=\(attackRange(e)) radius=\((Int(maxMovement(of: e)) - 1) + attackRange(e))")
                 }
-                out.formUnion(map.tilesWithin(e.coord, radius: (Int(maxMovement(of: e)) - 1) + attackRange(e)))
+                out.formUnion(exploredTilesInDistance(e.coord, (Int(maxMovement(of: e)) - 1) + attackRange(e), civId: unit.civId))
             }
-            if let city = city(at: t), areAtWar(unit.civId, city.civId) { out.formUnion(map.tilesWithin(t, radius: rs.constants.baseCityBombardRange)) }
+            if let city = city(at: t), areAtWar(unit.civId, city.civId) { out.formUnion(exploredTilesInDistance(t, rs.constants.baseCityBombardRange, civId: unit.civId)) }
         }
-        for t in map.tilesWithin(unit.coord, radius: 3) where damageFromTerrain(unit, at: t) > 0 { out.insert(t) }
-        if ProcessInfo.processInfo.environment["DANGERX"] != nil {
+        for t in exploredTilesInDistance(unit.coord, 3, civId: unit.civId) where damageFromTerrain(unit, at: t) > 0 { out.insert(t) }
+        if ProcEnv["DANGERX"] != nil {
             let u0 = uncivPosition(unit.coord)
             let enemies = map.tilesWithin(unit.coord, radius: 3).flatMap { units(at: $0) }.filter { areAtWar(unit.civId, $0.civId) }.count
             let cityCentres = map.tilesWithin(unit.coord, radius: 3).compactMap { city(at: $0) }.filter { areAtWar(unit.civId, $0.civId) }.map { c -> String in let p = uncivPosition(c.coord); return "\(c.name)@\(p.x),\(p.y)" }
@@ -416,16 +451,13 @@ extension GameState {
         }
         return out
     }
-    /// Unciv City.neighboringCities: cities whose centre our civ has explored, within 12 tiles
-    func neighboringCities(of city: City) -> [City] {
-        // Unciv City.neighboringCities: `by lazy`, so this is computed once per city and never refreshed.
-        // A city destroyed since stays in the list, as the dead City object stays in Unciv's (see destroyedCitySnapshots).
-        if let ids = neighboringCitiesCache[city.id] { return ids.compactMap { id in cities.first { $0.id == id } ?? destroyedCitySnapshots[id] } }
+    /// Unciv City.getNeighboringCities(maxDistance = 12): cities whose centre the city's owner has explored, within
+    /// maxDistance tiles - read live on every call since 4.22.10 (#15758). Up to 4.22.1 it was the `by lazy`
+    /// `neighboringCities`, fixed per City object until the next clone (with a razed city staying in the list).
+    func neighboringCities(of city: City, maxDistance: Int = 12) -> [City] {
         guard let owner = civ(city.civId) else { return [] }
         // Unciv `civ.gameInfo.getCities()` is `civilizations.flatMap { it.cities }`: grouped by civ, each in its own order
-        let found = civs.flatMap { cities(of: $0.id) }.filter { $0.id != city.id && owner.explored.contains($0.coord) && $0.coord.distance(to: city.coord) <= 12 }
-        neighboringCitiesCache[city.id] = found.map { $0.id }
-        return found
+        return civs.flatMap { cities(of: $0.id) }.filter { $0.id != city.id && owner.explored.contains($0.coord) && $0.coord.distance(to: city.coord) <= maxDistance }
     }
     /// Unciv ThreatManager.getNeighboringCitiesOfOtherCivs
     func neighboringCitiesOfOtherCivs(_ civId: Int) -> [(City, City)] {
@@ -534,6 +566,31 @@ extension GameState {
 
     // MARK: - Automation.kt
 
+    /// Unciv Automation.getTileForConstructionImprovement (Automation.kt:413-425): the city's tile, in its tile order, that
+    /// is free or holds a removable improvement (improvementIsRemovable, :404-409: not "Will not be replaced by automated units"
+    /// nor "Irremovable") and can take the improvement (canBuildImprovement in the city's state) - the first of those
+    /// with the highest rankStatsValue of the improvement's stat difference, plus aerial distance to the centre and the
+    /// tile's own defensive bonus for an improvement with "Gives a defensive bonus of []%". Nil when there is none - an
+    /// "Unbuildable" improvement never has one.
+    func tileForConstructionImprovement(_ city: City, _ improvement: String) -> HexCoord? {
+        guard let def = rs.improvements[improvement] else { return nil }
+        let civId = city.civId
+        let defensive = def.uniqueObjects.contains { $0.pattern == "Gives a defensive bonus of []%" && conditionalsHold($0, UniqueContext(civId: civId, city: city)) }
+        var best: HexCoord? = nil, bestValue: Float = 0
+        for c in uncivTileWalk(city) {   // Unciv city.getTiles(): the tiles HashSet walk, the first maximum kept
+            guard let t = map[c] else { continue }
+            if let have = t.improvement, let hd = rs.improvements[have] {
+                let ctx = UniqueContext(civId: civId, city: city, tile: t)
+                if hd.uniqueObjects.contains(where: { ($0.pattern == "Will not be replaced by automated units" || $0.pattern == "Irremovable") && conditionalsHold($0, ctx) }) { continue }
+            }
+            guard canBuildImprovement(def, on: t, civId: civId) else { continue }
+            var value = Float(rankStatsValue(statDiffForImprovement(t, improvement, civId: civId), civId: civId))
+            if defensive { value += Float(c.distance(to: city.coord)) + t.defensiveBonusF(includeImprovementBonus: false) }
+            if best == nil || value > bestValue { best = c; bestValue = value }
+        }
+        return best
+    }
+
     /// Unciv Automation.rankStatsValue
     func rankStatsValue(_ stats: Stats, civId: Int) -> Double {
         // Unciv accumulates this in a Float, one `rank +=` at a time, and `1.2f` is not 1.2. Ours summed
@@ -555,10 +612,10 @@ extension GameState {
         guard let t = map[c] else { return 0 }
         if let o = t.ownerCivId, o != civId { return 0 }
         // Float again: `0.5f`, `0.6f` and `1.1f` are not the Doubles that look like them.
-        // Unciv Automation.rankTile: `tile.stats.getTileStats(null, civInfo)` - NO city. A city's own
-        // "[+1 Food] from [Wheat] tiles" style uniques do not count here, and ours passed the owning city, so
-        // every improved tile inside our borders ranked higher for us than it does for the reference.
-        var rank = rankStatsValue(tileStats(t, civId: civId, city: nil), civId: civId)
+        // Unciv 4.22.18 (de14af15a) Automation.rankTile: `tile.getTileStats(civView)` → TileView.getTileStats(viewingCiv,
+        // cityView = null), which falls back to `tile.getCity()` - the OWNING city, so its "[+1 Food] from [Wheat] tiles"
+        // style uniques count now (4.22.16 asked `tile.stats.getTileStats(null, civInfo)`, no city)
+        var rank = rankStatsValue(tileStats(t, civId: civId, city: owningCity(c)), civId: civId)
         if t.improvement == nil { rank = Stats.f32(rank + Stats.f32(0.5)) }
         if t.pillaged || t.roadPillaged { rank = Stats.f32(rank + Stats.f32(0.6)) }
         if canSeeResource(t.resource, civId: civId), let r = t.resource.flatMap({ rs.resources[$0] }) {
@@ -605,17 +662,64 @@ extension GameState {
         let ctx = UniqueContext(civId: -1)
         for u in rs.units.values where u.isSpaceshipPart { out.formUnion(resourceRequirementsPerTurn(requiredResource: u.requiredResource, uniques: u.uniqueObjects, ctx: ctx).keys) }
         for b in rs.buildings.values where b.uniques.contains("Spaceship part") { out.formUnion(resourceRequirementsPerTurn(requiredResource: b.requiredResource, uniques: b.uniqueObjects, ctx: ctx).keys) }
-        for v in rs.victories { out.formUnion(v.requiredSpaceshipParts) }   // Unciv GameInfo.setTransients: parca ADLARI da spaceResources icinde
+        for v in rs.victories { out.formUnion(v.requiredSpaceshipParts) }   // Unciv GameInfo.setTransients: the part NAMES are in spaceResources too
         return out
     }
-    /// Unciv CivInfoTransientCache.lastEraResourceUsedForBuilding / ForUnit: the latest era of the civ's own buildings and units needing a strategic resource
-    func lastEraResourceUsed(_ civId: Int, _ resource: String) -> (building: Int?, unit: Int?) {
-        guard let civ = civ(civId), rs.resources[resource]?.resourceType == "Strategic" else { return (nil, nil) }
+    /// Unciv CivInfoTransientCache.lastEraResourceUsedForBuilding / ForUnit (CivInfoTransientCache.kt:59-82): per strategic
+    /// resource, the latest era (IHasUniques.era: the highest era of requiredTechs, 0 without one) of the buildings and units
+    /// with `civInfo.getEquivalentBuilding(it) == it` / `getEquivalentUnit(it) == it` whose requiredResources (per-turn
+    /// "Consumes" plus "Costs [] []", in the civ's state) name it. Until 4.22.10 setTransients filled these maps BEFORE
+    /// uniqueBuildings / uniqueUnits, so getEquivalentBuilding/Unit saw no unique of the civ; 4.22.10 (#15757, "spaceship
+    /// parts buildable again") fills those sets first: the civ's own uniques stay in, the bases they replace and other
+    /// nations' uniques are left out. Ours took the civ's available list (its uniques in,
+    /// the bases they replace and other nations' uniques out): Hexlock's Purge Robot uniques gave Encrypted Data a unit era
+    /// of 4 where Unciv has none, and allowSpendingResource refused the Purge Robot MKI upgrade (DeCiv t=195).
+    ///
+    /// The maps are transients built once, by Civilization.setTransients (CivInfoTransientCache.setTransients, called from
+    /// Civilization.kt:1001): a load, a new game's GameStarter (GameStarter.kt:122), the clone every Next Turn plays on
+    /// (WorldScreen.kt:616-617) and an undo's restoreCheckpoint (UndoHandler.kt:20-25) - each with the uniques'
+    /// conditionals read in the civ's state of that moment (`it.requiredResources(state)`), and nothing rebuilds them in
+    /// between. Ours computed them on every allowSpendingResource call, in the state of that call - a "Consumes" or
+    /// "Costs" unique behind a conditional (an era, a policy, a tech) counted as soon as it applied, not from the next load
+    /// or Next Turn. setLastEraResourceUsedTransients builds them at those four places; a civ with none built (a game made
+    /// by a self-test) gets them on its first read.
+    struct LastEraResourceUsed { var building: [String: Int] = [:]; var unit: [String: Int] = [:] }
+    func computeLastEraResourceUsed(_ civId: Int) -> LastEraResourceUsed {
+        var out = LastEraResourceUsed()
+        guard civ(civId) != nil else { return out }
         let ctx = UniqueContext(civId: civId)
-        func era(_ tech: String?) -> Int { tech.flatMap { rs.techs[$0]?.era }.map { rs.eraIndex($0) } ?? 0 }
-        let b = rs.availableBuildingDefs(for: civ.nation).filter { resourceRequirementsPerTurn(requiredResource: $0.requiredResource, uniques: $0.uniqueObjects, ctx: ctx)[resource] != nil }.map { era($0.requiredTech) }.max()
-        let u = rs.availableUnitDefs(for: civ.nation).filter { resourceRequirementsPerTurn(requiredResource: $0.requiredResource, uniques: $0.uniqueObjects, ctx: ctx)[resource] != nil }.map { era($0.requiredTech) }.max()
-        return (b, u)
+        func era(_ techs: [String]) -> Int { techs.compactMap { rs.techs[$0]?.era }.map { rs.eraIndex($0) }.max() ?? 0 }
+        func required(_ requiredResource: String?, _ uniques: [Unique]) -> Set<String> {
+            Set(resourceRequirementsPerTurn(requiredResource: requiredResource, uniques: uniques, ctx: ctx).keys)
+                .union(stockpiledResourceRequirements(uniques, ctx: ctx).keys)
+        }
+        // `buildingsToRequiredResources` / `unitsToRequiredResources`: requiredResources(state) once per entry
+        // Unciv 4.22.10 (#15757): uniqueBuildings / uniqueUnits are filled first, so `getEquivalentBuilding(it) == it` keeps
+        // the civ's own uniques and drops the bases they replace (and other nations' uniques)
+        let buildings = rs.buildings.values.filter { b in equivalentBuilding(civId, b.name) == b.name }
+            .map { (required($0.requiredResource, $0.uniqueObjects), era(requiredTechs(requiredTech: $0.requiredTech, uniques: $0.uniqueObjects))) }
+        let units = rs.units.values.filter { u in equivalentUnit(civId, u).name == u.name }
+            .map { (required($0.requiredResource, $0.rulesetUniqueObjects), era(requiredTechs(requiredTech: $0.requiredTech, uniques: $0.rulesetUniqueObjects))) }
+        for (name, res) in rs.resources where res.resourceType == "Strategic" {
+            if let e = buildings.filter({ $0.0.contains(name) }).map({ $0.1 }).max() { out.building[name] = e }
+            if let e = units.filter({ $0.0.contains(name) }).map({ $0.1 }).max() { out.unit[name] = e }
+        }
+        return out
+    }
+    /// Civilization.setTransients' CivInfoTransientCache.setTransients for every civ (see LastEraResourceUsed).
+    func setLastEraResourceUsedTransients() {
+        lastEraResourceUsedCache = [:]
+        for civ in civs { lastEraResourceUsedCache[civ.id] = computeLastEraResourceUsed(civ.id) }
+    }
+    /// One civ's part of it - GameStarter builds every civ's once all of them are in the game, before any starting unit,
+    /// start trigger, policy or technology (GameStarter.kt:114-135: gameInfo.setTransients comes before all of them).
+    func setLastEraResourceUsedTransients(civId: Int) { lastEraResourceUsedCache[civId] = computeLastEraResourceUsed(civId) }
+    func lastEraResourceUsed(_ civId: Int, _ resource: String) -> (building: Int?, unit: Int?) {
+        guard civ(civId) != nil else { return (nil, nil) }
+        let maps: LastEraResourceUsed
+        if let cached = lastEraResourceUsedCache[civId] { maps = cached }
+        else { maps = computeLastEraResourceUsed(civId); lastEraResourceUsedCache[civId] = maps }
+        return (maps.building[resource], maps.unit[resource])
     }
     /// Unciv Automation.allowSpendingResource: reserve 2 for the spaceship, then keep units and buildings from using more than half each
     func allowSpendingResource(_ civId: Int, unit: UnitDef?, building: BuildingDef?, city: City? = nil) -> Bool {
@@ -669,7 +773,9 @@ extension GameState {
                 }
             }
             let ourConnectedCities = seen.filter { c in self.city(at: c).map { $0.civId == city.civId } ?? false }.count
-            let ourNavalMelee = seen.flatMap { units(at: $0) }.filter { $0.def.isMelee && $0.def.isWater }.count   // Unciv counts every civ's naval melee units
+            // Unciv 5.0.1 (67a3e56b6): `it.getUnits().count { it.civ == city.civ && isNavalMeleeUnit(it.baseUnit) }` - only our
+            // own ships (4.22.18 counted every civ's naval melee units)
+            let ourNavalMelee = seen.flatMap { units(at: $0) }.filter { $0.civId == city.civId && $0.def.isMelee && $0.def.isWater }.count
             isMissingNavalUnitsForCityDefence = ourConnectedCities > ourNavalMelee
             removeShips = !seen.contains { c in (self.city(at: c).map { $0.civId != city.civId } ?? false) || (militaryUnitOn(c).map { $0.civId != city.civId } ?? false) }   // Unciv `it.militaryUnit != null && it.militaryUnit!!.civ != city.civ`: never an aircraft
         }
@@ -682,10 +788,10 @@ extension GameState {
         if isMissingNavalUnitsForCityDefence, militaryUnits.contains(where: { $0.isMelee && $0.isWater }) {
             return militaryUnits.filter { $0.isMelee && $0.isWater }.max { $0.cost < $1.cost }
         }
-        // Unciv `bestUnitsForType` bir `hashMapOf<String, BaseUnit>`: `values.random(rng)` indeksi
-        // ekleme sırasına göre değil java.util.HashMap kova sırasına göre seçer. Birim adına göre
-        // alfabetik sıralamak ilk turda {Sword→Warrior, Scout→Scout} ikilisini ters çeviriyor ve
-        // aynı rastgele indeks Savaşçı yerine İzci veriyordu; kova sırasını birebir üretiyoruz.
+        // Unciv's `bestUnitsForType` is a `hashMapOf<String, BaseUnit>`: `values.random(rng)` picks its index by
+        // java.util.HashMap bucket order, not insertion order. Sorting by unit name swapped the pair
+        // {Sword→Warrior, Scout→Scout} on the first turn, and the same random index gave a Scout instead of a
+        // Warrior; the bucket order is reproduced exactly.
         var bestForType: [String: UnitDef] = [:]
         var typeOrder: [String] = []
         for u in militaryUnits {

@@ -32,8 +32,34 @@ struct HexCoord: Hashable, Codable, CustomStringConvertible {
     /// Direction index from self to an adjacent hex, or nil.
     func direction(to o: HexCoord) -> Int? { HexCoord.directions.firstIndex { HexCoord(q + $0.q, r + $0.r) == o } }
 
-    /// When a game with a wrapping map is active, distances take the shorter way around the globe.
-    nonisolated(unsafe) static var wrapWidth: Int? = nil
+    /// When a game with a wrapping map is active, distances take the shorter way around the globe. A map generated off
+    /// the main thread beside the game (the new-game screen's example map, Unciv's "Generate example map" job) keeps a
+    /// value of its own on its thread while it runs (`isolatingWrapWidth`), so the game's is never touched.
+    static var wrapWidth: Int? {
+        get {
+            if isolatedWrapThreads > 0, let box = Thread.current.threadDictionary[isolatedWrapKey] as? IsolatedWrap { return box.value }
+            return sharedWrapWidth
+        }
+        set {
+            if isolatedWrapThreads > 0, let box = Thread.current.threadDictionary[isolatedWrapKey] as? IsolatedWrap { box.value = newValue; return }
+            sharedWrapWidth = newValue
+        }
+    }
+    nonisolated(unsafe) private static var sharedWrapWidth: Int? = nil
+    /// how many threads hold a wrap width of their own (changed on the main thread only)
+    nonisolated(unsafe) private static var isolatedWrapThreads = 0
+    private static let isolatedWrapKey = "HexCoord.isolatedWrapWidth"
+    private final class IsolatedWrap { var value: Int? = nil }
+    /// Call on the main thread; runs `body` on a background queue with a wrap width of its own, then `done` on the main thread.
+    static func isolatingWrapWidth<T>(on queue: DispatchQueue, _ body: @escaping () -> T, done: @escaping (T) -> Void) {
+        isolatedWrapThreads += 1
+        queue.async {
+            Thread.current.threadDictionary[isolatedWrapKey] = IsolatedWrap()
+            let result = body()
+            Thread.current.threadDictionary.removeObject(forKey: isolatedWrapKey)
+            DispatchQueue.main.async { isolatedWrapThreads -= 1; done(result) }
+        }
+    }
 
     func distance(to o: HexCoord) -> Int {
         let direct = (abs(q - o.q) + abs(r - o.r) + abs(s - o.s)) / 2

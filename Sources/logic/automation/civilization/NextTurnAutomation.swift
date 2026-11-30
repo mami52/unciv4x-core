@@ -21,7 +21,7 @@ extension GameState {
             AI.timed("denounce") { diplomacyDenounce(civId) }
             AI.timed("offers") { offerToEstablishEmbassy(civId); offerOpenBorders(civId); offerResearchAgreement(civId); offerDefensivePact(civId) }
             AI.timed("border") { checkMilitaryPresenceNearBorder(civId) }
-            AI.timed("offers") { exchangeLuxuries(civId) }   // Unciv: exchangeLuxuries, checkMilitaryPresenceNearBorder'dan sonra
+            AI.timed("offers") { exchangeLuxuries(civId) }   // Unciv: exchangeLuxuries, after checkMilitaryPresenceNearBorder
             checkDemandViolations(civId)   // Unciv issueRequests: after exchangeLuxuries, before adoptPolicy
             AI.timed("policy") { adoptPolicyAI(civId) }
             AI.timed("space") { freeUpSpaceResources(civId) }
@@ -36,7 +36,8 @@ extension GameState {
         AI.timed("bombard") { automateCityBombardment(civId) }
         if tradeAndChangeState { AI.timed("gold") { useGoldAI(civId) } }
         if tradeAndChangeState && !civ.isCityState { AI.timed("citystates") { protectCityStates(civId); bullyCityStates(civId) } }
-        AI.timed("units") { automateUnitsAI(civId) }
+        // Unciv 4.22.15 `val cache = AutomationCache(); automateUnits(civView, cache)`: one cache for the whole pass
+        AI.timed("units") { withFreshAutomationCache { automateUnitsAI(civId) } }
         if tradeAndChangeState && civ.isMajor {
             if religionEnabled { AI.timed("beliefs") { chooseReligiousBeliefs(civId) } }
             if settings.espionageEnabled { AI.timed("spies") { automateSpies(civId) } }
@@ -51,6 +52,9 @@ extension GameState {
     /// then `popupAlerts.clear()`. Ours keeps the two kinds in `pendingDemands` and `pendingOffers`; both take their
     /// id from `newId()` when they are queued, so the id order is the queue order. A friendship offer is answered
     /// here, before respondToTradeRequests, and whatever `tradeAndChangeState` says.
+    /// The order respondToPopupAlerts answered in ("demand:<civ>", "friendship:<civ>"), recorded while not nil - for
+    /// popupOrderSelfTest only.
+    static var popupAnswerTrace: [String]? = nil
     func respondToPopupAlerts(_ civId: Int) {
         guard let me = civ(civId) else { return }
         // A human (under AutoPlay - automateCivMoves runs for no other human) keeps Unciv's own queue, `popupAlerts`: each
@@ -61,10 +65,12 @@ extension GameState {
         if me.isPlayer && !epochsAutoplay, let ci = civIndex(civId) {
             for alert in me.popupAlerts {
                 if let demand = Demand.allCases.first(where: { $0.demandAlert == alert.type }) {
+                    GameState.popupAnswerTrace?.append("demand:\(alert.value)")
                     // respondToDemandAlert: `if (demandingCiv.isDefeated()) return`
                     guard let from = Int(alert.value), civ(from)?.isAlive == true else { continue }
                     respondToDemand(demand, from: from, to: civId)
                 } else if alert.type == .DeclarationOfFriendship, let from = Int(alert.value) {
+                    GameState.popupAnswerTrace?.append("friendship:\(from)")
                     respondToDeclarationOfFriendship(civId, from: from)
                 }
             }
@@ -76,22 +82,15 @@ extension GameState {
         var alerts: [(id: Int, alert: Alert)] = pendingDemands.filter { $0.to == civId }.map { ($0.id, .demand($0)) }
         alerts += pendingOffers.filter { $0.to == civId && $0.give.friendship && $0.want.friendship }.map { ($0.id, .friendship($0)) }
         alerts.sort { $0.id < $1.id }
-        // A human's own Declaration of Friendship is the alert alone (offerDeclarationOfFriendship, the importer); one
-        // still queued when its turn is automated is answered too, as Unciv walks civInfo.popupAlerts - before the
-        // offers made since, which reach a human under automation as pendingOffers
-        if me.isPlayer {
-            let fromAlerts = me.popupAlerts.filter { $0.type == .DeclarationOfFriendship }.compactMap { Int($0.value) }
-                .filter { from in !alerts.contains { if case .friendship(let o) = $0.alert { return o.from == from }; return false } }
-                .map { from -> (id: Int, alert: Alert) in var o = TradeOffer(id: -1, from: from, to: civId, turnCreated: turn); o.give.friendship = true; o.want.friendship = true; return (-1, .friendship(o)) }
-            alerts = fromAlerts + alerts
-        }
         for (_, alert) in alerts {
             switch alert {
             case .demand(let request):
+                GameState.popupAnswerTrace?.append("demand:\(request.from)")
                 // respondToDemandAlert: `if (demandingCiv.isDefeated()) return` - the alert is dropped with the rest
                 guard civ(request.from)?.isAlive == true else { pendingDemands.removeAll { $0.id == request.id }; continue }
                 respondToDemand(request.demand, from: request.from, to: civId)
             case .friendship(let offer):
+                GameState.popupAnswerTrace?.append("friendship:\(offer.from)")
                 pendingOffers.removeAll { $0.id == offer.id }
                 respondToDeclarationOfFriendship(civId, from: offer.from)
             }
@@ -157,7 +156,7 @@ extension GameState {
             // Unciv bullyCityStates: only city-states we are at plain peace with (a protector's status is not Peace)
             if areAtWar(civId, cs.id) || civ(civId)?.protectedCityStates.contains(cs.id) == true { continue }
             if valueCityStateAlliance(civId, cs.id) > 0 { continue }
-            if ProcessInfo.processInfo.environment["TRIBQ"] == civ(civId)?.nation {
+            if ProcEnv["TRIBQ"] == civ(civId)?.nation {
                 let g = tributeModifiers(from: civId, cs.id, requireWholeList: true).map { "\($0.0.replacingOccurrences(of: " ", with: "_")):\($0.1)" }.joined(separator: ",")
                 let w = tributeModifiers(from: civId, cs.id, demandingWorker: true, requireWholeList: true).map { "\($0.0.replacingOccurrences(of: " ", with: "_")):\($0.1)" }.joined(separator: ",")
                 print("TRIBE t=\(uncivTurns) \(cs.nation) gold=\(g) worker=\(w)")
@@ -181,9 +180,9 @@ extension GameState {
         func weight(_ t: TechDef) -> Float { aiDecisionWeight(t.uniqueObjects, UniqueContext(civId: civId)) }
         func grouped() -> [[TechDef]] { Dictionary(grouping: researchableTechs(for: civs[i]), by: { $0.cost }).sorted { $0.key < $1.key }.map { $0.value } }
         // Unciv NextTurnAutomation.kt:243: `civInfo.state.stateBasedRandom("NextTurnAutomation.chooseTechToResearch")` —
-        // while dongusunun DISINDA bir kez kurulur, butun randomWeighted cekimleri ayni akistan gelir.
+        // built once OUTSIDE the while loop; all the randomWeighted draws come from the same stream.
         var techRng = stateBasedRandom("NextTurnAutomation.chooseTechToResearch", civId: civId)
-        if ProcessInfo.processInfo.environment["TECHCHOICE_CIV"] == civs[i].nation { print("TECHPE t=\(turn) cur=\(civs[i].currentTech ?? "-") free=\(civs[i].freeTechs) queue=\(civs[i].techQueue)") }
+        if ProcEnv["TECHCHOICE_CIV"] == civs[i].nation { print("TECHPE t=\(turn) cur=\(civs[i].currentTech ?? "-") free=\(civs[i].freeTechs) queue=\(civs[i].techQueue)") }
         // Unciv `randomWeighted(rng) { it.getWeightForAiDecision(...) }`: one nextDouble per call, zero total included
         func pickWeighted(_ list: [TechDef]) -> TechDef? { uncivRandomWeighted(list, &techRng, weight) }
         while civs[i].freeTechs > 0 {
@@ -196,7 +195,7 @@ extension GameState {
             let costs = grouped(); guard !costs.isEmpty else { return }
             let cheapest = costs.first { $0.contains { weight($0) > 0 } } ?? costs.first!
             let pool = (cheapest.count == 1 || costs.count == 1) ? cheapest : cheapest + costs[1]
-            if ProcessInfo.processInfo.environment["TECHCHOICE_CIV"] == civs[i].nation {
+            if ProcEnv["TECHCHOICE_CIV"] == civs[i].nation {
                 var probe = techRng
                 print("TECHCE t=\(turn) pool=" + pool.map { "\($0.name):\(weight($0)):\($0.cost)" }.joined(separator: ",") + " draw=\(probe.double())")
             }
@@ -210,7 +209,7 @@ extension GameState {
         let victories = preferredVictoryTypes(civId)
         let ctx = UniqueContext(civId: civId)
         // Unciv NextTurnAutomation.kt:288: `civInfo.state.stateBasedRandom("NextTurnAutomation.adoptPolicy")` —
-        // while dongusunun DISINDA bir kez kurulur, dal secimi (:340) ve politika secimi (:345) ayni akistan gelir.
+        // built once OUTSIDE the while loop; the branch choice (:340) and the policy choice (:345) come from the same stream.
         var policyRng = stateBasedRandom("NextTurnAutomation.adoptPolicy", civId: civId)
         // Unciv PolicyManager.branchCompletionMap is a HashMap<PolicyBranch, Int>: PolicyBranch keeps Object's
         // hashCode, which is 1 for every object under the reference's -XX:hashCode=2, so the map walks in the order
@@ -233,7 +232,7 @@ extension GameState {
                 let product = Float(victoryPriority + personalityPriority) * aiDecisionWeight(b.uniqueObjects, ctx)
                 return Stats.roundToInt(Double(product))
             }
-            if ProcessInfo.processInfo.environment["POLTRACE"] == civ.nation {
+            if ProcEnv["POLTRACE"] == civ.nation {
                 let pr: [String] = rs.policyBranches.map { b in "\(b.name):\(priority(b))" }
                 let inc: [String] = incomplete.map { $0.name }, ad: [String] = adoptable.map { $0.name }
                 print("POLT t=\(turn) victories=\(victories) prio=\(pr.joined(separator: ",")) incomplete=\(inc.joined(separator: ",")) adoptable=\(ad.joined(separator: ","))")
@@ -259,7 +258,7 @@ extension GameState {
     /// Unciv NextTurnAutomation.automateUnits
     func automateUnitsAI(_ civId: Int) {
         let atWar = isAtWarAtAll(civId)
-        // Unciv sortedBy kararlidir: esit oncelikli birimler ilk siralarini korur.
+        // Unciv's sortedBy is stable: units of equal priority keep their first order.
         // Unciv `val sortedUnits = civInfo.units.getCivUnits().sortedBy { ... }` is a lazy Sequence: every `for`
         // over it re-reads the unit list and re-sorts with the priorities of that moment. A unit promoted in the
         // first pass (numberOfPromotions + 1) moves up in the next - Yerevan's new trireme went before the older
@@ -268,9 +267,17 @@ extension GameState {
         // and UnitManager replaces the list on every add or remove instead of editing it. A unit captured, bought
         // or upgraded during the passes is on the new list only and waits for next turn; an upgraded unit keeps
         // its id here, so the snapshot remembers the name as well and a renamed unit is the new object.
+        // Unciv 4.22.15 makes that explicit: `val unitsAtStart = civView.getUnits()` (a List), re-sorted before each pass
+        // (`unitsInPriorityOrder()`), and a unit an earlier action destroyed or captured is skipped at its dispatch
+        // (`isStillOurUnit`: `!isDestroyed() && civ() == civView`).
+        // The sort itself still asks getUnitPriority of a destroyed unit: on its last tile, through the pass's cache - so a
+        // unit that died before a re-sort (a melee attacker in automateCityConquer) leaves the cache entry of its tile
+        // as of that moment. Its own place in the order does not matter: it is skipped.
         let snapshot: [(id: Int, name: String)] = units(of: civId).map { ($0.id, $0.name) }
+        automationPassGraveyard = [:]
         func sortedNow() -> [Unit] {
-            snapshot.compactMap { s in unit(s.id).flatMap { $0.name == s.name && $0.civId == civId ? $0 : nil } }
+            for s in snapshot where unit(s.id) == nil { if let dead = automationPassGraveyard[s.id], dead.name == s.name { _ = unitPriority(dead, atWar: atWar) } }
+            return snapshot.compactMap { s in unit(s.id).flatMap { $0.name == s.name && $0.civId == civId ? $0 : nil } }
                 .enumerated().sorted { a, b in
                     let pa = unitPriority(a.element, atWar: atWar), pb = unitPriority(b.element, atWar: atWar)
                     return pa != pb ? pa < pb : a.offset < b.offset
@@ -300,12 +307,12 @@ extension GameState {
         // every promotion the unit takes in this call. Opening it inside the loop restarted it, so a unit taking
         // two promotions at once drew the first value twice and its second pick was never Unciv's.
         guard let first = unit(unitId) else { return }
-        // Unciv NextTurnAutomation.applyPromotions: `if (!unit.civ.isAI() && !settings.automatedUnitsChoosePromotions) return`,
+        // Unciv 4.22.16 NextTurnAutomation.applyPromotions: `if (!unit.civ.isAI() && settings.automaticPromotions == Off) return`,
         // before the rng is opened. isAI() is the player type, which autoplay leaves Human, so the player's units
         // stay unpromoted under autoplay as well.
-        if civ(first.civId)?.isPlayer == true && !UserSettings.automatedUnitsChoosePromotions { if GameState.evlogOn && promotionsAvailable(first) > 0 { hbr("S3.noAutoPromotion", first.civId) }; return }
+        if civ(first.civId)?.isPlayer == true && UserSettings.automaticPromotions == "Off" { if GameState.evlogOn && promotionsAvailable(first) > 0 { hbr("S3.noAutoPromotion", first.civId) }; return }
         var g = stateBasedRandom("NextTurnAutomation.automateUnits", unit: first)
-        while let unit = unit(unitId), promotionsAvailable(unit) > 0, guardCount < 30 {   // Unciv promotes as long as the unit can be promoted
+        while let unit = unit(unitId), canBePromoted(unit), guardCount < 30 {   // Unciv `while (unit.promotions.canBePromoted())` - a free promotion needs no XP
             guardCount += 1
             let promotions = availablePromotions(for: unit)
             // Unciv: OneTimeUnitHeal ("[unitTriggerTarget] heals [positiveAmount] HP") picks the healing ones when
@@ -445,14 +452,19 @@ extension GameState {
             if unoccupied < 6 { return }
         }
         let maxInFlight = 2
-        let inFlight = units(of: civId).filter { $0.def.isSettler }.count + myCities.filter { if case .unit(let n)? = $0.currentProduction { return rs.units[n]?.isSettler == true }; return false }.count
+        // Unciv isCityFounder / `hasUnique(FoundCity, IgnoreConditionals)` (NextTurnAutomation.kt:610-619, BaseUnit.kt:482):
+        // "Founds a new city" alone - a "Founds a new puppet city" unit (a mod's) is no settler here, nor in bestCity's filter
+        let inFlight = units(of: civId).filter { u in u.promotionUniques.contains { $0.pattern == "Founds a new city" } }.count + myCities.filter { if case .unit(let n)? = $0.currentProduction { return rs.units[n]?.hasFoundCityUnique == true }; return false }.count
         if inFlight >= maxInFlight { return }
         let avoid = personality(of: civId).willNotBuild
-        let settlers = rs.availableUnitDefs(for: civ.nation).filter { u in u.isSettler && u.cost > 0 && civ.hasTech(u.requiredTech) && !avoid.contains { productionMatches(.unit(u.name), $0) } }
+        // `it.isBuildable(civInfo)`: getRejectionReasons(civ) none - "Cannot build [Settler] units" among them (Brave-New-World's
+        // Venice; ours put a Settler in production that the city's next choice threw out, t=23)
+        let settlers = rs.availableUnitDefs(for: civ.nation).filter { u in u.hasFoundCityUnique && u.cost > 0 && civ.hasTech(u.requiredTech) && !avoid.contains { productionMatches(.unit(u.name), $0) }
+            && unitRejections(u, civId: civId, city: nil).isEmpty }
         guard let settler = settlers.min(by: { $0.cost < $1.cost }) else { return }
         let slack = !isAtWarAtAll(civId) && happiness(of: civId) >= 8 && uncivTurns < 150 && majorCivs.filter { $0.isAlive }.count >= 3
         if units(of: civId).filter({ $0.isMilitary }).count < myCities.count && !slack { return }
-        let best = myCities.filter { !$0.isPuppet && $0.population >= 3 }.filter { c in if case .unit(let n)? = c.currentProduction { return rs.units[n]?.isSettler != true }; return true }
+        let best = myCities.filter { !$0.isPuppet && $0.population >= 3 }.filter { c in if case .unit(let n)? = c.currentProduction { return rs.units[n]?.hasFoundCityUnique != true }; return true }
             .max { currentCityStats($0.id).total.production < currentCityStats($1.id).total.production }
         guard let city = best, city.builtBuildingObjects.count > 1, let ci = cityIndex(city.id) else { return }   // getBuiltBuildings().count() > 1
         // Unciv setCurrentConstruction: only the head of the queue is replaced - a trailing perpetual stays
@@ -467,7 +479,7 @@ extension GameState {
             let known = knownCivs(civId).filter { $0.isMajor }
             if let highest = known.map({ opinion(of: civId, toward: $0.id) }).max() {
                 // Abstain if we hate everybody (proportional chance in the Enemy range - lesser evil).
-                // Unciv NextTurnAutomation.kt:636 `civ.state.stateBasedRandom("NextTurnAutomation.tryVoteForDiplomaticVictory")` — :646 ve :650 ayni uretecten.
+                // Unciv NextTurnAutomation.kt:636 `civ.state.stateBasedRandom("NextTurnAutomation.tryVoteForDiplomaticVictory")` - :646 and :650 from the same generator.
                 var g = stateBasedRandom("NextTurnAutomation.tryVoteForDiplomaticVictory", civId: civId)
                 if !(highest < -80 || (highest < -40 && highest + Double(g.nextInt(below: 40)) < -40)) { chosen = g.pick(known.filter { opinion(of: civId, toward: $0.id) == highest })?.id }
             }

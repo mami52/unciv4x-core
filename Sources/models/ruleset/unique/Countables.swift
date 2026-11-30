@@ -10,22 +10,35 @@ extension GameState {
         let text = raw.trimmingCharacters(in: .whitespaces)
         if let n = Int(text) { return n }
         if let v = simpleCountable(text, ctx) { return v }
-        return CountableExpression.eval(text) { self.simpleCountable($0, ctx) ?? Int($0) }
+        // Unciv Countables.Expression, the last of Countables.entries: a `[term]` is any countable again
+        // (Countables.getMatching - a number, a simple countable or another expression), and one that matches
+        // nothing counts 0 in the sum
+        return CountableExpression.eval(text) { self.countable($0, ctx) }
     }
 
+    /// Unciv Civilization.matchesFilter (Civilization.kt:739-754): a MultiFilter over matchesSingleFilter - the player
+    /// type ("Human player" / "AI player"), the viewer's relation to the civ ("Open Borders", "Friendly", "Hostile",
+    /// "Known"), then Nation.matchesFilter (Nation.kt:165-188, multiFilter = false): "All"/"all", "Major",
+    /// "City-States"/"City-State", the nation's name, or a tag unique of the nation in the viewer's state. Nothing else:
+    /// the home-made aliases ("AI", "Human", "Major Civilizations", "Enemy", "at war", "Barbarian", the city-state
+    /// type...) matched filters Unciv does not.
     func civMatches(_ c: Civilization, _ filter: String, viewer: Int) -> Bool {
-        switch filter.trimmingCharacters(in: .whitespaces) {
-        case "All", "all": return true
-        case "Major", "Major Civilizations": return c.isMajor
-        case "City-State", "City-States", "City-state": return c.isCityState
-        case "Human", "Humans", "Human player": return c.isPlayer
-        case "AI", "AI player": return !c.isPlayer
-        case "Open Borders": return hasOpenBorders(viewer, in: c.id)   // Unciv Civilization.matchesSingleFilter
-        case "Barbarians", "Barbarian": return c.isBarbarian
-        case "Known", "known": return c.id == viewer || (civ(viewer)?.metCivs.contains(c.id) ?? false)
-        case "Friendly": return c.id == viewer || relationshipLevel(viewer, c.id) >= .friend
-        case "Enemy", "at war", "Hostile": return areAtWar(viewer, c.id)
-        default: return c.nation == filter || c.nationDef?.cityStateType == filter
+        MultiFilter.multiFilter(filter) { f in
+            switch f {
+            case "Human player": return c.isPlayer
+            case "AI player": return !c.isPlayer
+            case "Open Borders": return hasOpenBorders(viewer, in: c.id)
+            case "Friendly": return c.id == viewer || relationshipLevel(viewer, c.id) >= .friend
+            case "Hostile": return areAtWar(viewer, c.id)
+            case "Known": return c.id == viewer || (civ(viewer)?.metCivs.contains(c.id) ?? false)
+            case "All", "all": return true
+            case "Major": return c.isMajor
+            case "City-States", "City-State": return c.isCityState
+            default:
+                if c.nation == f { return true }
+                guard let n = c.nationDef else { return false }
+                return hasTagUnique(n.uniqueObjects, f, UniqueContext(civId: viewer))
+            }
         }
     }
     /// Unciv Building.matchesFilter (models/ruleset/Building.swift)
@@ -119,7 +132,7 @@ extension GameState {
         case "Researched [] Technologies": return civ.techs.filter { techMatches($0, probe.param(0)) }.count
         case "Known [] Civilizations":   // Unciv KnownCivs: alive civs the civ has met, never itself
             return knownCivs(civ.id).filter { civMatches($0, probe.param(0), viewer: civ.id) }.count
-        case "Remaining [] Civilizations": return civs.filter { $0.isAlive && civMatches($0, probe.param(0), viewer: civ.id) }.count   // Unciv RemainingCivs: barbarlar da suzgecten gecerse sayilir
+        case "Remaining [] Civilizations": return civs.filter { $0.isAlive && civMatches($0, probe.param(0), viewer: civ.id) }.count   // Unciv RemainingCivs: barbarians count too when they pass the filter
         case "Worked [] Tiles in this city":
             guard let city = ctx.city else { return nil }
             return city.workedTiles.filter { c in map[c].map { tileMatches($0, probe.param(0), civId: civ.id) } ?? false }.count

@@ -25,9 +25,11 @@ extension GameState {
         let city: City?
         if !ourWithout.isEmpty { city = ourWithout.min { $0.coord.distance(to: unit.coord) < $1.coord.distance(to: unit.coord) } }
         else {
-            // Unciv `gameInfo.getCities()` is `civilizations.flatMap { it.cities }`, and minByOrNull keeps the first
-            // of equal ranks, so the walk has to be civ by civ in each civ's own city order.
-            city = civs.flatMap { cities(of: $0.id) }.filter { majorityReligion(of: $0) != religion && civ.metCivs.contains($0.civId) && !areAtWar(unit.civId, $0.civId) && !isProtectedByInquisitor($0, fromReligion: religion) && validTarget($0) }.min { rank($0) < rank($1) }
+            // Unciv 4.22.15: `civ.getKnownCivs().filterNot { it.isAtWarWith(civ) }.flatMap { it.cities() }` - known civs in
+            // diplomacy order, each its cities whose centre we have explored - then majority, the inquisitor estimate
+            // and the agreement; minByOrNull keeps the first of equal ranks, so that walk is the tie-break.
+            city = knownCivs(unit.civId).filter { !areAtWar(unit.civId, $0.id) }.flatMap { cities(of: $0.id).filter { civ.explored.contains($0.coord) } }
+                .filter { majorityReligion(of: $0) != religion && !isProbablyProtectedByInquisitor($0, fromReligion: religion, viewer: unit.civId) && validTarget($0) }.min { rank($0) < rank($1) }
         }
         guard let target = city else { return }
         // Unciv `city.getTiles()` walks the city's HashSet<Vector2>, and `sortedBy { aerialDistance }` is stable: two
@@ -43,6 +45,14 @@ extension GameState {
         if epochsDebug, epochsTraceUnit == "\(civ.nation)/\(unit.name)", let u = self.unit(unitId) { print("TRACEM2 t=\(turn) now=\(uncivPosition(u.coord)) mp=\(u.movementLeft) charges=\(u.charges) spread=\(target.tiles.contains(u.coord) && canSpread(u, at: target.coord))") }
         if let u = self.unit(unitId), target.tiles.contains(u.coord), canSpread(u, at: target.coord) { spreadReligion(unitId: unitId, to: target.id) }
     }
+    /// Unciv ReligiousUnitAutomation.isProbablyProtectedByInquisitor (4.22.15): CityReligionManager.isProtectedByInquisitor
+    /// as far as [viewer] can tell - the explored tiles next to the centre, the units on them it can see
+    private func isProbablyProtectedByInquisitor(_ city: City, fromReligion: String?, viewer: Int) -> Bool {
+        exploredTilesInDistance(city.coord, 1, civId: viewer).contains { c in
+            units(at: c).contains { u in unitIsVisibleTo(u, viewer) && u.religion != nil && (fromReligion == nil || u.religion != fromReligion)
+                && unitHasUnique(u, Self.preventSpreadingReligion) }
+        }
+    }
     /// Unciv ReligiousUnitAutomation.automateInquisitor
     func automateInquisitor(_ unitId: Int) {
         guard let unit = unit(unitId), let civ = civ(unit.civId) else { return }
@@ -52,31 +62,53 @@ extension GameState {
         let deficit = cityToConvert.map { pressureDeficit(of: $0, religion: religion) } ?? 0
         let toProtect = cities(of: unit.civId).filter { majorityReligion(of: $0) == religion && (!isProtectedByInquisitor($0) || map.neighbors(of: $0.coord).contains(unit.coord)) }.max { $0.population < $1.population }
         var destination: City? = nil
-        if let c = cityToConvert, (c.id == holyCity?.id || deficit > 3000 /* Constants.aiPreferInquisitorOverMissionaryPressureDifference */ || (c.holyCityOf == religion && !c.isHolyCity)), unit.def.canRemoveReligions { destination = c }
-        else if let p = toProtect, unit.def.preventsSpreadingReligion { destination = (holyCity != nil && !isProtectedByInquisitor(holyCity!)) ? holyCity : p }
+        if let c = cityToConvert, (c.id == holyCity?.id || deficit > 3000 /* Constants.aiPreferInquisitorOverMissionaryPressureDifference */ || (c.holyCityOf == religion && !c.isHolyCity)), unitHasUnique(unit, Self.canRemoveHeresy) { destination = c }
+        else if let p = toProtect, unitHasUnique(unit, Self.preventSpreadingReligion) { destination = (holyCity != nil && !isProtectedByInquisitor(holyCity!)) ? holyCity : p }
         else if let c = cityToConvert { destination = c }
         guard let dest = destination else { return }
         // Unciv `.sortedBy { it.aerialDistanceTo(unit.currentTile) }` - stable, and the six neighbours of a
         // city tie in pairs almost always, so the neighbour order is what picks between them.
-        let tile = map.neighbors(of: dest.coord).filter { canUnitEnter(unit, $0) || $0 == unit.coord }
+        // Unciv 5.0.1 (02f5c1e25): `destinationCity.getCenterTile().getNeighbors()` is TileView.getNeighbors() - only the
+        // neighbours we have explored, in the same order (4.22.18 read Tile.neighbors, every one of them). The
+        // `unitView.getTile() in it.getCenterTile().getNeighbors()` above reads the same list, but the unit's own tile is
+        // always explored.
+        let tile = map.neighbors(of: dest.coord).filter { civ.explored.contains($0) }.filter { canUnitEnter(unit, $0) || $0 == unit.coord }
             .enumerated().sorted { ($0.element.distance(to: unit.coord), $0.offset) < ($1.element.distance(to: unit.coord), $1.offset) }.map { $0.element }.first { canReach(unit, $0) }
         guard let t = tile else { return }
+        // INQTRACE=1: the decision's inputs, beside the reference's own (measurement only)
+        if ProcEnv["INQTRACE"] != nil {
+            let p = uncivPosition(unit.coord), q = uncivPosition(t)
+            print("INQE t=\(uncivTurns) \(civ.nation) at \(p.x),\(p.y) convert=\(cityToConvert?.name ?? "-") deficit=\(deficit) protect=\(toProtect?.name ?? "-") holy=\(holyCity?.name ?? "-") dest=\(dest.name) tile=\(q.x),\(q.y) cities=" + cities(of: unit.civId).map { c in "\(c.name):\(majorityReligion(of: c) ?? "-"):\(c.religionPressure.sorted { $0.key < $1.key }.map { "\($0.key)=\(Int($0.value))" }.joined(separator: "/")):prot\(isProtectedByInquisitor(c))" }.joined(separator: " "))
+        }
         moveUnit(unitId, toward: t)
+        if ProcEnv["INQTRACE"] != nil, let u = self.unit(unitId) {
+            let p = uncivPosition(u.coord)
+            print("INQE2 now \(p.x),\(p.y) mp=\(u.movementLeft) owner=\(owningCity(u.coord)?.name ?? "-") canRemove=\(canRemoveHeresy(u, at: dest.coord)) road=\(map[u.coord]?.roads ?? false)")
+        }
         // Unciv: `cityToConvert != null && unit.getTile().getCity() == destinationCity` - the tile's city, whichever
         // of the destinations it is, then RemoveHeresy there
         if cityToConvert != nil, let u = self.unit(unitId), owningCity(u.coord)?.id == dest.id, canRemoveHeresy(u, at: dest.coord) { removeHeresy(unitId: unitId, cityId: dest.id) }
     }
+    /// Unciv UniqueType.CanRemoveHeresy / PreventSpreadingReligion, asked as MapUnit.hasUnique asks: conditionals and all
+    static let canRemoveHeresy = "Can remove other religions from cities"
+    static let preventSpreadingReligion = "Prevents spreading of religion to the city it is next to"
     /// Unciv ReligionManager.getHolyCity: the first city in the game (civ by civ) that is the unblocked Holy City of our religion
     private func holyCityOfOwnReligion(_ civ: Civilization) -> City? {
         guard let r = civ.religionName else { return nil }
         return civs.flatMap { cities(of: $0.id) }.first { $0.isHolyCity && $0.holyCityOf == r }
     }
-    private func determineBestInquisitorCityToConvert(_ unit: Unit) -> City? {
-        guard let civ = civ(unit.civId), let religion = civ.religionName, unit.religion == religion, unit.def.canRemoveReligions else { return nil }
+    func determineBestInquisitorCityToConvert(_ unit: Unit) -> City? {
+        // Unciv `!unit.hasUnique(UniqueType.CanRemoveHeresy)`: the unit's uniques with their conditionals, read on the unit's
+        // tile - the Inquisitor's is "<in [Friendly] tiles>", so one standing outside friendly territory converts nothing
+        // (olcek Large game, turn 142: Polynesia's Inquisitor on an unowned coast went to guard its holy city, and ours
+        // purged it on arrival, consuming the unit)
+        guard let civ = civ(unit.civId), let religion = civ.religionName, unit.religion == religion, unitHasUnique(unit, Self.canRemoveHeresy) else { return nil }
         if let holy = holyCityOfOwnReligion(civ), holy.civId == unit.civId, majorityReligion(of: holy) != religion { return holy }
         // Unciv: a blocked Holy City of this religion comes next
         if let blocked = cities(of: unit.civId).first(where: { $0.holyCityOf == unit.religion && !$0.isHolyCity }) { return blocked }
-        let relevant = cities(of: unit.civId).filter { civ.explored.contains($0.coord) }.filter { c in let m = majorityReligion(of: c); return m != nil && m != religion }
+        // Unciv 5.0.1 (02f5c1e25): `civ.cities().asSequence()` - CivView.cities() is every city of ours; the 4.22.18
+        // `.filter { it.getCenterTile().isExplored(unit.civ) } // Cities we know about` is gone
+        let relevant = cities(of: unit.civId).filter { c in let m = majorityReligion(of: c); return m != nil && m != religion }
         if let close = relevant.filter({ $0.coord.distance(to: unit.coord) <= 20 }).min(by: { pressureDeficit(of: $0, religion: religion) < pressureDeficit(of: $1, religion: religion) }) { return close }
         return relevant.min { pressureDeficit(of: $0, religion: religion) < pressureDeficit(of: $1, religion: religion) }
     }

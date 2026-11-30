@@ -67,15 +67,18 @@ extension GameState {
     func triggerUponExpending(_ unit: Unit) {
         // `matches` is handed each CONDITIONAL of a unique, not the unique: asking it for its own conditional found
         // nothing, so no "<upon expending a [..] unit>" ever fired (the Mausoleum's 100 gold per great person).
-        triggerConditionalUniques(civId: unit.civId, unitId: unit.id, triggerText: "due to expending our [\(unit.name)]") { c in
+        triggerConditionalUniques(civId: unit.civId, unitId: unit.id, unitUniques: false, triggerText: "due to expending our [\(unit.name)]", conditionState: UniqueContext(civId: unit.civId)) { c in
             c.pattern == "upon expending a [] unit" && self.unitMatches(unit, c.param(0))
         }
     }
 
     func isAircraft(_ unit: Unit) -> Bool { unit.def.isAir }
 
-    /// Unciv MapUnit.getRange: base range plus "[] Range" uniques of the unit and the civ
-    func airRange(_ unit: Unit) -> Int { unit.def.range + (unit.promotionUniques + civUniques(unit.civId)).filter { $0.pattern == "[] Range" }.reduce(0) { $0 + $1.int(0) } }
+    /// Unciv MapUnit.getRange: base range plus "[] Range" uniques of the unit and the civ whose conditionals hold in
+    /// the unit's state (getMatchingUniques(Range, checkCivInfoUniques = true)) - the same as attackRange. Ours summed
+    /// them unconditionally: DeCiv-Redux's tech "[+4] Range <for [Missile] units>" lengthened every aircraft's range
+    /// (deciv 200->300 t=238: a Strike Drone saw an enemy within 14 and stayed instead of rebasing).
+    func airRange(_ unit: Unit) -> Int { attackRange(unit) }
 
     /// Targets an aircraft in this city can strike: enemy units and cities within range.
     func airTargets(for unit: Unit) -> [HexCoord] {
@@ -94,7 +97,7 @@ extension GameState {
 
     /// Unciv City.getMaxAirUnits: cityAirUnitCapacity plus the city's "Can carry [n] extra [Air] units" uniques
     func maxAirUnits(_ city: City) -> Int {
-        rs.constants.cityAirUnitCapacity + cityUniques(city).filter { $0.pattern == "Can carry [] extra [] units" && $0.param(1) == "Air" && scopeIncludes($0, city: city) }.reduce(0) { $0 + $1.int(0) }
+        rs.constants.cityAirUnitCapacity + cityUniques(city, only: ["Can carry [] extra [] units"]).filter { $0.param(1) == "Air" && scopeIncludes($0, city: city) }.reduce(0) { $0 + $1.int(0) }
     }
 
     /// Unciv MapUnit.putInTile for air units: transported away from a city, or when the city has no room left for untransported air units
@@ -115,8 +118,10 @@ extension GameState {
     func carriedCount(at c: HexCoord, civId: Int) -> Int { units.filter { $0.coord == c && $0.civId == civId && $0.def.isAir }.count }
 
     /// Tiles this aircraft could rebase to: own cities and carriers with room, within twice its range.
-    func rebaseTargets(for unit: Unit) -> [HexCoord] {
-        guard unit.def.isAir, unit.movementLeft > 0 else { return [] }
+    /// `ignoringMovement`: Unciv WorldMapHolder's Move here for an air unit - canMoveTo and canReach (the aerial distance
+    /// alone), the unit's movement not asked; the button is then half transparent and inert (OverlayButtonData.kt:68-69)
+    func rebaseTargets(for unit: Unit, ignoringMovement: Bool = false) -> [HexCoord] {
+        guard unit.def.isAir, ignoringMovement || unit.movementLeft > 0 else { return [] }
         let range = airRange(unit) * 2
         var out = cities(of: unit.civId).filter { c in
             guard c.coord != unit.coord, c.coord.distance(to: unit.coord) <= range else { return false }
@@ -199,6 +204,9 @@ extension GameState {
         guard let i = unitIndex(unitId), paradropTargets(units[i]).contains(c) else { return false }
         // nil stands for UnreachableDestinationException; the own tile is moveToTile's `destination == unit.getTile()` return
         guard let step = tileToMoveToThisTurn(units[i], c, preparingParadrop: true), step != units[i].coord else { return false }
+        // Unciv 5.0.1 (1d010a724), moveToTile's paradrop branch: `if (!canMoveTo(destination)) return` - "reject an
+        // over-capacity landing before removeFromTile, or a failed putInTile strands the carrier"
+        guard canMoveTo(units[i], step) else { return false }
         // Unciv UnitMovement.moveToTile, paradrop branch: action = null, putInTile (→ moveThroughTile), the move type,
         // then useMovementPoints(1f) and the attack, the maintenance check, and a cleared pathfinding cache
         let civId = units[i].civId
@@ -246,12 +254,12 @@ extension GameState {
     func pillage(unitId: Int, tile target: HexCoord? = nil) {
         guard let i = unitIndex(unitId), canPillage(units[i], at: target), let here = map[units[i].coord], let pillaged = here.improvementToPillage,
               let t = map[target ?? units[i].coord], let lootImp = t.improvementToPillage else { return }
-        if ProcessInfo.processInfo.environment["GOLDX"] != nil { let p = uncivPosition(units[i].coord); print("PILLE t=\(turn) \(civ(units[i].civId)?.nation ?? "?")/\(units[i].name)@\(p.x),\(p.y) hp=\(units[i].health) mp=\(units[i].movementLeft) imp=\(pillaged)") }
+        if ProcEnv["GOLDX"] != nil { let p = uncivPosition(units[i].coord); print("PILLE t=\(turn) \(civ(units[i].civId)?.nation ?? "?")/\(units[i].name)@\(p.x),\(p.y) hp=\(units[i].health) mp=\(units[i].movementLeft) imp=\(pillaged)") }
         let unit = units[i]
         let pillagingImprovement = here.canPillageImprovement
         if let owner = t.ownerCivId { notify(owner, "An enemy [\(unit.name)] has pillaged our [\(pillaged)]", category: .War, icons: [pillaged, "War", unit.name], coord: t.coord) }
         // pillageLooting
-        // Unciv UnitActionsPillage.kt:89: `Random(gameInfo.turns * tile.position.hashCode().toLong())` — tek uretec, butun yagma pasi icin.
+        // Unciv UnitActionsPillage.kt:89: `Random(gameInfo.turns * tile.position.hashCode().toLong())` - one generator for the whole pillage pass.
         var pillageRng = SeededRandom(kotlinSeedLong: Int64(uncivTurns) &* Int64(uncivPositionHash(units[i].coord)))
         // Unciv pillageLooting: only the improvement's own "Pillaging this improvement yields [approximately] [stats]"
         // pay anything (a road pays nothing); "approximately X" is two draws of 0..X, the Stat order of the unique;
@@ -341,8 +349,12 @@ extension GameState {
     /// unit's own build-rate uniques (god mode finishes everything next turn).
     func improvementBuildTurns(_ imp: String, unit: Unit) -> Int {
         if settings.godMode { return 1 }
-        let base = Double(rs.improvements[imp]?.turnsToBuild ?? 5)
-        return max(1, Int((base * speed.improvementBuildLengthModifier / improvementRateIncrease(unit, imp) * improvementTimeMultiplier(unit, imp)).rounded()))
+        let base = Float(rs.improvements[imp]?.turnsToBuild ?? 5)
+        // Unciv: `increase == 0f` (a -100% rate) gives 0 turns, which coerceAtLeast(1) makes one; the fold and roundToInt are Float
+        let increase = Float(improvementRateIncrease(unit, imp))
+        let buildTime: Float = increase == 0 ? 0 : Float(speed.improvementBuildLengthModifier) * base / increase
+        let t = improvementTimeUniques(unit, imp).reduce(buildTime) { $0 * Float(1 + $1.double(0) / 100) }
+        return max(1, Int((t + 0.5).rounded(.down)))   // Kotlin Float.roundToInt
     }
 
     func setUp(unitId: Int) {
@@ -366,10 +378,11 @@ extension GameState {
         guard unit.def.uniques.contains("May create improvements on water resources"), let t = map[unit.coord], t.isWater, t.ownerCivId == unit.civId,
               let res = t.resource, let r = rs.resources[res] else { return nil }
         if let rev = r.revealedBy, !(civ(unit.civId)?.techs.contains(rev) ?? false) { return nil }
-        for imp in (rs.resourceImprovements[res] ?? []).sorted() {
-            guard let impDef = rs.improvements[imp], t.improvement != imp else { continue }
-            guard impDef.terrainsCanBeBuiltOn.isEmpty || impDef.terrainsCanBeBuiltOn.contains(where: { t.terrainNames.contains($0) }) || impDef.terrainsCanBeBuiltOn.contains("Water") || impDef.uniques.contains("Can only be built on [Water] tiles") else { continue }
-            if let tech = impDef.techRequired, !(civ(unit.civId)?.techs.contains(tech) ?? false) { continue }
+        for imp in resourceImprovementsInOrder(res) {   // Unciv getImprovingImprovement: the resource's getImprovements() order
+            // `.firstOrNull { tile.improvementFunctions.canBuildImprovement(it, gameContext) }` (TileResource.kt:118-124) in the
+            // unit's state: the full building check. The hand-made terrain test let Oil's first improvement, the land-only
+            // Oil well, onto a water tile once the walk followed getImprovements() instead of names sorted.
+            guard let impDef = rs.improvements[imp], t.improvement != imp, canBuildImprovement(impDef, on: t, civId: unit.civId, unit: unit) else { continue }
             return imp
         }
         return nil
@@ -441,6 +454,35 @@ extension GameState {
         return effects.isEmpty ? "" : "(" + effects.joined(separator: ", ") + ")"
     }
 
+    /// The modifiers whose UniqueType targets UniqueTarget.UnitActionModifier (Unciv `unique.modifiers.any { it.type?.targetTypes
+    /// ?.contains(UniqueTarget.UnitActionModifier) }`)
+    static let unitActionModifierPatterns: Set<String> = ["by consuming this unit", "for [] movement", "requires [] movement", "for all movement", "[] times", "once",
+                                                          "after which this unit is consumed", "[] additional time(s)", "costs [] stats", "costs [] []", "removing the [] promotion/status"]
+    func hasActionModifiers(_ u: Unique) -> Bool { u.conditionals.contains { Self.unitActionModifierPatterns.contains($0.pattern) } }
+
+    /// Unciv getFoundCityAction's `getUsableUnitActionUniques(unit, FoundCity).firstOrNull() ?: ...(FoundPuppetCity)`: the
+    /// unit's founding unique whose conditionals hold where it stands (a Conquistador's <on foreign continents>), with no
+    /// "additional time(s)" modifier and uses left
+    func usableFoundCityUnique(_ unit: Unit) -> Unique? {
+        let ctx = UniqueContext(civId: unit.civId, unit: unit, tile: map[unit.coord])
+        for pattern in ["Founds a new city", "Founds a new puppet city"] {
+            if let u = unit.promotionUniques.first(where: { u in
+                u.pattern == pattern && u.conditional("[] additional time(s)") == nil && (actionUsagesLeft(unit, u).map { $0 > 0 } ?? true) && conditionalsHold(u, ctx)
+            }) { return u }
+        }
+        return nil
+    }
+
+    /// Unciv UnitActionModifiers.canActivateSideEffects, its use and movement checks: uses left, and the movement points the
+    /// action spends (getMovementPointsToUse - 1 unless a modifier says otherwise) no more than `ceil(currentMovement)`
+    func canActivateActionSideEffects(_ unit: Unit, _ unique: Unique, defaultAllMovement: Bool = false) -> Bool {
+        if let left = actionUsagesLeft(unit, unique), left <= 0 { return false }
+        let movement: Double
+        if unique.conditionals.contains(where: { $0.pattern == "for all movement" }) { movement = Double(Int(maxMovement(of: unit))) }
+        else { movement = Double(unique.conditionals.filter { $0.pattern == "for [] movement" || $0.pattern == "requires [] movement" }.map { $0.int(0) }.max() ?? (defaultAllMovement ? Int(maxMovement(of: unit)) : 1)) }
+        return movement <= Double(Float(unit.movementLeft).rounded(.up))
+    }
+
     /// Unciv UnitActionModifiers.actionTextWithSideEffects: the translated title, then the side-effect string.
     func actionTextWithSideEffects(_ text: String, _ unique: Unique, _ unit: Unit) -> String {
         let side = actionSideEffectString(unit, unique)
@@ -504,16 +546,40 @@ extension GameState {
             if resourcesAvailable && unit.movementLeft > 0 && canBuildImprovement(impDef, on: tile, civId: unit.civId, unit: unit)
                 && !isMarkedForCreatesOneImprovement(unit.coord) && usable { out.append(("Build \(imp)", .improvement)) }
         }
+        // Unciv UnitActionsGreatPerson reads every great person action from `unit.getMatchingUniques(type)`: the unit's own
+        // uniques (base unit, its type, the global unit uniques, promotions, statuses) whose conditionals hold in
+        // unit.cache.state. Ours read the base unit's text alone, so a promotion's or a status' "Can hurry technology
+        // research" gave no action and a base unit's "<after turn number [n]>" one gave it too early.
         // Unciv getHurryResearchActions: unusable while there is no current research or it carries "Cannot be hurried"
-        if unit.movementLeft > 0, def.uniques.contains("Can hurry technology research"), let t = civ(unit.civId)?.currentTech, rs.techs[t]?.uniques.contains("Cannot be hurried") != true { out.append(("Discover technology", .hurryTech)) }
-        if unit.movementLeft > 0, def.uniques.contains("Can generate a large amount of culture") { out.append(("Hurry Policy", .hurryPolicy)) }   // Unciv UnitActionsGreatPerson.getHurryPolicyActions
-        let canHurryBuilding = def.uniques.contains("Can speed up construction of a building")
-        let canHurryWonder = def.uniques.contains("Can speed up the construction of a wonder")   // Unciv UniqueType.HurryWonder
+        if unit.movementLeft > 0, unitHasUnique(unit, GameState.hurryResearchUnique), let t = civ(unit.civId)?.currentTech, rs.techs[t]?.uniques.contains("Cannot be hurried") != true { out.append(("Discover technology", .hurryTech)) }
+        if unit.movementLeft > 0, unitHasUnique(unit, GameState.hurryPolicyUnique) { out.append(("Hurry Policy", .hurryPolicy)) }   // Unciv UnitActionsGreatPerson.getHurryPolicyActions
+        // Unciv `unit.getMatchingUniques(CanSpeedupConstruction / CanSpeedupWonderConstruction)`: the unit's own uniques
+        // (base unit, type, the global unit uniques, promotions) whose conditionals hold - not the base unit's text alone
+        let canHurryBuilding = unitHasUnique(unit, "Can speed up construction of a building")
+        let canHurryWonder = unitHasUnique(unit, "Can speed up the construction of a wonder")   // Unciv UniqueType.HurryWonder
         if unit.movementLeft > 0, canHurryBuilding || canHurryWonder, city(at: unit.coord)?.civId == unit.civId, case .building(let b)? = city(at: unit.coord)?.currentProduction,
            rs.buildings[b]?.uniques.contains("Cannot be hurried") != true, canHurryBuilding || rs.buildings[b]?.isWonder == true { out.append(("Hurry production", .hurryProduction)) }
-        if unit.movementLeft > 0, def.uniqueObjects.contains(where: { $0.pattern == "Can undertake a trade mission with City-State, giving a large sum of gold and [] Influence" }), let t = map[unit.coord], let owner = t.ownerCivId, owner != unit.civId, civ(owner)?.isCityState == true, !areAtWar(unit.civId, owner) { out.append(("Trade mission", .tradeMission)) }   // Unciv: the tile's owning city is a city-state
-        if unit.movementLeft > 0, def.uniqueObjects.contains(where: { $0.pattern == "Empire enters a []-turn Golden Age" }) { out.append(("Start Golden Age", .goldenAge)) }
+        if unit.movementLeft > 0, unitHasUnique(unit, GameState.tradeMissionUnique), let t = map[unit.coord], let owner = t.ownerCivId, owner != unit.civId, civ(owner)?.isCityState == true, !areAtWar(unit.civId, owner) { out.append(("Trade mission", .tradeMission)) }   // Unciv: the tile's owning city is a city-state
+        if unit.movementLeft > 0, let gu = goldenAgeActionUnique(unit), canActivateActionSideEffects(unit, gu) { out.append(("Start Golden Age", .goldenAge)) }
         return out
+    }
+
+    static let hurryResearchUnique = "Can hurry technology research"   // Unciv UniqueType.CanHurryResearch
+    static let hurryPolicyUnique = "Can generate a large amount of culture"   // Unciv UniqueType.CanHurryPolicy
+    static let tradeMissionUnique = "Can undertake a trade mission with City-State, giving a large sum of gold and [] Influence"   // CanTradeWithCityStateForGoldAndInfluence
+
+    /// Unciv UnitActionsFromUniques.getTriggerUniqueActions, as CivilianUnitAutomation picks the golden age from it (a
+    /// TriggerUnique action whose unique is OneTimeEnterGoldenAge or OneTimeEnterGoldenAgeTurns): the first of the unit's
+    /// own uniques (`unit.getUniques()`: base unit, type, global unit uniques, promotions, statuses) of either kind that
+    /// carries a unit action modifier, does not merely extend another ("[] additional time(s)"), holds in
+    /// unit.cache.state and has uses left (canUse). Ours took the base unit's "[]-turn" unique alone, conditionals ignored.
+    /// `pattern` keeps one of the two kinds only (MapUnitView.tryInvokeTriggerUniqueAction(uniqueType), 4.22.18).
+    func goldenAgeActionUnique(_ unit: Unit, pattern: String? = nil) -> Unique? {
+        let state = UniqueContext(civId: unit.civId, unit: unit, tile: map[unit.coord])
+        return unit.promotionUniques.first { u in
+            (u.pattern == "Empire enters a []-turn Golden Age" || u.pattern == "Empire enters golden age") && (pattern == nil || u.pattern == pattern) && hasActionModifiers(u)
+                && u.conditional("[] additional time(s)") == nil && conditionalsHold(u, state) && (actionUsagesLeft(unit, u).map { $0 > 0 } ?? true)
+        }
     }
 
     /// Unciv UnitActionsGreatPerson: HurryBuilding adds min((300 + 30 × population) × speed, remaining work − 1);
@@ -526,14 +592,27 @@ extension GameState {
         return max(0, Int(min(amount, remaining - 1)))
     }
 
-    func performGreatPersonAction(unitId: Int, _ action: GreatPersonAction) {
+    /// `improvement`: the one a "Create [X]" button names (UnitActionsFromUniques.getImprovementCreationActions makes one
+    /// button per improvement of each "Can instantly construct" unique, each setting ITS improvement and activating ITS
+    /// unique's side effects); nil keeps the first unique's (the automation's invokeUnitAction of the first enabled one).
+    /// RekMOD's Caravan has three uniques - Land Trade Route (Food / Production / Gold) - and every button built the Food
+    /// one (human sweep t21, turn 49).
+    func performGreatPersonAction(unitId: Int, _ action: GreatPersonAction, improvement: String? = nil, goldenAgePattern: String? = nil) {
         guard let i = unitIndex(unitId) else { return }
         let unit = units[i]
         guard let ci = civIndex(unit.civId) else { return }
-        let viaInstantUnique = unit.def.instantImprovement != nil
+        // Unciv UnitActions.invokeUnitAction takes the FIRST enabled CreateImprovement action, and
+        // getImprovementCreationActions lists the water improvement before the "Can instantly construct" ones
+        // (UnitActionsFromUniques.kt:304-308): RekMOD's Work Boats can also make a Kampong Ayer, and on a Fish
+        // they build the Fishing Boats
+        let chosenUnique = improvement.flatMap { name in unit.def.uniqueObjects.first { $0.pattern == "Can instantly construct a [] improvement" && improvementMatches(name, $0.param(0)) } }
+        let water = chosenUnique == nil && unit.movementLeft > 0 ? waterImprovement(for: unit) : nil
+        let viaInstantUnique = water == nil && (chosenUnique != nil || unit.def.instantImprovement != nil)
+        // the golden age action's own unique, read before its effect changes the state its conditionals are judged in
+        let goldenUnique = action == .goldenAge ? goldenAgeActionUnique(unit, pattern: goldenAgePattern) : nil
         switch action {
         case .improvement, .citadel:
-            guard let imp = unit.def.instantImprovement ?? waterImprovement(for: unit), map[unit.coord] != nil else { return }
+            guard let imp = water ?? (chosenUnique != nil ? improvement : nil) ?? unit.def.instantImprovement, map[unit.coord] != nil else { return }
             // Unciv UnitActionsFromUniques: getImprovementConstructionActionsFromGeneralUnique runs
             // `unitTile.setImprovement(improvement, unit.civ, unit)` then `unit.civ.cache.updateViewableTiles()`;
             // getWaterImprovementAction runs `tile.setImprovement(improvement, unit.civ, unit)`. setImprovement does
@@ -559,26 +638,41 @@ extension GameState {
             guard let c = city(at: unit.coord), let idx = cityIndex(c.id) else { return }
             // Unciv HurryWonder pays the full amount; HurryBuilding is the capped one
             let uncapped: Bool = {
-                guard unit.def.uniques.contains("Can speed up the construction of a wonder") else { return false }
+                guard unitHasUnique(unit, "Can speed up the construction of a wonder") else { return false }
                 if case .building(let b)? = c.currentProduction { return rs.buildings[b]?.isWonder == true }
                 return false
             }()
-            cities[idx].productionStored += Double(hurryProductionPoints(for: c, uncapped: uncapped))
+            addProductionPoints(cityIndex: idx, hurryProductionPoints(for: c, uncapped: uncapped))   // the entry is made even for 0
+            // Unciv getHurryWonderActions / getHurryBuildingActions: `addProductionPoints(...); constructIfEnough()`, then
+            // unit.consume() (UnitActionsGreatPerson.kt:60-65, 92-96) - a wonder the engineer's work covers is built there
+            // and then, its free building and overflow included; ours waited for the city's next turn (trig t=102: Athens'
+            // Alhambra and its Castle a turn late, Athens' next construction chosen from a different state)
+            constructIfEnough(cityId: c.id, civId: c.civId)
         case .tradeMission:
             // Unciv UnitActionsGreatPerson: (350 + 50 × era number) × speed, scaled by "[]% Gold from Great Merchant trade missions"; influence from the unique.
             guard let t = map[unit.coord], let owner = t.ownerCivId else { return }
             let eraNumber = rs.eras.firstIndex { $0.name == civs[ci].eraName } ?? 0
-            var gold = Double(350 + 50 * eraNumber) * speed.goldCostModifier
-            for gu in unit.promotionUniques + civUniques(unit.civId) where gu.pattern == "[]% Gold from Great Merchant trade missions" { gold *= 1 + gu.double(0) / 100 }
-            let influence = unit.def.uniqueObjects.first { $0.pattern == "Can undertake a trade mission with City-State, giving a large sum of gold and [] Influence" }?.double(0) ?? 30
-            civs[ci].gold += gold.rounded(.down); goldTrace(unit.civId, gold.rounded(.down))
+            // In Float, as there: `(350 + 50 * eraNumber) * speed.goldCostModifier`, then `goldEarned *= params[0].toPercent()`
+            // for each `unit.getMatchingUniques(PercentGoldFromTradeMissions, checkCivInfoUniques = true)` - the unit's and
+            // the civ's, conditionals held in the unit's state (ours took them all, conditionals ignored) - and `.toInt()`.
+            // The influence is the action's own unique's: the first of `unit.getMatchingUniques(CanTradeWith...)`.
+            var goldF = Float(350 + 50 * eraNumber) * Float(speed.goldCostModifier)
+            for gu in unitMatchingUniques(unit, "[]% Gold from Great Merchant trade missions", checkCivInfoUniques: true) { goldF *= (100 + Float(gu.double(0))) / 100 }
+            let gold = Double(Int(goldF))
+            guard let influence = unitMatchingUniques(unit, GameState.tradeMissionUnique).first?.double(0) else { return }
+            civs[ci].gold += gold; goldTrace(unit.civId, gold)
             if let oi = civIndex(owner), civs[oi].isCityState { addInfluence(cityState: civs[oi].id, major: unit.civId, influence) }
             // Unciv: `[${goldEarnedInt.tr()}] gold and [${influenceEarned.tr()}] influence` - both through Number.tr(), so a
-            // four-figure sum is grouped ("1,005", a test game, t=299); no location
+            // four-figure sum is grouped ("1,005", scen5 long t=299); no location
             notify(unit.civId, "Your trade mission to [\(civ(owner)?.nation ?? "?")] has earned you [\(Translations.shared.numberTr(Double(Int(gold))))] gold and [\(Translations.shared.numberTr(influence))] influence!", category: .General, icons: [civ(owner)?.nation ?? "", "Gold", "Culture"])
         case .goldenAge:
-            let turns = unit.def.uniqueObjects.first { $0.pattern == "Empire enters a []-turn Golden Age" }?.int(0) ?? 8
-            startGoldenAge(unit.civId, turns: turns)
+            // Unciv getTriggerUniqueActions: `repeat(unique.getUniqueMultiplier(unit.cache.state)) { triggerFunction() }` -
+            // OneTimeEnterGoldenAgeTurns enters a golden age of its turns, OneTimeEnterGoldenAge the default one; no
+            // notification of its own (no trigger text) - enterGoldenAge announces itself
+            guard let gu = goldenUnique else { return }
+            for one in multiplied([gu], UniqueContext(civId: unit.civId, unit: unit, tile: map[unit.coord])) {
+                if one.pattern == "Empire enters a []-turn Golden Age" { startGoldenAge(unit.civId, turns: one.int(0)) } else { startGoldenAge(unit.civId) }
+            }
         }
         // Unciv: only `unit.consume()` fires the "<upon expending a [] unit>" triggers - a consuming action modifier
         // goes through consume() too - while a Work Boat's water improvement is a plain `unit.destroy()`. We fired
@@ -586,12 +680,11 @@ extension GameState {
         switch action {
         case .improvement, .citadel:
             // Unciv: "Can instantly construct" follows its action modifiers (Samurai keeps going); water improvements destroy the unit.
-            if viaInstantUnique, let iu = unit.def.uniqueObjects.first(where: { $0.pattern == "Can instantly construct a [] improvement" }) { activateActionSideEffects(unitId: unitId, unique: iu) }
+            if viaInstantUnique, let iu = chosenUnique ?? unit.def.uniqueObjects.first(where: { $0.pattern == "Can instantly construct a [] improvement" }) { activateActionSideEffects(unitId: unitId, unique: iu) }
             else { destroyUnit(unitId) }
         case .goldenAge:
             // Unciv getTriggerUniqueActions: `UnitActionModifiers.activateSideEffects(unit, unique)`, default movement cost
-            if let gu = unit.def.uniqueObjects.first(where: { $0.pattern == "Empire enters a []-turn Golden Age" }) { activateActionSideEffects(unitId: unitId, unique: gu) }
-            else { consumeUnit(unitId) }
+            if let gu = goldenUnique { activateActionSideEffects(unitId: unitId, unique: gu) }
         default:
             consumeUnit(unitId)   // Unciv hurry research / production and trade missions call unit.consume()
         }
@@ -658,7 +751,15 @@ struct Unit: Codable, Identifiable {
     let id: Int
     var civId: Int
     var name: String
-    var coord: HexCoord
+    /// A move to another tile is Unciv's removeFromTile + putInTile, and putInTile APPENDS an aircraft to the tile's
+    /// airUnits list (MapUnit.kt:1058): landSeq records that landing, so the air units of a tile come in landing order.
+    var coord: HexCoord { didSet { if coord != oldValue { landSeq = Unit.nextLandSeq() } } }
+    /// Unciv Tile.airUnits order (a saved list): when the unit last landed on its tile - a fresh unit lands when it is
+    /// made (placeUnitNearTile), a moved one on every putInTile. Only the air units' relative order on one tile reads it
+    /// (GameState.units(at:), orderUnitsAsTileTransients); a save without it (0) keeps the units' list order there.
+    @Lenient var landSeq: Int = Unit.nextLandSeq()
+    static var landSeqCounter = 0
+    static func nextLandSeq() -> Int { landSeqCounter += 1; return landSeqCounter }
     /// Unciv MapUnit.currentMovement is a Float: every change lands on a Float, so 4 - 1/3 - 1/3 - ... leaves
     /// crumbs like 2.4e-7 that still count as movement - enough for Byzantium's pillaging Knight to take one more step.
     var movementLeft: Double { didSet { movementLeft = Double(Float(movementLeft)) } }
@@ -691,7 +792,12 @@ struct Unit: Codable, Identifiable {
     @Lenient var numberOfPromotions: Int? = nil   // Unciv UnitPromotions.numberOfPromotions; nil = legacy save where xp was lifetime XP
     var religion: String? = nil      // religious units carry a religion
     var charges: Int = 0             // remaining spread/remove charges
-    @Lenient var abilityToTimesUsed: [String: Int] = [:]   // Unciv MapUnit.abilityToTimesUsed (unit action "[] times" / "once")
+    @Lenient var abilityToTimesUsed: [String: Int] = [:] {   // Unciv MapUnit.abilityToTimesUsed (unit action "[] times" / "once")
+        didSet { abilityToTimesUsedOrder = javaInsertionOrder(abilityToTimesUsedOrder, old: oldValue, new: abilityToTimesUsed) }
+    }
+    /// The order abilityToTimesUsed and statusMap (HashMaps, MapUnit.kt) got their keys in, for the walk the export writes
+    @Lenient var abilityToTimesUsedOrder: [String] = []
+    @Lenient var statusesOrder: [String] = []
     var customName: String? = nil    // great people get a name from the ruleset groups
     /// Unciv MapUnit.shortDisplayName(): "[instanceName]" or "[name]", the brackets included
     var shortDisplayName: String { "[\(customName ?? name)]" }
@@ -700,8 +806,10 @@ struct Unit: Codable, Identifiable {
     @Lenient var escorting: Bool = false   // Unciv MapUnit.escorting: moves together with the other unit on its tile
     @Lenient var due: Bool = true   // Unciv MapUnit.due: false after "Skip turn" until the next turn
     @Lenient var religiousStrengthLost: Int = 0   // Unciv: missionaries in foreign land without open borders lose spread strength
-    @Lenient var roadConnectionPath: [HexCoord] = []   // Unciv MapUnit.automatedRoadConnectionPath
-    @Lenient var statuses: [String: Int] = [:]    // Unciv MapUnit.statusMap: temporary promotions (name -> turns left, counted down at the start of turn)
+    @Lenient var roadConnectionPath: [HexCoord] = []   // Unciv 4.22.16 MapUnit.automatedRoadConnectionPath (gone in 4.22.18: the latest rebuilt path, kept for drawing)
+    @Lenient var statuses: [String: Int] = [:] {  // Unciv MapUnit.statusMap: temporary promotions (name -> turns left, counted down at the start of turn)
+        didSet { statusesOrder = javaInsertionOrder(statusesOrder, old: oldValue, new: statuses) }
+    }
     @Lenient var isTransported: Bool = false   // Unciv MapUnit.isTransported: carried by a carrier rather than based in a city
 
     var def: UnitDef { Ruleset.shared.units[name]! }
@@ -711,12 +819,18 @@ struct Unit: Codable, Identifiable {
     var canAct: Bool { movementLeft > 0 }
     /// Unciv MapUnit: promotions and statuses plus BaseUnit.rulesetUniqueObjects, which carries the uniques of the unit's type as well
     /// Unciv MapUnit.updateUniques → tempUniquesMap: `baseUnit.rulesetUniqueObjects` (the unit's own uniques, then its
-    /// type's), then the promotions as `promotions.promotions` - a `HashSet<String>` - walks them, then the statuses
+    /// type's), then the promotions in the ruleset's order (getPromotions(sorted = true), 4.22.9), then the statuses
     /// as `statusMap` - a `HashMap<String, UnitStatus>` - walks them.
     var promotionUniques: [Unique] {
         let rs = Ruleset.shared
-        var out = def.uniqueObjects + (rs.unitTypes[def.unitType]?.uniqueObjects ?? [])
-        for p in (promotions.count > 1 ? javaHashMapOrder(promotions) : promotions) { out += rs.promotions[p]?.uniqueObjects ?? [] }
+        // Unciv MapUnit.updateUniques (MapUnit.kt:799-806): `baseUnit.rulesetUniqueObjects` - the unit's own uniques, the
+        // ruleset's global unitUniques and its type's (BaseUnit.setRuleset, BaseUnit.kt:76-80) - then promotions and statuses
+        if promotions.isEmpty && statuses.isEmpty { return def.rulesetUniqueObjects }   // (nothing to add: the unit's own list as it is)
+        var out = def.rulesetUniqueObjects
+        // Unciv 4.22.9 (087d87421): `promotions.getPromotions(sorted = true)` - with more than one, in the ruleset's
+        // unitPromotions order (no longer the HashSet's)
+        if promotions.count > 1 { for p in rs.promotionOrder where promotions.contains(p.name) { out += p.uniqueObjects } }
+        else { for p in promotions { out += rs.promotions[p]?.uniqueObjects ?? [] } }
         if !statuses.isEmpty { for st in javaHashMapOrder(statuses.keys.sorted()) { out += rs.promotions[st]?.uniqueObjects ?? [] } }
         return out
     }
@@ -832,7 +946,20 @@ extension GameState {
         let others = units.filter { $0.civId == u.civId && $0.coord == u.coord && $0.id != u.id && !$0.def.isAir }
         return u.isCivilian ? others.first { $0.isMilitary } : others.first { $0.isCivilian }
     }
-    func isEscorting(_ u: Unit) -> Bool { u.escorting && otherEscortUnit(u) != nil }
+    /// Unciv MapUnit.isEscorting: `if (escorting) { if (getOtherEscortUnit() != null) return true; escorting = false }` - a
+    /// unit whose partner is no longer on its tile drops the flag the moment it is asked, so it does not take up a new
+    /// partner it happens to share a tile with later. Ours kept the flag: a Worker following its Warrior through a tile
+    /// holding our Archer was "escorting" the Archer there and could not enter the Warrior's tile (human sweep g10 / g11).
+    /// Asked of the unit as it stands now (Unciv's MapUnit is the live object): a caller holding a copy taken before a
+    /// move would otherwise look for the partner on the tile the unit has left and clear a flag that still holds
+    /// (human sweep u2: the Warrior escorting a Worker it had just moved with lost its flag).
+    func isEscorting(_ u: Unit) -> Bool {
+        let live = unit(u.id) ?? u
+        guard live.escorting else { return false }
+        if otherEscortUnit(live) != nil { return true }
+        if let i = unitIndex(live.id) { units[i].escorting = false }
+        return false
+    }
     func canEscort(_ u: Unit) -> Bool { !u.def.isAir && otherEscortUnit(u) != nil }
     /// Unciv MapUnit.startEscorting: both flags when there is a partner, otherwise this one is cleared; the unit's
     /// pathfinding cache is reset either way.
@@ -961,7 +1088,12 @@ extension GameState {
 // MARK: - Connect road state (Unciv MapUnit.isAutomatingRoadConnection / UnitActionsFromUniques.getConnectRoadAction)
 
 extension GameState {
-    func canConnectRoad(_ u: Unit) -> Bool { u.def.isWorker && techBestRoad(u.civId) != nil }
+    /// Unciv UnitActionsFromUniques.getConnectRoadActions: a unit with a BuildImprovements unique whose filter is "Land" or
+    /// All, or "Road" while the best road is Road or Railroad, or "Railroad" while it is Railroad (a Legion's "[Road]")
+    func canConnectRoad(_ u: Unit) -> Bool {
+        guard let best = techBestRoad(u.civId) else { return false }
+        return u.def.improvementFilters.contains { f in f == "Land" || f == "All" || f == "all" || f == "Road" || (f == "Railroad" && best == "Railroad") }
+    }
     func isConnectingRoad(_ u: Unit) -> Bool { if case .connectRoad = u.order { return true }; return false }
 }
 

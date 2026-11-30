@@ -94,7 +94,7 @@ extension GameState {
     /// `ignoringWar`: TradeLogic.getAvailableOffers lists Open Borders even between civs at war (only the AI's own
     /// offers ask about war), so the trade table passes true
     func canOpenBorders(_ receiver: Int, _ giver: Int, ignoringWar: Bool = false) -> Bool {
-        func enabled(_ c: Civilization) -> Bool { c.techs.contains(where: { rs.techs[$0]?.uniqueObjects.contains(where: { $0.pattern == "Enables Open Borders agreements" }) == true }) }
+        func enabled(_ c: Civilization) -> Bool { civEnablesOpenBorders(c.id) }   // Unciv TradeLogic.kt:49-50 civInfo.hasUnique(EnablesOpenBorders)
         guard let r = civ(receiver), let g = civ(giver), enabled(r), enabled(g), advancedDiplomacyAllowed(giver, receiver) else { return false }
         return (ignoringWar || !areAtWar(receiver, giver)) && !hasOpenBorders(receiver, in: giver)
     }
@@ -109,7 +109,7 @@ extension GameState {
     /// `tech.allTechsAreResearched()` - which turns true once Future Tech has been researched once, where
     /// "is anything researchable?" never does (Future Tech stays researchable for ever).
     private func canSignResearchAgreement(_ c: Civilization) -> Bool {
-        c.isMajor && c.techs.contains { rs.techs[$0]?.uniques.contains(where: { $0.hasPrefix("Enables Research agreements") }) == true } && !allTechsResearched(c.id)
+        c.isMajor && civHasApplyingUnique(c.id, "Enables Research agreements") && !allTechsResearched(c.id)   // DiplomacyFunctions.kt:168
     }
     /// Unciv DiplomacyFunctions.canSignResearchAgreementWith: the no-cost checks, and both can pay.
     func canResearchAgreement(_ a: Int, _ b: Int) -> Bool {
@@ -167,12 +167,12 @@ extension GameState {
     /// respondToDeclarationOfFriendship, which turns one that can no longer be signed down - DeclinedDeclarationOfFriendship.)
     func removeUntenableTradeRequests(_ civId: Int) {
         // `civInfo.tradeRequests` only (TurnManager.kt:85-90): a Declaration of Friendship is a popup alert there, kept for
-        // respondToPopupAlerts to decline (a state comparison, a test game, turn 146: ours withdrew Polynesia's offer at Austria's turn
+        // respondToPopupAlerts to decline (SX dump, scen5 long turn 146: ours withdrew Polynesia's offer at Austria's turn
         // start, now at war, and told Polynesia "Our proposed trade is no longer relevant!")
         for o in pendingOffers where o.to == civId && !(o.give.friendship && o.want.friendship) {
             guard civ(o.from)?.isAlive == false || !tradeIsValid(o) else { continue }
             pendingOffers.removeAll { $0.id == o.id }
-            notify(o.from, "Our proposed trade is no longer relevant!", category: .Trade, icons: ["Trade"])
+            notify(o.from, "Our proposed trade is no longer relevant!", category: .Trade, icons: ["StatIcons/Acquire"])
             // Unciv: "If it's a counteroffer, remove notification" - every notification of the holder that reads
             // "[${offeringCiv.civName}] has made a counteroffer to your trade request" (TurnManager.kt:85-95)
             if let from = civ(o.from) { removeAllNotifications(civId: civId, text: "[\(from.nation)] has made a counteroffer to your trade request") }
@@ -247,14 +247,25 @@ extension GameState {
             while let f = instantEnds.first, f.seq < seq { ev(civId, "TRADE", evOtherName(other), "end", f.summary); instantEnds.removeFirst() }
         }
         let peaceTheirs = peaceTreatyTheirOffersLeft(civId, other)
+        let peaceLast = peaceTreatyLastOfferLeft(civId, other)   // both treaty offers out: the trade goes (theirOffers but for a copy running behind)
         // the shown game's treaty offers this count reaches (SharedTradeOffers): one of the copy's two - `ourOffers.union(
         // theirOffers).filter { it.duration > 0 }` - whenever its theirOffers had a turn left before this end of turn
         if let shared = sharedTradeOffers, shared.peace.contains(SharedTradeOffers.key(civId, other)), let c = civ(civId), let until = c.peaceTreatyUntil[other] {
             let oursBefore = until - turn
-            let theirsBefore = c.peaceTreatySharedOffer.contains(other) ? oursBefore : min(oursBefore + 1, c.peaceTreatyStartDuration[other] ?? Int.max)
+            let theirsBefore = c.peaceTreatySharedOffer.contains(other) ? oursBefore : c.peaceTreatyTheirsBehind.contains(other) ? oursBefore - 1 : min(oursBefore + 1, c.peaceTreatyStartDuration[other] ?? Int.max)
             if theirsBefore > 0 { shared.countedPeace.append((civId, other)) }
         }
-        func peaceNotice(_ text: String) { notify(civId, "[Peace Treaty] from [\(otherName)] \(text)", category: .Trade, icons: [otherName, "Trade"], actions: [.diplomacyTrade(otherName)]) }
+        // the treaty of a request the shown game still holds, signed in this round by civId (SharedTradeOffers.acceptedRequests):
+        // civId's copy holds the request's own two offers - ourOffers `want`, theirOffers `give` -, counted as the union does
+        // (two equal offers once, the ourOffers one)
+        if let shared = sharedTradeOffers, let rid = shared.acceptedRequests.first(where: { $0.value.accepter == civId && $0.value.requester == other && $0.value.peace })?.key,
+           let c = civ(civId), let until = c.peaceTreatyUntil[other] {
+            let oursBefore = until - turn
+            let theirsBefore = c.peaceTreatyTheirsBehind.contains(other) ? oursBefore - 1 : min(oursBefore + 1, c.peaceTreatyStartDuration[other] ?? Int.max)
+            if oursBefore > 0 { shared.countedRequestOffers.append((rid, "want:Peace Treaty")) }
+            if theirsBefore > 0 && theirsBefore != oursBefore { shared.countedRequestOffers.append((rid, "give:Peace Treaty")) }
+        }
+        func peaceNotice(_ text: String) { notify(civId, "[Peace Treaty] from [\(otherName)] \(text)", category: .Trade, icons: [otherName, "StatIcons/Acquire"], actions: [.diplomacyTrade(otherName)]) }
         /// `for (offer in trade.theirOffers.filter { it.duration <= 3 })`, for the treaty's offer: 3 and 1 warn
         func peaceWarning() {
             if peaceTheirs == 3 { peaceNotice("will end in [3] turns") } else if peaceTheirs == 1 { peaceNotice("will end next turn") }
@@ -278,7 +289,7 @@ extension GameState {
             case .peace(let n):
                 // a trade of the treaty alone: both its offers at 0 after this count - theirOffers last - drop it
                 if !instantEnds.isEmpty, n < peaceEnds.count { flushInstantEnds(before: peaceEnds[n].seq) }
-                if let t = peaceTheirs, t <= 0 {
+                if let t = peaceLast, t <= 0 {
                     if GameState.evlogOn, n < peaceEnds.count { ev(civId, "TRADE", evOtherName(other), "end", peaceEnds[n].summary); peaceEnded.append(n) }   // EVLOG: trades.remove
                     peaceNotice("has ended")
                     updateStatsForNextTurn(civId)
@@ -304,9 +315,13 @@ extension GameState {
                     if k.duration > 0 { counted.append(i) }
                 }
                 for i in counted { deals[i].setLeft(deals[i].left(for: civId) - 1, for: civId) }
-                if let shared = sharedTradeOffers { for i in counted where shared.deals.contains(deals[i].id) { shared.countedDeals.append((deals[i].id, civId)) } }
+                if let shared = sharedTradeOffers {
+                    for i in counted where shared.deals.contains(deals[i].id) { shared.countedDeals.append((deals[i].id, civId)) }
+                    // a request's offers civId signed in this round: its copy holds the request's objects
+                    for i in counted { if let acc = shared.acceptedRequests[deals[i].tradeId], acc.accepter == civId { shared.countedRequestOffers.append((deals[i].tradeId, (deals[i].from == civId ? "want:" : "give:") + deals[i].offerName)) } }
+                }
                 // `ourOffers.all { it.duration <= 0 } && theirOffers.all { it.duration <= 0 }` - the treaty's offers too
-                if group.allSatisfy({ deals[$0].left(for: civId) <= 0 }) && (!withPeace || (peaceTheirs ?? 0) <= 0) {
+                if group.allSatisfy({ deals[$0].left(for: civId) <= 0 }) && (!withPeace || (peaceLast ?? 0) <= 0) {
                     let resourcesInvolved = group.contains { deals[$0].kind == .resource }
                     // Unciv: `trades.remove(trade)` FIRST, then per ended offer updateStatsForNextTurn / updateCivResources -
                     // so the supply is recomputed without the trade. Ours dropped it after, and the stored supply kept the
@@ -334,7 +349,7 @@ extension GameState {
                             ended.append(k)
                             guard k.duration == 0 else { continue }   // this was a timed trade
                             let direction = theirs.contains(where: { key($0) == k }) ? "from" : "to"
-                            notify(civId, "[\(k.name)] \(direction) [\(otherName)] has ended", category: .Trade, icons: [otherName, "Trade"], actions: [.diplomacyTrade(otherName)])
+                            notify(civId, "[\(k.name)] \(direction) [\(otherName)] has ended", category: .Trade, icons: [otherName, "StatIcons/Acquire"], actions: [.diplomacyTrade(otherName)])
                             updateStatsForNextTurn(civId)   // if they were bringing us gold per turn
                             if resourcesInvolved { updateCivResources(civId) }
                         }
@@ -346,8 +361,8 @@ extension GameState {
                     case .peace: peaceWarning()
                     case .deal(let i):
                         let n = deals[i].left(for: civId)
-                        if n == 3 { notify(civId, "[\(deals[i].offerName)] from [\(otherName)] will end in [3] turns", category: .Trade, icons: [otherName, "Trade"], actions: [.diplomacyTrade(otherName)]) }
-                        else if n == 1 { notify(civId, "[\(deals[i].offerName)] from [\(otherName)] will end next turn", category: .Trade, icons: [otherName, "Trade"], actions: [.diplomacyTrade(otherName)]) }
+                        if n == 3 { notify(civId, "[\(deals[i].offerName)] from [\(otherName)] will end in [3] turns", category: .Trade, icons: [otherName, "StatIcons/Acquire"], actions: [.diplomacyTrade(otherName)]) }
+                        else if n == 1 { notify(civId, "[\(deals[i].offerName)] from [\(otherName)] will end next turn", category: .Trade, icons: [otherName, "StatIcons/Acquire"], actions: [.diplomacyTrade(otherName)]) }
                     }
                 }
             }
@@ -361,7 +376,7 @@ extension GameState {
         // The whole trade (TradeRecord) goes from this side's list with the rest of `trades.remove(trade)`: once no timed
         // offer of it still runs here and its peace treaty's theirOffers copy (`until - turn`) is out too - an
         // immediate-only trade at this, its side's first end of turn.
-        let peaceLeft = peaceTreatyTheirOffersLeft(civId, other) ?? 0
+        let peaceLeft = peaceTreatyLastOfferLeft(civId, other) ?? 0
         for r in tradeRecords.indices where tradeRecords[r].involves(civId, other) && tradeRecords[r].exists(for: civId) {
             let id = tradeRecords[r].id
             let timedLeft = id > 0 && deals.contains { $0.tradeId == id && $0.exists(for: civId) && $0.left(for: civId) > 0 }
@@ -428,8 +443,8 @@ extension GameState {
                         if GameState.evlogOn { evPeaceTreatyStart(civId, other) }   // EVLOG: remakePeaceTreaty's two `trades.add`
                     }
                 }
-                notify(civId, "One of our trades with [\(otherName)] has been cut short", category: .Trade, icons: ["Trade", otherName], actions: [.diplomacyTrade(otherName)])
-                notify(other, "One of our trades with [\(myName)] has been cut short", category: .Trade, icons: ["Trade", myName], actions: [.diplomacyTrade(myName)])
+                notify(civId, "One of our trades with [\(otherName)] has been cut short", category: .Trade, icons: ["StatIcons/Acquire", otherName], actions: [.diplomacyTrade(otherName)])
+                notify(other, "One of our trades with [\(myName)] has been cut short", category: .Trade, icons: ["StatIcons/Acquire", myName], actions: [.diplomacyTrade(myName)])
                 setFlag(other, civId, "ResourceTradesCutShort", speed.dealDuration * 2)
                 updateCivResources(civId)
             }
@@ -503,7 +518,7 @@ extension GameState {
         for i in deals.indices where ((deals[i].from == civId && deals[i].to == other) || (deals[i].from == other && deals[i].to == civId)) && deals[i].exists(for: civId) {
             // Unciv `theirOffers.filter { it.duration > 0 && it.name != Constants.defensivePact }`
             if notifyEnded && deals[i].to == civId && deals[i].kind != .defensivePact && deals[i].left(for: civId) > 0 {
-                notify(civId, "[\(deals[i].offerName)] from [\(otherName)] has ended", category: .Trade, icons: [otherName, "Trade"], actions: [.diplomacyTrade(otherName)])
+                notify(civId, "[\(deals[i].offerName)] from [\(otherName)] has ended", category: .Trade, icons: [otherName, "StatIcons/Acquire"], actions: [.diplomacyTrade(otherName)])
             }
             deals[i].setGone(for: civId)
         }
@@ -531,9 +546,16 @@ final class SharedTradeOffers {
     /// The clone's countdown of them, in the order it ran: a deal's copy (its id and the civ whose copy it is), a treaty's
     var countedDeals: [(id: Int, civ: Int)] = []
     var countedPeace: [(a: Int, b: Int)] = []
+    /// The trade requests the original held (Civilization.clone's `tradeRequests.addAll`: the same TradeRequest objects),
+    /// those of them a civ accepted in the clone's round (TradeAutomation.respondToTradeRequests: the request's TradeOffer
+    /// objects go into the accepter's copy of the trade), and the clone's countdown of their offers ("give:" / "want:" + name)
+    let requests: Set<Int>
+    var acceptedRequests: [Int: (accepter: Int, requester: Int, peace: Bool)] = [:]
+    var countedRequestOffers: [(id: Int, key: String)] = []
     static func key(_ a: Int, _ b: Int) -> Int { a &* 1_000_003 &+ b }
     init(of g: GameState) {
         deals = Set(g.deals.map(\.id))
+        requests = Set(g.pendingOffers.filter { !$0.isFriendshipRequest }.map(\.id))
         var p = Set<Int>()
         for c in g.civs { for b in c.peaceTreatyUntil.keys { p.insert(SharedTradeOffers.key(c.id, b)) } }
         peace = p
@@ -551,6 +573,11 @@ extension GameState {
         for (a, b) in shared.countedPeace {
             guard let ai = civIndex(a), let until = civs[ai].peaceTreatyUntil[b] else { continue }
             civs[ai].peaceTreatyUntil[b] = until - 1
+        }
+        // the requests still pending here whose offers the clone's accepter counted: a turn shorter each
+        for (id, key) in shared.countedRequestOffers {
+            guard let i = pendingOffers.firstIndex(where: { $0.id == id }) else { continue }
+            pendingOffers[i].shortened[key, default: 0] += 1
         }
     }
 }

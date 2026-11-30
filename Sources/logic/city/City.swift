@@ -23,49 +23,98 @@ struct City: Codable, Identifiable {
     let coord: HexCoord
     var population: Int = 1
     var foodStored: Double = 0
-    var productionStored: Double = 0
-    @Lenient var inProgressConstructions: [String: Int] = [:]   // Unciv CityConstructions.inProgressConstructions (other than the current one)
+    var productionStored: Double = 0 { didSet { if (oldValue > 0) != (productionStored > 0) { noteInProgressSize() } } }
+    @Lenient var inProgressConstructions: [String: Int] = [:] { didSet { if inProgressConstructions.count != oldValue.count { noteInProgressSize() } } }   // Unciv CityConstructions.inProgressConstructions (other than the current one)
+    /// The most entries Unciv's inProgressConstructions (ours plus the current construction's, as the export writes it) has
+    /// held since the last GameInfo.clone or load made its HashMap: a completed construction leaves the map, the table it
+    /// grew to stays (HashMap.removeNode never shrinks it) - UncivSave.hashMapWalks' `peaks`, as lastSeenImprovementPeak
+    @Lenient var inProgressPeak: Int = 0
+    mutating func noteInProgressSize() {
+        let current = currentProduction.map { productionStored > 0 || workDoneOn == $0.name } ?? false
+        let n = inProgressConstructions.count + (current ? 1 : 0)
+        if n > inProgressPeak { inProgressPeak = n }
+    }
+    /// The order Unciv's inProgressConstructions HashMap got its keys (CityConstructions.kt:97): addProductionPoints puts a
+    /// construction in on its first production (:333-335), the upgrade carry-over too (:467), completion takes it out (:470,
+    /// :548), a load puts the file's keys in their order. Ours keeps the current construction apart (productionStored), so
+    /// the map's own order is kept here - which key comes first inside a hash bucket of the Unciv file; only that file reads it
+    @Lenient var inProgressOrder: [String] = []
     @Lenient var productionOverflow: Int = 0                      // Unciv CityConstructions.productionOverflow
     var currentProduction: Production? = nil {
         didSet {
             // Unciv keeps progress per construction name: park the old item's work, resume the new one's
             guard oldValue != currentProduction else { return }
-            if ProcessInfo.processInfo.environment["SETPROD_CITY"] == name { print("SETPRODE \(name) \(oldValue?.name ?? "-") -> \(currentProduction?.name ?? "-") " + Thread.callStackSymbols.dropFirst(1).prefix(8).map { String($0.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).first ?? "") }.joined(separator: " < ")) }
-            if let old = oldValue { let w = Int(productionStored); if w > 0 { inProgressConstructions[old.name] = w } else { inProgressConstructions.removeValue(forKey: old.name) } }
-            productionStored = Double(currentProduction.map { inProgressConstructions.removeValue(forKey: $0.name) ?? 0 } ?? 0)
-            workDoneOn = productionStored > 0 ? (currentProduction?.name ?? "") : ""
+            if ProcEnv["SETPROD_CITY"] == name { print("SETPRODE \(name) \(oldValue?.name ?? "-") -> \(currentProduction?.name ?? "-") " + Thread.callStackSymbols.dropFirst(1).prefix(8).map { String($0.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).first ?? "") }.joined(separator: " < ")) }
+            // an entry of 0 stays an entry (addProductionPoints' `if (!containsKey) [name] = 0` with no production, a file's "X":0)
+            if let old = oldValue { let w = Int(productionStored); productionStored = 0; if w > 0 || workDoneOn == old.name { inProgressConstructions[old.name] = w } else { inProgressConstructions.removeValue(forKey: old.name) } }   // stored work parked first, so inProgressPeak never counts it twice
+            let resumed = currentProduction.flatMap { inProgressConstructions.removeValue(forKey: $0.name) }
+            productionStored = Double(resumed ?? 0)
+            workDoneOn = resumed != nil || productionStored > 0 ? (currentProduction?.name ?? "") : ""
             if EvLog.on { EvLog.productionSet(self) }
         }
     }
     @Lenient var convertProductionTo: String = ""   // the perpetual queue entry (Unciv PerpetualConstruction): "Gold" / "Science" / ... or Idle's "Nothing"; "" is none
     @Lenient var demandedResource: String = ""      // luxury the citizens ask for (We Love The King Day)
-    @Lenient var wltkdTurns: Int = 0                // turns of celebration left
-    @Lenient var resourceDemandCooldown: Int = -1   // Unciv CityFlags.ResourceDemand countdown (-1 = not set)
+    @Lenient var wltkdTurns: Int = 0 {              // turns of celebration left
+        didSet { noteFlag("WeLoveTheKing", oldValue > 0, wltkdTurns > 0) }
+    }
+    @Lenient var resourceDemandCooldown: Int = -1 { // Unciv CityFlags.ResourceDemand countdown (-1 = not set)
+        didSet { noteFlag("ResourceDemand", oldValue >= 0, resourceDemandCooldown >= 0) }
+    }
+    /// The order Unciv's City.flagsCountdown (a HashMap: Resistance, WeLoveTheKing, ResourceDemand - ours resistanceTurns,
+    /// wltkdTurns, resourceDemandCooldown) got its flags in, for the walk the export writes (javaInsertionOrder)
+    @Lenient var flagsOrder: [String] = []
+    mutating func noteFlag(_ name: String, _ was: Bool, _ now: Bool) {
+        guard was != now else { return }
+        flagsOrder.removeAll { $0 == name }
+        if now { flagsOrder.append(name) }
+    }
     @Lenient var isOccupied: Bool = false           // conquered and annexed; unhappy until a courthouse
     @Lenient var productionQueue: [Production] = [] // built after the current item, in order
     /// Unciv CityConstructions.freeBuildingsProvidedFromThisCity (GainFreeBuildings), filed under this city's own id.
     /// The civ's own grants (FreeStatBuildings / FreeSpecificBuildings) live on the civ (freeBuildingsOfCities), and
     /// GameState.freeBuildingNames joins the two through the CURRENT owner, as CivConstructions.getFreeBuildingNames does.
-    @Lenient var freeBuildingsProvidedFromThisCity: [String] = []
-    @Lenient var reservedImprovementTile: HexCoord? = nil   // Unciv: the tile a CreatesOneImprovement construction has claimed
+    /// In the order the names went in (a HashSet's bucket order), the last GameInfo.clone's walk first (adoptCloneTables).
+    @Lenient var freeBuildingsProvidedFromThisCity: [String] = [] {
+        didSet { if freeBuildingsProvidedFromThisCity.isEmpty && !oldValue.isEmpty { freeBuildingsFromThisCityCleared = true } }
+    }
+    /// The map was cleared since the last clone (CityConquestFunctions.kt:86 `freeBuildingsProvidedFromThisCity.clear()`):
+    /// a name put in since goes into a new HashSet (addToMapOfSets), a table of 16, not the clone's
+    @Lenient var freeBuildingsFromThisCityCleared: Bool = false
+    /// A save from before the CreatesOneImprovement marker moved onto the tile (as Unciv's): moved there on load, then empty
+    @Lenient var reservedImprovementTile: HexCoord? = nil
     @Lenient var reservedImprovement: String = ""
     @Lenient var originalOwner: Int = -1            // founder, for liberation
     @Lenient var previousOwner: Int = -1            // Unciv City.previousOwner: who held it before the current owner
     @Lenient var currentConstructionIsUserSet: Bool = false   // Unciv CityConstructions.currentConstructionIsUserSet
     @Lenient var isOriginalCapital: Bool = false     // Unciv City.isOriginalCapital: the founder's first city
     @Lenient var acquiredTurn: Int = 0              // turn the current owner got the city (plunder scaling)
-    @Lenient var workDoneOn: String = ""            // construction that already received production (Unciv getWorkDone > 0)
+    /// The current construction when Unciv's inProgressConstructions has an entry for it (productionStored its value): it
+    /// received production, or a file or the game put it there with 0 - the entry a save writes, "X":0 included
+    @Lenient var workDoneOn: String = "" { didSet { if workDoneOn != oldValue { noteInProgressSize() } } }
     @Lenient var avoidGrowth: Bool = false          // Unciv City.avoidGrowth: food is capped at the growth threshold
     @Lenient var shouldReassignPopulation: Bool = false   // Unciv City.shouldReassignPopulation: reassign citizens at the next turn start
     @Lenient var cityFocus: String = "NoFocus"      // Unciv CityFocus name used by citizen auto-assignment
     @Lenient var hasSoldBuildingThisTurn: Bool = false
     @Lenient var attackedThisTurn: Bool = false      // Unciv City.attackedThisTurn (saved): set when the city bombards, cleared in CityTurnManager.startTurn
     @Lenient var manualSpecialists: Bool = false     // Unciv City.manualSpecialists: the player places specialists by hand
-    @Lenient var disabledConstructions: Set<String> = []   // Unciv CityScreenConstructionMenu "Disable in this city"
+    @Lenient var disabledConstructions: Set<String> = [] {   // Unciv CityScreenConstructionMenu "Disable in this city"
+        didSet { disabledConstructionsOrder = javaInsertionOrder(disabledConstructionsOrder, old: oldValue, new: disabledConstructions) }
+    }
+    /// The order disabledConstructions (Unciv City.disabledConstructions, a HashSet, City.kt:90) got its names in - its
+    /// walk's order inside a bucket, which the export writes (javaInsertionOrder)
+    @Lenient var disabledConstructionsOrder: [String] = []
     @Lenient var connectedToCapital: Bool = false   // Unciv CivInfoTransientCache.citiesConnectedToCapital: last known link, for the connected/disconnected notifications
     @Lenient var resourceStockpiles: [String: Int] = [:]   // Unciv City.resourceStockpiles (city-level stockpiled resources)
-    @Lenient var defaultPromotions: [String: SavedUnitPromotions] = [:]   // Unciv City.unitToPromotions: the saved UnitPromotions newly trained units of that name copy
-    @Lenient var useDefaultPromotions: Set<String> = []          // Unciv City.unitShouldUseSavedPromotion
+    @Lenient var defaultPromotions: [String: SavedUnitPromotions] = [:] {   // Unciv City.unitToPromotions: the saved UnitPromotions newly trained units of that name copy
+        didSet { defaultPromotionsOrder = javaInsertionOrder(defaultPromotionsOrder, old: oldValue, new: defaultPromotions) }
+    }
+    @Lenient var useDefaultPromotions: Set<String> = [] {          // Unciv City.unitShouldUseSavedPromotion
+        didSet { useDefaultPromotionsOrder = javaInsertionOrder(useDefaultPromotionsOrder, old: oldValue, new: useDefaultPromotions) }
+    }
+    /// The order unitToPromotions and unitShouldUseSavedPromotion (HashMaps, City.kt) got their unit names in (javaInsertionOrder)
+    @Lenient var defaultPromotionsOrder: [String] = []
+    @Lenient var useDefaultPromotionsOrder: [String] = []
     var isCelebrating: Bool { wltkdTurns > 0 }
     /// Unciv CityConstructions.builtBuildings (the names, a set) - kept in the order the buildings were added.
     var buildings: [String] = []
@@ -116,7 +165,13 @@ struct City: Codable, Identifiable {
     }
     /// Unciv City.workedTiles, a HashSet<HexCoord>: the tiles in the order they went into the set now held - each
     /// City.workTile / stopWorkingTile makes a new one (`withItem` / `withoutItem`) - walked by GameState.workedTilesWalk.
-    var workedTiles: [HexCoord] = []
+    var workedTiles: [HexCoord] = [] { didSet { workedTilesAreLockedTiles = false } }
+    /// Unciv reassignPopulation's `workedTiles = lockedTiles` (City.kt:466) makes the two fields ONE HashSet until
+    /// workedTiles is replaced (workTile / stopWorkingTile's withItem / withoutItem, clearWorkedTiles): meanwhile a
+    /// lockTile / unlockTile changes the worked tiles too - unlocking a tile on the city screen stops working it.
+    /// Any write to workedTiles ends the sharing; lockedTiles' didSet carries its changes over while it lasts.
+    /// Encoded with our own copies (Next Turn's clone, the undo checkpoint), as City.clone shares both sets.
+    @Lenient var workedTilesAreLockedTiles: Bool = false
     /// The table City.workedTiles sits in when it is larger than its size implies (0: the one the size implies).
     @Lenient var workedTilesTable: Int = 0
     /// Unciv City.workTile: `workedTiles = workedTiles.withItem(tile.position)` - the set copied in its walk (`walk`,
@@ -136,7 +191,7 @@ struct City: Codable, Identifiable {
     var health: Int = 200
     var expansionCulture: Double = 0
     var foundedTurn: Int = 0
-    var resistanceTurns: Int = 0
+    var resistanceTurns: Int = 0 { didSet { noteFlag("Resistance", oldValue > 0, resistanceTurns > 0) } }
     var wondersBeingBuilt: Set<String> = []
     var razing: Bool = false
     var isPuppet: Bool = false
@@ -151,6 +206,11 @@ struct City: Codable, Identifiable {
             let added = lockedTiles.subtracting(oldValue)
             if !added.isEmpty { lockedTilesOrder += added.sorted { ($0.q, $0.r) < ($1.q, $1.r) } }
             lockedTilesTable = max(lockedTilesTable, javaHashTableLength(oldValue.count), javaHashTableLength(lockedTiles.count))
+            if workedTilesAreLockedTiles {   // the one shared HashSet (see workedTilesAreLockedTiles)
+                workedTiles = workedTiles.filter { now.contains($0) } + added.sorted { ($0.q, $0.r) < ($1.q, $1.r) }
+                workedTilesTable = lockedTilesTable
+                workedTilesAreLockedTiles = true
+            }
         }
     }
     @Lenient var lockedTilesOrder: [HexCoord] = []
@@ -176,7 +236,11 @@ struct City: Codable, Identifiable {
         let known = religionPressureOrder.filter { religionPressure[$0] != nil }
         return known + religionPressure.keys.filter { !known.contains($0) }.sorted()
     }
-    @Lenient var religionsAtSomePointAdopted: Set<String> = []   // Unciv CityReligionManager.religionsAtSomePointAdopted
+    @Lenient var religionsAtSomePointAdopted: Set<String> = [] {   // Unciv CityReligionManager.religionsAtSomePointAdopted
+        didSet { religionsAdoptedOrder = javaInsertionOrder(religionsAdoptedOrder, old: oldValue, new: religionsAtSomePointAdopted) }
+    }
+    /// The order religionsAtSomePointAdopted (a HashSet, CityReligionManager.kt:23) got its religions in (javaInsertionOrder)
+    @Lenient var religionsAdoptedOrder: [String] = []
     var isHolyCity: Bool = false
     var holyCityOf: String? = nil
     var inquisitorProtected: Bool = false
@@ -200,7 +264,9 @@ struct City: Codable, Identifiable {
         let known = specialistOrder.filter { (specialists[$0] ?? 0) != 0 }
         return known + specialists.keys.filter { (specialists[$0] ?? 0) != 0 && !known.contains($0) }.sorted()
     }
-    var isCapital: Bool { builtBuildingObjects.contains(Names.palace) }   // Unciv: builtBuildingUniqueMap.hasUnique(IndicatesCapital) - the objects, a second copy included
+    /// Unciv City.isCapital (City.kt:228): `builtBuildingUniqueMap.hasUnique(IndicatesCapital)` - any built building
+    /// with the unique, not one named Palace (DeCiv-Redux's capital holds a Bomb Shelter); the objects, a second copy included
+    var isCapital: Bool { let ind = Ruleset.shared.capitalIndicators; return builtBuildingObjects.contains { ind.contains($0) } }
 
     static let maxHealth = 200
 

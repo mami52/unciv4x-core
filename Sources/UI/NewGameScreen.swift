@@ -6,16 +6,26 @@ import SwiftUI
 
 /// Unciv NewGameScreen (portrait layout): "Game Options", "Mods", "Map Options" and "Civilizations" expanders, then "Start game!" and "Reset to defaults".
 struct NewGameScreen: View {
+    /// Unciv 4X's own: what each Civ V difficulty (Difficulties.json) means for the player and the rivals
+    static let difficultyLines: [String: String] = [
+        "Settler": "Easiest. You build at half cost and stay happier; rivals grow and build more slowly.",
+        "Chieftain": "Easy. You build cheaper and stay happier; rivals are a little slower.",
+        "Warlord": "Relaxed. You build slightly cheaper; rivals are slightly slower.",
+        "Prince": "Balanced. No bonuses for you or your rivals.",
+        "King": "Challenging. Rivals grow and build faster and start with an extra unit and tech.",
+        "Emperor": "Hard. Rivals grow and build much faster and start with more units and techs.",
+        "Immortal": "Very hard. Rivals start far ahead and build very fast.",
+        "Deity": "Hardest. Rivals start with an extra Settler and large bonuses. For experts.",
+    ]
     @State var settings: GameSettings
     let onStart: (GameState) -> Void
     let onClose: () -> Void
-    @State private var openGame = true
-    @State private var openMods = false
-    @State private var openMap = true
-    @State private var openCivs = true
-    @State private var openAdvanced = false
     @State private var openMapAdvanced = false
     @State private var busy = false
+    /// Unciv startGameAvoidANRs: `Gdx.input.inputProcessor = null` while getErrorMessage runs - nothing on screen answers,
+    /// and no popup says so
+    @State private var checking = false
+    @State private var askTerms = false
     @State private var error: String? = nil
     @State private var customWidth = 44
     @State private var customHeight = 29
@@ -31,7 +41,7 @@ struct NewGameScreen: View {
     @State private var randomTypes: Set<String> = Set(MapTypeInfo.generatedTypes)
     @State private var randomSizes: Set<String> = Set(NewGameScreen.worldSizeNames)
     @State private var randomResources: Set<String> = Set(NewGameScreen.resourceSettings)
-    @State private var expanderOpen: [String: Bool] = NewGameExpanderMemory.open
+    @State private var expanderOpen: [String: Bool] = ExpanderTabMemory.open
     @State private var mapEntries: [MapFileEntry] = []
     @State private var scenarioEntries: [ScenarioEntry] = []
     @State private var mapCategory: String? = nil
@@ -56,6 +66,17 @@ struct NewGameScreen: View {
     @State private var rulesetBeforeScreen: (base: String, mods: [String])? = nil
     /// A game went out of the screen (onStart): its own ruleset is the active one and stays so
     @State private var gameStarted = false
+    /// Unciv ModCheckboxTable.savedModcheckResult: the text of the last combined mod check that found at least a
+    /// Warning, for "Start game!" to ask about (AcceptModErrorsPopup); cleared by every GameOptionsTable.update
+    @State private var savedModcheckResult: String? = nil
+    /// Unciv GameOptionsTable.baseRulesetHash: the base ruleset update() last ran the mod check for
+    @State private var checkedBaseRuleset: String? = nil
+    /// Unciv AcceptModErrorsPopup open, with the mod check result it shows
+    @State private var acceptModErrors: String? = nil
+    /// The result AcceptModErrorsPopup was opened with: its "Accept" puts it into GameParameters.acceptedModCheckErrors
+    @State private var askedModCheckResult = ""
+    /// Unciv ToastPopups on this screen (showWarnOrErrorToast)
+    @State private var toasts: [ToastItem] = []
 
     init(initial: GameSettings, fromSettings: Bool = false, onStart: @escaping (GameState) -> Void, onClose: @escaping () -> Void) {
         var s = initial
@@ -64,10 +85,8 @@ struct NewGameScreen: View {
         // multiplayer games" - every seat's player ID is wiped, and the shuffle box starts unticked - once per screen
         for i in s.players.indices { s.players[i].playerId = "" }
         s.shufflePlayerOrder = false
-        // Unciv MapOptionsTable: mapParameters.type only ever holds a generated map type or "Custom", so a remembered
-        // "Random Generated" or "Scenario" opens as "Generated" (and only "Custom" keeps a map name)
-        if s.mapMainType == "Random Generated" || s.mapMainType == "Scenario" { s.mapMainType = "Generated" }
-        if s.mapMainType != "Custom" { s.customMap = nil }
+        NewGameScreen.openMapOptions(&s)
+        let shownMapType = s.mapType
         // Unciv MapParameters.seed = System.currentTimeMillis() (fromSettings reseeds): the seed field always shows a seed
         if s.seed == 0 { s.seed = NewGameScreen.freshSeed() }
         s.godMode = false   // Unciv MapOptionsTable init runs updateOnMapTypeChange once
@@ -76,14 +95,50 @@ struct NewGameScreen: View {
         _customWidth = State(initialValue: f.width); _customHeight = State(initialValue: f.height)
         _customRadius = State(initialValue: f.radius)
         _seedText = State(initialValue: NewGameScreen.seedString(s.seed))
-        _generatedMapType = State(initialValue: s.mapType == "Inland Sea" ? "Inner Sea" : s.mapType)
+        _generatedMapType = State(initialValue: shownMapType)
+    }
+    /// Unciv MapOptionsTable's init on the setup it is given: the main type it opens on, the map name it keeps and the
+    /// generated type its box shows (ours keeps that one in `mapType`, see the departure below)
+    static func openMapOptions(_ s: inout GameSettings) {
+        // Unciv MapOptionsTable: mapParameters.type only ever holds a generated map type or "Custom", so a remembered
+        // "Random Generated" or "Scenario" opens as "Generated" (and only "Custom" keeps a map name: the Generated branch
+        // of the init's updateOnMapTypeChange sets `mapParameters.name = ""`, MapOptionsTable.kt:41-43)
+        if s.mapMainType == "Random Generated" || s.mapMainType == "Scenario" { s.mapMainType = "Generated" }
+        // initialMapType is mapParameters.type itself when it is "Custom" (MapOptionsTable.kt:29): a setup an earlier build
+        // or a map file left with that type opens on Custom
+        if s.mapType == "Custom" { s.mapMainType = "Custom" }
+        if s.mapMainType != "Custom" { s.customMap = nil; s.mapParametersName = "" }
+        // Unciv generatedMapOptionsTable's TranslatedSelectBox(mapTypes, mapParameters.type) shows its first entry for a
+        // type the New Game list lacks - "Custom", or the editor's "Empty" - and the init's updateOnMapTypeChange puts the
+        // shown entry into mapParameters.type on "Generated" (MapOptionsTable.kt:41-45, MapParametersTable.kt:207).
+        // Departure (decided 11 October 2026, MIRROR.md): Unciv's Custom branch puts "Custom" itself into the type
+        // (MapOptionsTable.kt:35-36), so a Random Generated chosen next with no box ticked - or a quickstart of that
+        // setup - generates "Custom", which MapLandmassGenerator does not know: a map of land only. Ours keeps the type
+        // the Generated box shows - its first entry here, as Unciv's box shows for "Custom" - on every main type, so
+        // every generated map has its land and water
+        let shownMapType = s.mapMainType == "Custom" || !MapTypeInfo.generatedTypes.contains(s.mapType) ? MapTypeInfo.generatedTypes[0] : s.mapType
+        s.mapType = shownMapType
+    }
+    /// Unciv WorldScreen.openNewGameScreen's GameSetupInfo(gameInfo): gameParameters.clone() and
+    /// gameInfo.tileMap.mapParameters.clone() (GameSetupInfo.kt:17) - the clone keeps the online flag; the game id is the
+    /// game's. A game on a map file plays on the file's own MapParameters (GameStarter.kt:78-81 "Don't override the map
+    /// parameters"), whose type is the one the file was generated with, so MapOptionsTable opens it on "Generated" -
+    /// on "Custom" only when that type is "Custom" (MapOptionsTable.kt:29); ours reopened every such game on its map file.
+    /// The clone carries the file's MapSize and world wrap too: the game's settings took them from the map when it was
+    /// started on the file or imported (GameSettings.takeMapSizeAndWrap, as Unciv's game keeps the file's mapParameters),
+    /// so the clone needs no map of its own
+    static func setupInfo(fromGame settings: GameSettings) -> GameSettings {
+        var s = settings
+        s.seed = 0; s.gameId = nil
+        if s.mapType == "Custom" { s.mapMainType = "Custom" } else if s.mapMainType == "Custom" { s.mapMainType = "Generated" }
+        return s
     }
 
     private var rs: Ruleset { Ruleset.shared }
 
     /// One presented sheet at a time (several .sheet modifiers on a view that carries presentation modifiers lock SwiftUI into a layout loop).
     enum ActiveSheet: Identifiable, Hashable {
-        case nationPicker(Int), nationsPool, options
+        case nationPicker(Int), nationsPool, options, friendPicker(UUID)
         var id: Self { self }
     }
     @State private var activeSheet: ActiveSheet? = nil
@@ -91,6 +146,7 @@ struct NewGameScreen: View {
         // Pickers are drawn as an in-place overlay: a .sheet attached inside this fullScreenCover locks SwiftUI into a layout loop on iOS 26.
         ZStack {
             base
+                .allowsHitTesting(!checking)
             if let which = activeSheet {
                 // Unciv Popup.getBehindClickListener: forbidPopupClickBehindToClose keeps the picker open
                 Color.black.opacity(0.55).ignoresSafeArea().bleedIntoCutout().onTapGesture { if !UserSettings.neverCloseByTapOutside { activeSheet = nil } }
@@ -100,12 +156,19 @@ struct NewGameScreen: View {
                         if i < settings.players.count {
                             NationPickerSheet(current: settings.players[i].chosenCiv, taken: Set(settings.players.enumerated().filter { $0.offset != i }.map { $0.element.chosenCiv }), allowSpectator: settings.players[i].isHuman,
                                           noRandom: settings.randomNumberOfPlayers && !settings.players[i].isHuman) { pick in
+                                // NationPickerPopup.returnSelected: chooseTrack(selectedNation.name, themeOrPeace, setSelectNation)
+                                _ = MusicController.shared.chooseTrack(prefix: pick, suffixes: MusicMood.themeOrPeace, flags: .setSelectNation)
                                 settings.players[i].chosenCiv = pick; activeSheet = nil
                                 updatePlayerPicker()   // Unciv NationPickerPopup.returnSelected: playerPicker.update()
                             } onClose: { activeSheet = nil }
                         }
                     case .nationsPool: RandomNationsPoolSheet(pool: $settings.randomNationsPool, enabled: $settings.enableRandomNationsPool, onClose: { activeSheet = nil })
                     case .options: if let p = picker { OptionPickerSheet(picker: p, onClose: { activeSheet = nil }) }
+                    case .friendPicker(let seat):
+                        FriendSelectionPopup(friends: availableFriends(), onSelect: { id in
+                            if let k = settings.players.firstIndex(where: { $0.id == seat }) { settings.players[k].playerId = id }
+                            updatePlayerPicker()
+                        }, onClose: { activeSheet = nil })
                     }
                 }
                 .padding(.top, 40).padding(.horizontal, 6)
@@ -129,6 +192,16 @@ struct NewGameScreen: View {
             }
         }
         .onAppear {
+            // StoreShots `newgame --newgame-start`: "Start game!" pressed once the screen has settled
+            // (`--newgame-set-user` first: each human seat's "Set current user", as PlayerPickerTable wiped their IDs)
+            if StoreShots.newGameStart && !didAppear {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    if CommandLine.arguments.contains("--newgame-set-user") {
+                        for i in settings.players.indices where settings.players[i].isHuman { settings.players[i].playerId = Multiplayer.userId }
+                    }
+                    StoreShots.log("newgame start online=\(settings.isOnline)"); startGame()
+                }
+            }
             if !didAppear {
                 didAppear = true
                 rulesetBeforeScreen = (Ruleset.currentBaseRuleset, Ruleset.shared.mods)
@@ -136,8 +209,15 @@ struct NewGameScreen: View {
                 // tryUpdateRuleset builds the screen's ruleset from the setup ("must come before playerPickerTable"),
                 // victory types it lacks are dropped (all of its victories when none is left), and PlayerPickerTable's
                 // update fits the seats to it
+                // (a mod no longer installed: RulesetCache.getComplexRuleset leaves it out and ModCheckboxTable's init
+                // - setBaseRuleset's mods.clear(), then the ticked boxes it lists - drops it from the setup, silently)
+                let installed = Set(Ruleset.availableMods())
+                settings.mods = settings.mods.filter { installed.contains($0) }
                 if fromSettings { resetIfInitialModsAreBroken() }
-                tryUpdateRuleset()
+                tryUpdateRuleset(updateUI: false)
+                // GameOptionsTable: baseRulesetHash taken, and its ModCheckboxTable's init runs setBaseRuleset's check
+                checkedBaseRuleset = settings.baseRuleset
+                modCheckOnBaseRuleset()
                 filterVictoryTypes()
                 updatePlayerPicker()
                 setUpMapOptions()
@@ -145,13 +225,15 @@ struct NewGameScreen: View {
         }
         // the screen taken away without its close button (the world screen it was pushed over replaced by the next turn,
         // UncivGame.loadGame's screenStack.clear()) drops its ruleset all the same
-        .onDisappear { restoreRulesetBeforeScreen() }
+        .onDisappear { NewGameExampleMap.cancelBackgroundJobs(); restoreRulesetBeforeScreen() }
+        .overlay { ToastStack(queue: $toasts) }
         .screenShown("new_game")
     }
     /// Unciv NewGameScreen closeButton: `game.popScreen()` drops the screen with its own ruleset, so the rules the running
     /// game plays by never change; ours were the shared ones, so the ruleset from before the screen comes back
     /// (as MapEditorView.closeEditor). Starting a game needs no restore: GameStarter activates the new setup.
     private func close() {
+        NewGameExampleMap.cancelBackgroundJobs()   // Unciv closeButton: mapOptionsTable.cancelBackgroundJobs(), then popScreen
         restoreRulesetBeforeScreen()
         onClose()
     }
@@ -165,31 +247,87 @@ struct NewGameScreen: View {
         onStart(game)
     }
     private var base: some View {
-        // Unciv's NewGameScreen has no title; the sheet's is the button that opens it ("Start new game")
-        ThemedSheet(L("Start new game"), subtitle: nil, onClose: close) {
-            // Unciv landscape NewGameScreen: Game Options | Map Options | Civilizations side by side.
-            let mods = Ruleset.availableMods()
-            HStack(alignment: .top, spacing: 10) {
-                VStack(spacing: 10) {
-                    Expander(L("Game Options"), open: $openGame) { gameOptions }
-                    if !mods.isEmpty { Expander(L("Mods"), open: $openMods) { modsTable(mods) }.comingSoon(alignment: .topTrailing, mods: true, place: "new_game") }
-                }.frame(maxWidth: .infinity)
-                VStack(spacing: 10) { Expander(L("Map Options"), open: $openMap) { mapOptions } }.frame(maxWidth: .infinity)
-                VStack(spacing: 10) { Expander(L("Civilizations"), open: $openCivs) { civilizations } }.frame(maxWidth: .infinity)
-            }
-            if let e = error { Text(e).font(Theme.caption).foregroundStyle(Theme.danger) }
-            HStack(spacing: 8) {
-                // Unciv NewGameScreen: its own "Start game!" button, never disabled - PlayerPickerTable.update's
-                // setRightSideButtonEnabled(isValid) only reaches pickerPane.rightSideButton, which was removed; what
-                // cannot start is told by getErrorMessage (startGame below). Only a start in progress blocks it.
-                Button { startGame() } label: { Label(L("Start game!"), systemImage: "play.fill") }.buttonStyle(ThemedButtonStyle(filled: true))
-                    .disabled(busy)
-                if UserSettings.lastGameSetup != nil {   // Unciv NewGameScreen: the reset button exists only with a remembered setup
-                    Button(L("Reset to defaults")) { confirmReset = true }.buttonStyle(ThemedButtonStyle(compact: true))
-                        .confirmationDialog(L("Are you sure you want to reset all game options to defaults?"), isPresented: $confirmReset, titleVisibility: .visible) { Button(L("Reset to defaults"), role: .destructive) { resetToDefaults() }; Button(L("Cancel"), role: .cancel) {} }   // Unciv NewGameScreen ConfirmPopup
+        // Unciv NewGameScreen is a PickerScreen: no title and no X - the scrolling top table over the fixed bottom table, whose
+        // Close button (closeButton.onActivation: cancelBackgroundJobs, popScreen; BACK) sits at its left, the empty
+        // description in the middle and, at its right, the right side group: "Reset to defaults" (with a remembered setup)
+        // then the GREEN "Start game!" in one row, the right side button removed (NewGameScreen.kt:92-127; PickerPane.kt:49-61)
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            VStack(spacing: 0) {
+                // the screens' shared title bar (11 Nov): the close button here, where it stood at the bottom table's left
+                ScreenHeader(L("Start new game"), onClose: { close() })
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 10) {
+                    // Unciv initLandscape: Game Options | Map Options | Civilizations side by side under their heading labels - not
+                    // expanders, which are its portrait layout - with a thin vertical separator between the headings
+                    // (NewGameScreen.kt:242-261); the mods are the game options table's last part, the "Extension mods" expander
+                    // with the Mods icon (GameOptionsTable.kt:157-158, ModCheckboxTable.kt:103-105)
+                    // Unciv ModCheckboxTable: the extension mods (the base-ruleset ones are in the base ruleset box) that meet the
+                    // base ruleset's requirements; incompatible or unmet ones are disabled
+                    let mods = Ruleset.availableExtensionMods().filter { Ruleset.modMeetsBaseRequirements($0, base: settings.baseRuleset) }
+                    HStack(spacing: 0) {
+                        Text(L("Game Options")).font(Theme.heading(16)).foregroundStyle(Theme.gold).frame(maxWidth: .infinity)
+                        Rectangle().fill(Theme.hairline).frame(width: 1)
+                        Text(L("Map Options")).font(Theme.heading(16)).foregroundStyle(Theme.gold).frame(maxWidth: .infinity)
+                        Rectangle().fill(Theme.hairline).frame(width: 1)
+                        Text(L("Civilizations")).font(Theme.heading(16)).foregroundStyle(Theme.gold).frame(maxWidth: .infinity)
+                    }.fixedSize(horizontal: false, vertical: true).padding(.vertical, 6)
+                    HStack(alignment: .top, spacing: 10) {
+                        VStack(spacing: 10) {
+                            gameOptions
+                            if !mods.isEmpty { ExtensionModsExpander(mods: mods, open: remembered("NewGameExpansionMods", startsOutOpened: true)) { modRow($0) }.comingSoon(alignment: .topTrailing, mods: true, place: "new_game") }
+                        }.frame(maxWidth: .infinity)
+                        mapOptions.frame(maxWidth: .infinity)
+                        civilizations.frame(maxWidth: .infinity)
+                    }
+                    }.padding(14)
                 }
-            }.padding(.top, 6)
-            if busy { HStack { Spacer(); ProgressView().tint(Theme.gold); Text(L("Working...")).font(Theme.caption); Spacer() } }
+                HStack(alignment: .center, spacing: 10) {
+Color.clear.frame(width: 0, height: 0)
+                        .modifier(ActivationKey(key: checking || activeSheet != nil || mapFailure != nil || error != nil || confirmReset || acceptModErrors != nil ? nil : .escape) { close() })   // BACK; none while startGameAvoidANRs checks (`Gdx.input.inputProcessor = null`): ours closed the screen on Esc and the check's Task went on to start the game
+                    Spacer()
+                    if UserSettings.lastGameSetup != nil {   // Unciv NewGameScreen: the reset button exists only with a remembered setup
+                        Button(L("Reset to defaults")) { confirmReset = true }.buttonStyle(ThemedButtonStyle(compact: true))
+                            .confirmPopup(L("Are you sure you want to reset all game options to defaults?"), isPresented: $confirmReset) { Button(L("Cancel"), role: .cancel) {}; Button(L("Reset to defaults"), role: .destructive) { resetToDefaults() } }   // Unciv NewGameScreen ConfirmPopup
+                    }
+                    // Unciv NewGameScreen: its own "Start game!" button (`color = Color.GREEN`), never disabled -
+                    // PlayerPickerTable.update's setRightSideButtonEnabled(isValid) only reaches pickerPane.rightSideButton,
+                    // which was removed; what cannot start is told by getErrorMessage (startGame below)
+                    Button { startGame() } label: { Text(L("Start game!")) }.buttonStyle(ThemedButtonStyle(filled: true))   // GREEN there, our filled key here
+                        .fixedSize()   // a TextButton as wide as its text, not the rest of the bottom table
+                        .disabled(busy)
+                        // Unciv AcceptModErrorsPopup: a ConfirmPopup with no question of its own - the heading-size
+                        // question and the result with its severities coloured (Error RED, Warning GOLD, OK GREEN) -
+                        // "Accept" in the negative style, no closing by a tap behind it
+                        .confirmPopup(L("Are you really sure you want to play with the following known problems?"),
+                                      detail: acceptModErrors.map(NewGameScreen.modErrorsMarkup), clickBehindToClose: false,
+                                      isPresented: Binding(get: { acceptModErrors != nil }, set: { if !$0 { acceptModErrors = nil } })) {
+                            Button(L("Cancel"), role: .cancel) {}
+                            // `action`: gameParameters.acceptedModCheckErrors = modCheckResult, startGameAvoidANRs() again
+                            Button(L("Accept"), role: .destructive) { settings.acceptedModCheckErrors = askedModCheckResult; startGame() }
+                        }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+            }
+            .foregroundStyle(Theme.cream)
+            // Unciv startGameAvoidANRs: getErrorMessage's answer in a Popup with its label and a Close button
+            if let e = error {
+                Color.black.opacity(0.55).ignoresSafeArea().bleedIntoCutout()
+                Panel(highlighted: true) {
+                    VStack(spacing: 10) {
+                        Text(e).font(Theme.body).foregroundStyle(Theme.cream).multilineTextAlignment(.center)
+                        Button(L("Close")) { error = nil }.buttonStyle(ThemedButtonStyle(compact: true))
+                            .modifier(ActivationKey(key: .escape) { error = nil })
+                    }
+                }
+                .frame(maxWidth: 480).padding(20)
+            }
+            // Unciv startNewGame: a Popup with the "Working..." label while the game is made
+            if busy {
+                Color.black.opacity(0.55).ignoresSafeArea().bleedIntoCutout()
+                Panel(highlighted: true) { Text(L("Working...")).font(Theme.body).foregroundStyle(Theme.cream) }
+                    .frame(maxWidth: 480).padding(20)
+            }
         }
     }
 
@@ -198,14 +336,16 @@ struct NewGameScreen: View {
         VStack(alignment: .leading, spacing: 10) {
             // Unciv GameOptionsTable.addBaseRulesetSelectBox
             if Ruleset.baseRulesets.count > 1 {
-                selectRow(L("Base Ruleset"), value: settings.baseRuleset, options: Ruleset.baseRulesets) { chosen in
-                    // Unciv onBaseRulesetSelected: the same choice does nothing; another goes through onChooseMod
-                    guard chosen != settings.baseRuleset else { return }
-                    settings.baseRuleset = chosen
-                    chooseMod(chosen)
-                }.newGameLocked(locked)
+                selectRow(L("Base Ruleset"), value: settings.baseRuleset, options: Ruleset.baseRulesets) { onBaseRulesetSelected($0) }.newGameLocked(locked)
             }
             selectRow(L("Difficulty"), value: settings.difficulty, options: rs.difficulties.map { $0.name }) { settings.difficulty = $0 }.newGameLocked(locked)
+            // Unciv 4X's own: one line on what the chosen Civ V difficulty means (a mod's own difficulties have none)
+            if let d = Self.difficultyLines[settings.difficulty] {
+                VStack(alignment: .leading, spacing: 2) {
+                    if settings.difficulty == "Settler" { Text(L("Recommended for new players")).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.gold) }
+                    Text(L(d)).font(.system(size: 11)).foregroundStyle(Theme.creamDim).fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
             selectRow(L("Game Speed"), value: settings.speed, options: rs.speeds.map { $0.name }) { settings.speed = $0 }.newGameLocked(locked)
             // Unciv GameOptionsTable.addEraSelectBox: "Can only start games from the starting era" hides the choice (first era forced at setup).
             if !rs.modOptionUniques.contains(where: { $0.pattern == "Can only start games from the starting era" }) {
@@ -214,23 +354,42 @@ struct NewGameScreen: View {
             // Unciv addMaxTurnsSlider: only when a chosen victory enablesMaxTurns (a ScoreAfterTimeOut milestone); 100-1500 in
             // steps of 5, snapping within 125 to Unciv's values
             if rs.victories.contains(where: { settings.victoryTypes.contains($0.name) && $0.milestones.contains("Have highest score after max turns") }) {
-                IntSliderRow(title: L("Max Turns"), value: settings.maxTurns, range: 100...1500, step: 5,
+                IntSliderRow(title: L("Max Turns") + ":", value: settings.maxTurns, range: 100...1500, step: 5,
                              snapValues: [100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600, 650, 700, 750, 800, 900, 1000, 1250, 1500], snapThreshold: 125) { settings.maxTurns = $0 }.newGameLocked(locked)
+            }
+            // Unciv GameOptionsTable.init: under Max Turns, in the main table - not in Advanced Settings - the min/max
+            // Civilizations sliders with a random number of them, and the min/max City-States sliders or else the City-States
+            // one (GameOptionsTable.kt:95-105)
+            // Unciv addLinkedMinMaxSliders: nothing when the maximum is below the minimum
+            if settings.randomNumberOfPlayers && numberOfMajorCivs >= 2 {
+                // Unciv addMinMaxPlayersSliders: 2 to numberOfMajorCivs(); the two sliders push each other, min can never exceed max
+                IntSliderRow(title: L("Min number of Civilizations") + ":", value: settings.minNumberOfPlayers, range: Int(2)...Int(numberOfMajorCivs)) { settings.minNumberOfPlayers = $0; if settings.maxNumberOfPlayers < $0 { settings.maxNumberOfPlayers = $0 } }.newGameLocked(locked)
+                IntSliderRow(title: L("Max number of Civilizations") + ":", value: settings.maxNumberOfPlayers, range: Int(2)...Int(numberOfMajorCivs)) { settings.maxNumberOfPlayers = $0; if settings.minNumberOfPlayers > $0 { settings.minNumberOfPlayers = $0 } }.newGameLocked(locked)
+            }
+            if settings.randomNumberOfCityStates {
+                // Unciv addMinMaxCityStatesSliders: 0 to numberOfCityStates(); the two sliders push each other, min can never exceed max
+                IntSliderRow(title: L("Min number of City-States") + ":", value: settings.minNumberOfCityStates, range: Int(0)...Int(numberOfCityStates)) { settings.minNumberOfCityStates = $0; if settings.maxNumberOfCityStates < $0 { settings.maxNumberOfCityStates = $0 } }.newGameLocked(locked)
+                IntSliderRow(title: L("Max number of City-States") + ":", value: settings.maxNumberOfCityStates, range: Int(0)...Int(numberOfCityStates)) { settings.maxNumberOfCityStates = $0; if settings.minNumberOfCityStates > $0 { settings.minNumberOfCityStates = $0 } }.newGameLocked(locked)
             }
             // Unciv addCityStatesSlider: 0 to numberOfCityStates() (the city-states a new game may choose), and no slider
             // when there are none
             if !settings.randomNumberOfCityStates && numberOfCityStates > 0 {
-                IntSliderRow(title: L("City-States"), value: settings.cityStateCount < 0 ? min(6, numberOfCityStates) : settings.cityStateCount, range: Int(0)...Int(numberOfCityStates)) { settings.cityStateCount = $0 }.newGameLocked(locked)
+                IntSliderRow(title: L("City-States") + ":", value: settings.cityStateCount < 0 ? min(6, numberOfCityStates) : settings.cityStateCount, range: Int(0)...Int(numberOfCityStates)) { settings.cityStateCount = $0 }.newGameLocked(locked)
             }
             Text(L("Victory Conditions")).font(Theme.heading(14)).foregroundStyle(Theme.gold)
             // Unciv addVictoryTypeCheckboxes: ticking a victory that enablesMaxTurns rebuilds the table (update)
-            FlowToggles(items: rs.victories.map { v in (L(v.name), settings.victoryTypes.contains(v.name), {
+            FlowToggles(items: rs.selectableVictories.map { v in (L(v.name), settings.victoryTypes.contains(v.name), {
                 if settings.victoryTypes.contains(v.name) { settings.victoryTypes.remove(v.name) } else { settings.victoryTypes.insert(v.name) }
                 if v.milestones.contains("Have highest score after max turns") { rebuildGameOptions() }
             }) }).newGameLocked(locked)
             // Unciv lockTables: "Online Multiplayer" and the online timers are not lockable
             // Unciv addIsOnlineMultiplayerCheckbox: the flag, updatePlayerPickerTable(""), then update()
-            checkbox(L("Online Multiplayer"), settings.isOnline) { settings.isOnline.toggle(); updatePlayerPicker(); rebuildGameOptions() }.comingSoon(place: "new_game")
+            checkbox(L("Online Multiplayer"), settings.isOnline) {
+                // Unciv 4X's own (App Store Guideline 1.2): turning online play on asks the terms of use first
+                if !settings.isOnline && !Moderation.termsAccepted { askTerms = true; return }
+                settings.isOnline.toggle(); updatePlayerPicker(); rebuildGameOptions()
+            }.comingSoon(place: "new_game")
+            .ugcTerms(isPresented: $askTerms, onAccept: { settings.isOnline = true; updatePlayerPicker(); rebuildGameOptions() }, onDecline: {})
             if settings.isOnline {
                 checkbox(L("Allow anyone to spectate"), settings.anyoneCanSpectate) { settings.anyoneCanSpectate.toggle() }.newGameLocked(locked)
                 // Unciv addDurationSelectBox(title, param, 1, 0, 0) / (3, 0, 0) / (3, 0, 0)
@@ -238,7 +397,8 @@ struct NewGameScreen: View {
                 DurationSelectorRow(title: L("Total time to play:"), defaultDays: 3, defaultHours: 0, defaultMinutes: 0, present: presentPicker) { settings.minutesUntilForceResign = $0 }
                 DurationSelectorRow(title: L("Time recovered per turn:"), defaultDays: 3, defaultHours: 0, defaultMinutes: 0, present: presentPicker) { settings.minutesRecoveredPerTurn = $0 }
             }
-            Expander(L("Advanced Settings"), open: $openAdvanced, compact: true) {
+            // GameOptionsTable.kt:122-127: persistenceID "GameOptionsTable.Advanced", opened at first with the random nations pool on
+            Expander(L("Advanced Settings"), open: remembered("GameOptionsTable.Advanced", startsOutOpened: settings.enableRandomNationsPool), compact: true, icon: "Settings") {
                 VStack(alignment: .leading, spacing: 8) {
                     FlowToggles(items: [
                         (L("No City Razing"), settings.noCityRazing, { settings.noCityRazing.toggle() }),
@@ -253,27 +413,17 @@ struct NewGameScreen: View {
                         // Unciv addRandomNationsPoolCheckbox: update() to show the chooser button
                         (L("Set available nations for random pool"), settings.enableRandomNationsPool, { settings.enableRandomNationsPool.toggle(); rebuildGameOptions() }),
                     ]).newGameLocked(locked)
-                    // Unciv addLinkedMinMaxSliders: nothing when the maximum is below the minimum
-                    if settings.randomNumberOfPlayers && numberOfMajorCivs >= 2 {
-                        // Unciv addMinMaxPlayersSliders: 2 to numberOfMajorCivs(); the two sliders push each other, min can never exceed max
-                        IntSliderRow(title: L("Min number of Civilizations"), value: settings.minNumberOfPlayers, range: Int(2)...Int(numberOfMajorCivs)) { settings.minNumberOfPlayers = $0; if settings.maxNumberOfPlayers < $0 { settings.maxNumberOfPlayers = $0 } }.newGameLocked(locked)
-                        IntSliderRow(title: L("Max number of Civilizations"), value: settings.maxNumberOfPlayers, range: Int(2)...Int(numberOfMajorCivs)) { settings.maxNumberOfPlayers = $0; if settings.minNumberOfPlayers > $0 { settings.minNumberOfPlayers = $0 } }.newGameLocked(locked)
-                    }
-                    if settings.randomNumberOfCityStates {
-                        // Unciv addMinMaxCityStatesSliders: 0 to numberOfCityStates(); the two sliders push each other, min can never exceed max
-                        IntSliderRow(title: L("Min number of City-States"), value: settings.minNumberOfCityStates, range: Int(0)...Int(numberOfCityStates)) { settings.minNumberOfCityStates = $0; if settings.maxNumberOfCityStates < $0 { settings.maxNumberOfCityStates = $0 } }.newGameLocked(locked)
-                        IntSliderRow(title: L("Max number of City-States"), value: settings.maxNumberOfCityStates, range: Int(0)...Int(numberOfCityStates)) { settings.maxNumberOfCityStates = $0; if settings.minNumberOfCityStates > $0 { settings.minNumberOfCityStates = $0 } }.newGameLocked(locked)
-                    }
                     if settings.enableRandomNationsPool {
                         Button(L("Select nations")) { activeSheet = .nationsPool }.buttonStyle(ThemedButtonStyle(compact: true))   // Unciv addNationsSelectTextButton
                     }
                     // Unciv addShowCivilizationStatsCheckbox: update() to show the stats boxes
-                    checkbox(L("Show Civilization Stats"), settings.showCivilizationStats) { settings.showCivilizationStats.toggle(); rebuildGameOptions() }.newGameLocked(locked)
+                    checkbox(L("Show Civilization Stats"), settings.showCivilizationStats) { settings.showCivilizationStats.toggle(); settings.showCivilizationStatsSet = true; rebuildGameOptions() }.newGameLocked(locked)
                     if settings.showCivilizationStats {
                         FlowToggles(items: [
-                            (L("Show Demographics"), settings.showDemographics, { settings.showDemographics.toggle() }),
+                            // GameOptionsTable.kt:143-150: Rankings, Charts, Demographics, Restrict, additional types
                             (L("Show Rankings"), settings.showRankings, { settings.showRankings.toggle() }),
                             (L("Show Charts"), settings.showCharts, { settings.showCharts.toggle() }),
+                            (L("Show Demographics"), settings.showDemographics, { settings.showDemographics.toggle() }),
                             (L("Restrict to own civilization"), settings.hideOtherCivilizationStats, { settings.hideOtherCivilizationStats.toggle() }),
                             (L("Show additional stat types"), settings.showAdditionalRankingTypes, { settings.showAdditionalRankingTypes.toggle() }),
                         ]).newGameLocked(locked)
@@ -284,22 +434,91 @@ struct NewGameScreen: View {
         .id(gameOptionsRevision)   // Unciv GameOptionsTable.update: clear() and every widget built again from the parameters
     }
     /// Unciv GameOptionsTable.update
-    private func rebuildGameOptions() { gameOptionsRevision += 1 }
+    /// Unciv GameOptionsTable.update: modCheckboxes.updateSelection() clears savedModcheckResult, and a base ruleset other
+    /// than the one it last saw runs ModCheckboxTable.setBaseRuleset's check (GameOptionsTable.kt:76-85)
+    private func rebuildGameOptions() {
+        savedModcheckResult = nil
+        if settings.baseRuleset != checkedBaseRuleset { checkedBaseRuleset = settings.baseRuleset; modCheckOnBaseRuleset() }
+        gameOptionsRevision += 1
+    }
+    /// Unciv ModCheckboxTable.setBaseRuleset (ModCheckboxTable.kt:84-131): savedModcheckResult cleared, and with any
+    /// extension mod the base ruleset allows, complexModCheckReturnsErrors (:146-156) off the main thread - the base and
+    /// the ticked mods checked as one ruleset (RulesetCache.checkCombinedModLinks); at least a Warning is kept for "Start
+    /// game!" and shown in a toast, anything less clears it
+    private func modCheckOnBaseRuleset() {
+        savedModcheckResult = nil
+        guard Ruleset.availableExtensionMods().contains(where: { Ruleset.modMeetsBaseRequirements($0, base: settings.baseRuleset) }) else { return }
+        RulesetValidator.validateCombinedInBackground(mods: settings.mods, base: settings.baseRuleset) { errors in
+            guard RulesetValidator.isWarnUser(errors) else { savedModcheckResult = nil; return }
+            savedModcheckResult = RulesetValidator.errorText(errors)
+            showWarnOrErrorToast(errors)
+        }
+    }
+    /// Unciv RulesetErrorList.showWarnOrErrorToast (NewGameModCheckHelpers.kt:16-27): with at least a Warning, the other
+    /// toasts closed and a 5-second one with the header for its severity and the check's text
+    private func showWarnOrErrorToast(_ errors: [RulesetError]) {
+        guard RulesetValidator.isWarnUser(errors) else { return }
+        let header = RulesetValidator.finalSeverity(errors) == .Error
+            ? L("The mod combination you selected is «RED»incorrectly defined!«»")
+            : L("{The mod combination you selected «GOLD»has problems«».}\n{You can play it, but «GOLDENROD»don't expect everything to work!«»}")
+        toasts = [ToastItem(text: header + "\n\n" + RulesetValidator.errorText(errors), time: 5000)]
+    }
+    /// Unciv AcceptModErrorsPopup: the check's text with each severity coloured
+    static func modErrorsMarkup(_ result: String) -> String {
+        result.replacingOccurrences(of: "Error:", with: "«RED»Error«»:")
+            .replacingOccurrences(of: "Warning:", with: "«GOLD»Warning«»:")
+            .replacingOccurrences(of: "OK:", with: "«GREEN»OK«»:")
+    }
+    /// Unciv ModCheckboxTable.checkBoxChanged (ModCheckboxTable.kt:159-207), its checks off the main thread: a mod ticked
+    /// is first checked on its own - an Error is shown in a toast and the box goes back; then the base and the mods as
+    /// the box leaves them as one ruleset (complexModCheckReturnsErrors: at least a Warning kept in savedModcheckResult
+    /// and toasted) - an Error puts the box back and clears the result ("we just fixed it"); else
+    /// disableIncompatibleMods and onUpdate(mod) = GameOptionsTable.onChooseMod, whose update() clears the result again.
+    /// Ours changes the selection only once the checks have passed, so putting the box back is leaving it as it was.
+    private func modCheckboxChanged(_ mod: String) {
+        let ticked = !settings.mods.contains(mod)
+        var mods = settings.mods
+        if ticked { mods.append(mod) } else { mods.removeAll { $0 == mod } }
+        RulesetValidator.validateModToggleInBackground(mod: mod, ticked: ticked, mods: mods, base: settings.baseRuleset) { single, combined in
+            if let single { showWarnOrErrorToast(single); return }
+            guard let combined else { return }
+            savedModcheckResult = RulesetValidator.isWarnUser(combined) ? RulesetValidator.errorText(combined) : nil
+            showWarnOrErrorToast(combined)
+            if RulesetValidator.finalSeverity(combined) == .Error { savedModcheckResult = nil; return }
+            settings.mods = Ruleset.pruneModSelection(mods, base: settings.baseRuleset)
+            chooseMod(mod)
+        }
+    }
+    /// Unciv GameOptionsTable.onBaseRulesetSelected (GameOptionsTable.kt:421-446): the same choice does nothing; a base
+    /// ruleset whose own check (`getErrorList()`) has an Error is refused with that check's toast and the box keeps the
+    /// previous one; else it is taken - ModCheckboxTable.setBaseRuleset and onChooseMod - and the whole ruleset is
+    /// checked: with an Error every mod box is unticked (disableAllCheckboxes: the result cleared, onUpdate("-")) and the
+    /// ruleset reloaded; that check's toast at least a Warning
+    private func onBaseRulesetSelected(_ chosen: String) {
+        guard chosen != settings.baseRuleset else { return }
+        let baseErrors = RulesetValidator.validate(base: chosen)
+        if RulesetValidator.finalSeverity(baseErrors) == .Error { showWarnOrErrorToast(baseErrors); return }
+        settings.baseRuleset = chosen
+        chooseMod(chosen)
+        let linkErrors = RulesetValidator.validateCombined(mods: settings.mods, base: chosen)
+        if RulesetValidator.finalSeverity(linkErrors) == .Error {
+            settings.mods = []
+            savedModcheckResult = nil
+            chooseMod("-")   // should match no mod
+            reloadRuleset()
+        }
+        showWarnOrErrorToast(linkErrors)
+    }
     /// The options picker overlay, for rows built outside this view (DurationSelectorRow)
     private func presentPicker(_ p: OptionPicker) { picker = p; activeSheet = .options }
 
-    private func modsTable(_ mods: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // Unciv ModCompatibility: only mods meeting the base requirements are listed; incompatible or unmet ones are disabled.
-            ForEach(mods.filter { Ruleset.modMeetsBaseRequirements($0) }, id: \.self) { m in
-                let selected = settings.mods.contains(m)
-                let allowed = selected || Ruleset.modMeetsAllRequirements(m, selected: settings.mods + [m])
-                // Unciv ModCheckboxTable.checkBoxChanged: the mod goes in or out, disableIncompatibleMods, then
-                // onUpdate(mod) = GameOptionsTable.onChooseMod
-                checkbox(m, selected) { if let i = settings.mods.firstIndex(of: m) { settings.mods.remove(at: i) } else { settings.mods.append(m) }; settings.mods = Ruleset.pruneModSelection(settings.mods); chooseMod(m) }
-                    .disabled(!allowed).opacity(allowed ? 1 : 0.45)
-            }
-        }
+    /// One of ModCheckboxTable's checkboxes: the mod's cleanModName, disabled while it conflicts with the selection.
+    private func modRow(_ m: String) -> some View {
+        let selected = settings.mods.contains(m)
+        let allowed = selected || Ruleset.modMeetsAllRequirements(m, selected: settings.mods + [m], base: settings.baseRuleset)
+        // Unciv ModCheckboxTable.checkBoxChanged
+        return checkbox(ModManagerView.cleanModName(m), selected) { modCheckboxChanged(m) }
+            .disabled(!allowed).opacity(allowed ? 1 : 0.45)
     }
 
     // MARK: Map Options (Unciv MapOptionsTable / MapParametersTable / MapFileSelectTable / ScenarioSelectTable)
@@ -327,7 +546,11 @@ struct NewGameScreen: View {
     /// Unciv MapParametersTable(MapGeneratedMainType.generated)
     @ViewBuilder private var generatedMapTable: some View {
         selectRow(L("Map Shape"), value: settings.mapShape, options: NewGameScreen.mapShapes) { settings.mapShape = $0; applySize() }
-        selectRow(L("Map Generation Type"), value: settings.mapType == "Inland Sea" ? "Inner Sea" : settings.mapType, options: MapTypeInfo.generatedTypes) { settings.mapType = $0; generatedMapType = $0 }
+        // Unciv TranslatedSelectBox(mapTypes, mapParameters.type): `items.firstOrNull { it.value == default } ?: items.first()`
+        // is what the box shows; the parameter keeps its name until a pick (onChange is attached after the box is built)
+        selectRow(L("Map Generation Type"), value: MapTypeInfo.generatedTypes.contains(settings.mapType) ? settings.mapType : MapTypeInfo.generatedTypes[0], options: MapTypeInfo.generatedTypes) { settings.mapType = $0; generatedMapType = $0 }
+        // Unciv MapParametersTable.addMapTypeSelectBox: mapTypeExample, the row after the type box
+        NewGameExampleMap(settings: settings)
         selectRow(L("World Size"), value: settings.mapSizeName, options: NewGameScreen.worldSizeNames + ["Custom"]) { settings.mapSizeName = $0; applySize() }
         if settings.mapSizeName == "Custom" { customSizeTable }
         selectRow(L("Resource Setting"), value: settings.resourceSetting == "Strategic Balance" ? "Default" : settings.resourceSetting, options: NewGameScreen.resourceSettings) { settings.resourceSetting = $0 }
@@ -360,7 +583,7 @@ struct NewGameScreen: View {
     }
     private func sizeField(_ title: String, value: Int, onEdit: @escaping (Int) -> Void) -> some View {
         HStack {
-            Text(title).font(Theme.caption).foregroundStyle(Theme.creamDim)
+            Text(title + ":").font(Theme.caption).foregroundStyle(Theme.creamDim)   // "{Radius}:" / "{Width}:" / "{Height}:" (MapParametersTable.kt:263, 294, 296)
             Spacer()
             NewGameIntField(hint: title, value: value, onEdit: onEdit)
         }
@@ -390,7 +613,7 @@ struct NewGameScreen: View {
             NewGameScreen.flip(&randomResources, v)
             settings.resourceSetting = NewGameScreen.randomPick(randomResources, all: NewGameScreen.resourceSettings) ?? settings.resourceSetting
         }
-        Expander(L("Other Settings"), open: remembered("NewGameOtherSettings"), compact: true) { generatedCheckboxes }
+        Expander(L("Other Settings"), open: remembered("NewGameOtherSettings"), compact: true, icon: "Settings") { generatedCheckboxes }
         mapAdvancedSettings
     }
     /// Unciv MultiCheckboxTable: the boxes in the order of the HashSet they were built from, all ticked at first
@@ -403,20 +626,23 @@ struct NewGameScreen: View {
         }
     }
     /// Unciv ExpanderTab persistenceID: the open state is remembered while the app runs
-    private func remembered(_ id: String) -> Binding<Bool> {
-        Binding(get: { expanderOpen[id] ?? false }, set: { expanderOpen[id] = $0; NewGameExpanderMemory.open[id] = $0 })
+    private func remembered(_ id: String, startsOutOpened: Bool = false) -> Binding<Bool> {
+        Binding(get: { expanderOpen[id] ?? startsOutOpened }, set: { expanderOpen[id] = $0; ExpanderTabMemory.open[id] = $0 })
     }
 
     /// Unciv MapParametersTable.addWrappedCheckBoxes: World Wrap stands with the other checkboxes on every shape and map type.
     private var generatedCheckboxes: some View {
         VStack(alignment: .leading, spacing: 6) {
-            FlowToggles(items: [
-                (L("Strategic Balance"), settings.strategicBalance, { settings.strategicBalance.toggle() }),
-                (L("Legendary Start"), settings.legendaryStart, { settings.legendaryStart.toggle() }),
-                (L("No Ancient Ruins"), !settings.ancientRuins, { settings.ancientRuins.toggle() }),
-                (L("No Natural Wonders"), !settings.naturalWonders, { settings.naturalWonders.toggle() }),
-                (L("World Wrap"), settings.worldWrap, { settings.worldWrap.toggle() }),   // Unciv addWrappedCheckBoxes: on every shape
-            ])
+            // Unciv addWrappedCheckBoxes (not for the map editor): one left-aligned column of boxes, centred in the table
+            // (MapParametersTable.kt:426-433)
+            VStack(alignment: .leading, spacing: 5) {
+                checkbox(L("Strategic Balance"), settings.strategicBalance) { settings.strategicBalance.toggle() }
+                checkbox(L("Legendary Start"), settings.legendaryStart) { settings.legendaryStart.toggle() }
+                checkbox(L("No Ancient Ruins"), !settings.ancientRuins) { settings.ancientRuins.toggle() }
+                checkbox(L("No Natural Wonders"), !settings.naturalWonders) { settings.naturalWonders.toggle() }
+                checkbox(L("World Wrap"), settings.worldWrap) { settings.worldWrap.toggle() }   // on every shape
+            }
+            .frame(maxWidth: .infinity)
             // Unciv addWrappedCheckBoxes: the warning always stands under the checkboxes
             Text(L("World wrap maps are very memory intensive - creating large world wrap maps on Android can lead to crashes!")).font(Theme.small).foregroundStyle(Theme.creamDim)
         }
@@ -425,21 +651,21 @@ struct NewGameScreen: View {
     /// Unciv MapParametersTable.addAdvancedSettings / addAdvancedControls: the seed, then sliders whose step is a
     /// twentieth of the range unless given, and "Reset to defaults"
     private var mapAdvancedSettings: some View {
-        Expander(L("Advanced Settings"), open: $openMapAdvanced, compact: true) {
+        Expander(L("Advanced Settings"), open: $openMapAdvanced, compact: true, icon: "Settings") {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(L("RNG Seed")).font(Theme.caption).foregroundStyle(Theme.creamDim)
                     TextField(L("RNG Seed"), text: $seedText).textFieldStyle(.roundedBorder).keyboardType(.numbersAndPunctuation).font(Theme.caption)
                         .onChange(of: seedText) { _, v in settings.seed = NewGameScreen.parseSeed(v) ?? 0 }
                 }
-                sliderRow(L("Map Elevation"), value: $settings.elevationExponent, range: 0.6...0.8, step: 0.01, format: NewGameScreen.tip2)
-                sliderRow(L("Temperature intensity"), value: $settings.temperatureIntensity, range: 0.4...0.8, step: 0.02, format: NewGameScreen.tip2)
-                sliderRow(L("Temperature shift"), value: $settings.temperatureShift, range: -0.4...0.4, step: 0.1, format: NewGameScreen.tip1)
-                sliderRow(L("Vegetation richness"), value: $settings.vegetationRichness, range: 0...1, step: 0.05, format: NewGameScreen.tip2)
-                sliderRow(L("Rare features richness"), value: $settings.rareFeaturesRichness, range: 0...0.5, step: 0.025, format: NewGameScreen.tip2)
-                IntSliderRow(title: L("Max Coast extension"), value: settings.maxCoastExtension, range: Int(1)...Int(5)) { settings.maxCoastExtension = $0 }
-                IntSliderRow(title: L("Biome size"), value: settings.tilesPerBiomeArea, range: Int(1)...Int(15)) { settings.tilesPerBiomeArea = $0 }
-                sliderRow(L("Water level"), value: $settings.waterThreshold, range: -0.1...0.1, step: 0.01, format: NewGameScreen.tip2)
+                sliderRow(L("Map Elevation"), value: $settings.elevationExponent, range: 0.6...0.8, step: 0.01)
+                sliderRow(L("Temperature intensity"), value: $settings.temperatureIntensity, range: 0.4...0.8, step: 0.02)
+                sliderRow(L("Temperature shift"), value: $settings.temperatureShift, range: -0.4...0.4, step: 0.1)
+                sliderRow(L("Vegetation richness"), value: $settings.vegetationRichness, range: 0...1, step: 0.05)
+                sliderRow(L("Rare features richness"), value: $settings.rareFeaturesRichness, range: 0...0.5, step: 0.025)
+                intSliderRow(L("Max Coast extension"), { settings.maxCoastExtension }, { settings.maxCoastExtension = $0 }, range: 1...5)
+                intSliderRow(L("Biome size"), { settings.tilesPerBiomeArea }, { settings.tilesPerBiomeArea = $0 }, range: 1...15)
+                sliderRow(L("Water level"), value: $settings.waterThreshold, range: -0.1...0.1, step: 0.01)
                 Button(L("Reset to defaults")) { resetMapAdvanced() }.buttonStyle(ThemedButtonStyle(compact: true))
             }
         }
@@ -483,10 +709,41 @@ struct NewGameScreen: View {
         } label: {
             HStack(spacing: 4) { Text(L(scenarioChoice ?? "")).font(Theme.caption.bold()).lineLimit(1); Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)) }
                 .padding(.horizontal, 10).padding(.vertical, 6).background(RoundedRectangle(cornerRadius: 8).fill(Theme.panelDark)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.gold, lineWidth: 1))
-        }.buttonStyle(.plain).frame(maxWidth: .infinity)
+        }.buttonStyle(.uncivPlain).frame(maxWidth: .infinity)
     }
 
     // MARK: Civilizations (Unciv PlayerPickerTable)
+    /// Unciv PlayerPickerTable.getNationTable: the seat's portrait and nation name, which open the nation picker
+    private func playerNationButton(_ i: Int, _ p: PlayerSetup) -> some View {
+        Button { activeSheet = .nationPicker(i) } label: {
+            HStack(spacing: 8) {
+                // getNationPortrait(…, 40f) (PlayerPickerTable.kt:303-306), Theme.stage
+                if p.chosenCiv == "Random" { Text("?").font(Theme.title(18)).foregroundStyle(Theme.gold).frame(width: Theme.stage(40), height: Theme.stage(40)).background(Circle().fill(Theme.panelDark)).overlay(Circle().stroke(Theme.hairline, lineWidth: 1)) }
+                else { NationBadge(nation: rs.nations[p.chosenCiv], size: Theme.stage(40)) }
+                // Unciv getNationTable: `player.chosenCiv.toLabel(hideIcons = true)` - translated
+                Text(verbatim: L(p.chosenCiv)).font(Theme.heading(15)).foregroundStyle(Theme.cream).lineLimit(1).fixedSize()
+            }
+        }.buttonStyle(.uncivPlain)
+        .disabled(locked)   // Unciv PlayerPickerTable: a locked table ignores the nation click
+    }
+    /// Unciv getPlayerTable: the player type button and the remove button
+    @ViewBuilder private func playerSeatButtons(_ i: Int, _ p: PlayerSetup) -> some View {
+        // Unciv updatePlayerTypeButtonEnabled: an AI may always become human; a human spectator, or a human Random
+        // seat while the number of players is random, cannot become AI
+        // only playerType changes, the playerId stays (PlayerPickerTable.kt:223-226)
+        // (16 Nov: the seat's kind with its glyph in the regular button size - as a compact key it was the smallest text of the screen)
+        Button { settings.players[i].isHuman.toggle(); updatePlayerPicker() } label: {
+            HStack(spacing: 5) { Image(systemName: p.isHuman ? "person.fill" : "cpu").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.gold); Text(p.isHuman ? L("Human") : L("AI")).font(.system(size: 14, weight: .semibold)) }
+        }.buttonStyle(ThemedButtonStyle(compact: true))
+            .disabled(p.isHuman && (p.chosenCiv == "Spectator" || (settings.randomNumberOfPlayers && p.chosenCiv == "Random")))
+            .frame(width: 100)   // `playerTable.add(playerTypeTextButton).width(100f)`, the same plain text button for Human and AI (PlayerPickerTable.kt:200-201)
+        if !locked {   // Unciv PlayerPickerTable: no remove button while locked
+            Button { settings.players.remove(at: i); updatePlayerPicker() } label: {
+                // `"-".toLabel(CHARCOAL, 30).surroundWithCircle(40f)` - a dark minus in a white circle, as the "+" below (PlayerPickerTable.kt:229-236)
+                RoundGlyph(systemName: "minus", size: 36)
+            }.buttonStyle(.uncivPlain)
+        }
+    }
     private var civilizations: some View {
         VStack(alignment: .leading, spacing: 8) {
             // Unciv PlayerPickerTable init: the box starts unticked (the flag is cleared once, in init above) and only its
@@ -494,23 +751,11 @@ struct NewGameScreen: View {
             checkbox(L("Shuffle Civ Order at Start"), settings.shufflePlayerOrder) { settings.shufflePlayerOrder.toggle() }
             ForEach(Array(settings.players.enumerated()), id: \.element.id) { i, p in
                 VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Button { activeSheet = .nationPicker(i) } label: {
-                        HStack(spacing: 8) {
-                            if p.chosenCiv == "Random" { Text("?").font(Theme.title(18)).foregroundStyle(Theme.gold).frame(width: 36, height: 36).background(Circle().fill(Theme.panelDark)).overlay(Circle().stroke(Theme.hairline, lineWidth: 1)) }
-                            else { NationBadge(nation: rs.nations[p.chosenCiv], size: 36) }
-                            Text(p.chosenCiv == "Random" ? L("Random") : p.chosenCiv).font(Theme.heading(15)).foregroundStyle(Theme.cream).lineLimit(1)
-                        }
-                    }.buttonStyle(.plain)
-                    .disabled(locked)   // Unciv PlayerPickerTable: a locked table ignores the nation click
-                    Spacer()
-                    // Unciv updatePlayerTypeButtonEnabled: an AI may always become human; a human spectator, or a human Random
-                    // seat while the number of players is random, cannot become AI
-                    Button(p.isHuman ? L("Human") : L("AI")) { settings.players[i].isHuman.toggle(); if !settings.players[i].isHuman { settings.players[i].playerId = "" }; updatePlayerPicker() }.buttonStyle(ThemedButtonStyle(filled: p.isHuman, compact: true))
-                        .disabled(p.isHuman && (p.chosenCiv == "Spectator" || (settings.randomNumberOfPlayers && p.chosenCiv == "Random")))
-                    if !locked {   // Unciv PlayerPickerTable: no remove button while locked
-                        Button { settings.players.remove(at: i); updatePlayerPicker() } label: { Image(systemName: "minus") }.buttonStyle(ThemedButtonStyle(destructive: true, compact: true))
-                    }
+                // The nation (portrait and name) and the seat's buttons side by side while the name fits beside them; in a
+                // narrow column (a third of a landscape phone) the buttons go under the name, which a single row had cut to "Ra…"
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { playerNationButton(i, p); Spacer(minLength: 4); playerSeatButtons(i, p) }
+                    VStack(alignment: .leading, spacing: 6) { playerNationButton(i, p); HStack(spacing: 8) { Spacer(minLength: 0); playerSeatButtons(i, p) } }
                 }
                 // Unciv getPlayerTable: an online game's human seat gets addPlayerTableMultiplayerControls under it
                 if p.isHuman && settings.isOnline {
@@ -520,7 +765,7 @@ struct NewGameScreen: View {
                         .id("\(p.id.uuidString)-\(playerTableRevision)")   // rebuilt with the table: the field shows the stored ID again
                 }
                 }
-                .padding(8).background(RoundedRectangle(cornerRadius: 8).fill(Theme.panelDark.opacity(0.6))).overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.hairline, lineWidth: 1))
+                .padding(8).background(RoundedRectangle(cornerRadius: 8).fill(Theme.panelDark.opacity(0.6)))   // the PlayerTable background alone, no outline (PlayerPickerTable.kt:190-194)
             }
             // Unciv updateRandomNumberLabel, in gold under the players
             if settings.randomNumberOfPlayers {
@@ -540,7 +785,7 @@ struct NewGameScreen: View {
                         } else { settings.players.append(PlayerSetup(chosenCiv: "Spectator", isHuman: true)) }
                     } else { settings.players.append(PlayerSetup()) }
                     updatePlayerPicker()
-                } label: { Image(systemName: "plus").font(.system(size: 18, weight: .bold)).foregroundStyle(Color(white: 0.2)).frame(width: 50, height: 50).background(Circle().fill(Color.white)) }.buttonStyle(.plain)
+                } label: { RoundGlyph(systemName: "plus", size: 44) }.buttonStyle(.uncivPlain)
                 .frame(maxWidth: .infinity)
             }
         }
@@ -630,7 +875,7 @@ struct NewGameScreen: View {
         d.seed = NewGameScreen.freshSeed()
         // the new screen's init: tryUpdateRuleset on the defaults, then every selectable victory of that ruleset
         if d.baseRuleset != settings.baseRuleset || !settings.mods.isEmpty { Ruleset.activate(mods: [], baseRuleset: d.baseRuleset) }
-        d.victoryTypes = Set(rs.victories.map(\.name))
+        d.victoryTypes = Set(rs.selectableVictories.map(\.name))
         settings = d; seedText = NewGameScreen.seedString(d.seed)
         let f = NewGameScreen.customSizeFields(d)
         customRadius = f.radius; customWidth = f.width; customHeight = f.height
@@ -641,15 +886,40 @@ struct NewGameScreen: View {
         mapNations = []; mapHumanPick = nil; nationsFromMapUsed = false
         scenarioChoice = NewGameScreen.javaHashMapFirst(scenarioEntries.map(\.name))
         applySize()
-        updatePlayerPicker(); rebuildGameOptions()   // the new screen's PlayerPickerTable and GameOptionsTable
+        // the new screen's ModCheckboxTable init check (savedModcheckResult starts empty), PlayerPickerTable and GameOptionsTable
+        checkedBaseRuleset = settings.baseRuleset; modCheckOnBaseRuleset()
+        updatePlayerPicker(); rebuildGameOptions()
     }
 
     private func startGame() {
+        NewGameExampleMap.cancelBackgroundJobs()   // Unciv startGameAvoidANRs: mapOptionsTable.cancelBackgroundJobs() first
         error = nil
-        // Unciv NewGameScreen.getErrorMessage, in its order: a human (not only a spectator online), a victory type, the map
+        // Unciv NewGameScreen.getErrorMessage (NewGameScreen.kt:167-216) checks an online game first - the server answers,
+        // every human seat has a valid player ID, and without "Allow anyone to spectate" we must hold one of the seats -
+        // and only then what every game is checked for. Ours checked the human, the victories and the map first, so an
+        // online game without a server connection said "No victory conditions were selected!" where Unciv says "Couldn't
+        // connect to Multiplayer Server!".
+        if settings.isOnline {
+            checking = true
+            let s = settings
+            Task {
+                defer { checking = false }
+                if !(await Multiplayer.isAlive()) { error = L("Couldn't connect to Multiplayer Server!"); return }
+                // `IdChecker.checkAndReturnPlayerUuid(player.playerId)?.playerID?.isUUID()` for every human seat
+                if s.players.contains(where: { $0.isHuman && !IdChecker.isValidPlayerId($0.playerId) }) { error = L("Invalid player ID!"); return }
+                if !s.anyoneCanSpectate && !s.players.contains(where: { $0.playerId == Multiplayer.userId }) { error = L("You are not allowed to spectate!"); return }
+                startCheckedGame()
+            }
+            return
+        }
+        startCheckedGame()
+    }
+    /// Unciv getErrorMessage's checks for every game, in its order - a human (not only a spectator online), a victory
+    /// type, the map - then the game started
+    private func startCheckedGame() {
         if !settings.players.contains(where: { $0.isHuman && !($0.chosenCiv == "Spectator" && settings.isOnline) }) { error = L("No human players selected!"); return }
         if settings.victoryTypes.isEmpty { error = L("No victory conditions were selected!"); return }
-        if settings.mapMainType == "Custom" && settings.customMap == nil { settings.customMap = MapStore.list().first }
+        if settings.mapMainType == "Custom" && settings.customMap == nil { settings.customMap = MapStore.list().first; settings.mapParametersName = settings.customMap ?? "" }
         if settings.mapMainType == "Custom" {
             let map = settings.customMap.flatMap { NewGameScreen.loadMapQuietly($0) }
             Ruleset.activate(mods: settings.mods, baseRuleset: settings.baseRuleset)   // loading an Unciv map activates its own ruleset
@@ -658,6 +928,16 @@ struct NewGameScreen: View {
             if !problems.isEmpty { error = L("Map is incompatible with the chosen ruleset!") + "\n" + problems.map { L($0) }.joined(separator: "\n"); return }
         }
         if let message = fixUndesiredSizes() { error = L(message); return }
+        // Unciv startGameAvoidANRs (NewGameScreen.kt:145-160): with getErrorMessage silent, a saved mod check result is
+        // taken (and cleared) and asked about in AcceptModErrorsPopup, which closes every other popup and toast first;
+        // "Accept" runs startGameAvoidANRs again, "Cancel" leaves the result cleared
+        if let result = savedModcheckResult {
+            savedModcheckResult = nil
+            toasts = []
+            acceptModErrors = result
+            askedModCheckResult = result
+            return
+        }
         if settings.mapMainType == "Scenario" { startScenario(); return }
         if settings.mapSizeName != "Custom" || settings.mapMainType != "Generated" { applySize() }
         busy = true
@@ -668,12 +948,6 @@ struct NewGameScreen: View {
         // (lastGameSetup is written by GameState.newGame once the start succeeded, as Unciv's GameStarter does)
         if s.isOnline {
             Task {
-                // Unciv NewGameScreen.getErrorMessage for an online game: the server answers, every human seat has a valid
-                // player ID, and without "Allow anyone to spectate" we must hold one of the seats
-                if !(await Multiplayer.isAlive()) { error = L("Couldn't connect to Multiplayer Server!"); busy = false; return }
-                // `IdChecker.checkAndReturnPlayerUuid(player.playerId)?.playerID?.isUUID()` for every human seat
-                if s.players.contains(where: { $0.isHuman && !IdChecker.isValidPlayerId($0.playerId) }) { error = L("Invalid player ID!"); busy = false; return }
-                if !s.anyoneCanSpectate && !s.players.contains(where: { $0.playerId == Multiplayer.userId }) { error = L("You are not allowed to spectate!"); busy = false; return }
                 do {
                     var online = s; online.humanPlayers = max(2, online.players.filter { $0.isHuman }.count)
                     let st = try await Multiplayer.create(settings: online)
@@ -689,9 +963,13 @@ struct NewGameScreen: View {
                     start(st)
                 } catch let failure as Multiplayer.GameStartFailure {
                     mapFailure = failure.description; busy = false   // GameStarter threw before anything was uploaded
+                } catch Multiplayer.MPError.rateLimited(let seconds) {
+                    // Unciv NewGameScreen.kt:374-377: FileStorageRateLimitReached - `popup.reuseWith("Server limit reached!
+                    // Please wait for [..] seconds")` (Unciv gets it from Dropbox only; ours from a server refusing /files for
+                    // coming too soon, Multiplayer.FileRateLimit)
+                    self.error = Multiplayer.rateLimitMessage(seconds: seconds); busy = false
                 } catch {
-                    // Unciv: FileStorageRateLimitReached ("Server limit reached! ...") comes only from Dropbox storage; our
-                    // UncivServer upload fails every other way, as "Could not upload game!"
+                    // any other failure: "Could not upload game!" (NewGameScreen.kt:378-382)
                     self.error = L("Could not upload game!"); busy = false
                 }
             }
@@ -726,10 +1004,18 @@ struct NewGameScreen: View {
     /// still free
     private func assignScenarioPlayers(_ st: GameState) {
         let spectators = Set(st.civs.filter { $0.isSpectator }.map(\.id))
+        // `if (gameInfo.currentPlayer == Constants.spectator)`, asked after the players are assigned (the file's currentPlayer)
+        let spectatorHadTheTurn = st.currentHuman.isSpectator
         st.civs.removeAll { $0.isSpectator }
         for i in st.civs.indices {
             st.civs[i].isPlayer = false
             st.civs[i].metCivs.subtract(spectators); st.civs[i].metOrder.removeAll { spectators.contains($0) }
+            // `civ.popupAlerts.removeIf { it.type == AlertType.FirstContact && it.value == Constants.spectator }`
+            st.civs[i].popupAlerts.removeAll { $0.type == .FirstContact && spectators.contains(Int($0.value) ?? -1) }
+        }
+        defer {
+            // "If the Spectator was active when saved, skip it": nextTurn, then turns--
+            if spectatorHadTheTurn { st.currentHumanIndex = 0; st.skipScenarioSpectatorTurn() }
         }
         var pool = st.civs.filter { $0.isMajor }.map(\.nation)
         let players = settings.players.filter { $0.chosenCiv != "Spectator" }
@@ -751,17 +1037,22 @@ struct NewGameScreen: View {
         // Unciv ScenarioSelectTable: the select box starts on the first key of its HashMap
         scenarioChoice = NewGameScreen.javaHashMapFirst(scenarioEntries.map(\.name))
         if settings.mapMainType == "Custom" {
-            if mapEntries.isEmpty { settings.mapMainType = "Generated"; settings.customMap = nil } else { activateCustomMaps() }
+            // initialMapType falls back to "Generated", whose updateOnMapTypeChange takes the type box's shown entry (MapOptionsTable.kt:29, 41-45)
+            if mapEntries.isEmpty { settings.mapMainType = "Generated"; settings.customMap = nil; settings.mapParametersName = ""; settings.mapType = generatedMapType } else { activateCustomMaps() }
         }
     }
     /// Unciv MapOptionsTable.updateOnMapTypeChange
     private func changeMapMainType(_ type: String) {
         settings.mapMainType = type
         switch type {
+        // Custom: Unciv sets `mapParameters.type = MapGeneratedMainType.custom` (MapOptionsTable.kt:36), so a Random
+        // Generated chosen next with no box ticked generates that unknown type, a map of land only. Departure (decided
+        // 11 October 2026, MIRROR.md): ours keeps the generator's type, so that map has its land and water
         case "Custom": activateCustomMaps()
-        case "Scenario": settings.customMap = nil; selectScenario()
-        case "Random Generated": settings.customMap = nil
-        default: settings.customMap = nil; settings.mapType = generatedMapType
+        // every branch but Custom: `mapParameters.name = ""` (MapOptionsTable.kt:42, 48, 53)
+        case "Scenario": settings.customMap = nil; settings.mapParametersName = ""; selectScenario()
+        case "Random Generated": settings.customMap = nil; settings.mapParametersName = ""
+        default: settings.customMap = nil; settings.mapParametersName = ""; settings.mapType = generatedMapType
         }
         settings.godMode = false
         updateTables()
@@ -773,7 +1064,11 @@ struct NewGameScreen: View {
     private func activateCustomMaps() {
         mapEntries = NewGameScreen.loadMapEntries()
         failedMaps = []
-        preselectedMapName = settings.customMap.flatMap { id in mapEntries.first { $0.id == id }?.name }
+        // Unciv `preselectedName = mapParameters.name` (MapFileSelectTable.kt:200): the name the setup carries - an imported
+        // game's on "Custom" too, which has no file of ours chosen (Start new game from it preselected the first map);
+        // a setup from before the name was kept, its chosen file's
+        preselectedMapName = !settings.mapParametersName.isEmpty ? settings.mapParametersName
+            : settings.customMap.flatMap { id in mapEntries.first { $0.id == id }?.name }
         if mapCategory == nil || !mapEntries.contains(where: { $0.category == mapCategory }) { mapCategory = mapEntries.first?.category }
         categoryChanged()
     }
@@ -815,6 +1110,7 @@ struct NewGameScreen: View {
         mapHumanPick = NewGameScreen.distinct(declared.filter { $0.usage == .human }.map(\.nation)).filter { majors.contains($0) }.randomElement()
         nationsFromMapUsed = false
         settings.customMap = entry.id
+        settings.mapParametersName = entry.name   // `mapParameters.name = mapFile.name()` (MapFileSelectTable.kt:300-301)
         updateTables()   // Unciv onFileSelectBoxChange: newGameScreen.updateTables() before the preview
         previewMap = custom?.map
         previewDescription = custom == nil ? "" : info.description
@@ -823,27 +1119,34 @@ struct NewGameScreen: View {
             if let next = mapFiles(in: entry.category).first { selectMapFile(next) }
         }
     }
-    /// Unciv NewGameScreen.tryUpdateRuleset: a base ruleset or mod that cannot be loaded resets them to the defaults
-    @discardableResult private func tryUpdateRuleset() -> Bool {
+    /// Unciv NewGameScreen.tryUpdateRuleset (NewGameScreen.kt:427-455): a base ruleset or mod that cannot be loaded
+    /// resets them to the defaults with a 5-second toast, "«YELLOW»{Your previous options needed to be reset to
+    /// defaults.}«»" and the exception's own text under it (Unciv's UncivShowableException: for a mod not installed
+    /// MissingModsException's "Missing mods: [...]"), not a popup; `updateUI` then runs GameOptionsTable.updateRuleset -
+    /// acceptedModCheckErrors cleared, updateSelection and setBaseRuleset, the mod check again
+    @discardableResult private func tryUpdateRuleset(updateUI: Bool = true) -> Bool {
         let installed = Set(Ruleset.availableMods())
+        var success = true
         if Ruleset.baseRulesets.contains(settings.baseRuleset) && settings.mods.allSatisfy({ installed.contains($0) }) {
             Ruleset.activate(mods: settings.mods, baseRuleset: settings.baseRuleset)
-            return true
+        } else {
+            let missing = settings.mods.filter { !installed.contains($0) }
+            var text = "«YELLOW»" + L("Your previous options needed to be reset to defaults.") + "«»"
+            if !missing.isEmpty { text += "\n\n" + L("Missing mods: [\(missing.prefix(5).joined(separator: ", "))\(missing.count > 5 ? ", ..." : "")]") }
+            toasts.append(ToastItem(text: text, time: 5000))
+            settings.mods = []; settings.baseRuleset = Ruleset.baseRulesetName
+            Ruleset.activate(mods: [], baseRuleset: Ruleset.baseRulesetName)
+            success = false
         }
-        error = L("Your previous options needed to be reset to defaults.")
-        settings.mods = []; settings.baseRuleset = Ruleset.baseRulesetName
-        Ruleset.activate(mods: [], baseRuleset: Ruleset.baseRulesetName)
-        return false
+        if updateUI { settings.acceptedModCheckErrors = ""; modCheckOnBaseRuleset() }
+        return success
     }
-    /// Unciv NewGameScreen.resetIfInitialModsAreBroken (only for a screen opened on the last game setup): a mod
-    /// combination that is broken falls back to Gods & Kings without mods, silently. Unciv asks checkCombinedModLinks
-    /// for Error severity; we have no RulesetErrorList, so "broken" is what our loader can tell - a mod no longer
-    /// installed, or a combination that does not load.
+    /// Unciv NewGameScreen.resetIfInitialModsAreBroken (NewGameScreen.kt:411-418, only for a screen opened on the last
+    /// game setup): when RulesetCache.checkCombinedModLinks of the setup's mods on its base ruleset has an Error, the
+    /// mods are cleared and the base ruleset is Gods & Kings, silently
     private func resetIfInitialModsAreBroken() {
         if settings.mods.isEmpty { return }
-        let installed = Set(Ruleset.availableMods())
-        let base = Ruleset.baseRulesets.contains(settings.baseRuleset) ? settings.baseRuleset : Ruleset.baseRulesetName
-        if settings.mods.allSatisfy({ installed.contains($0) }), (try? Ruleset(named: base, mods: settings.mods)) != nil { return }
+        if RulesetValidator.finalSeverity(RulesetValidator.validateCombined(mods: settings.mods, base: settings.baseRuleset)) != .Error { return }
         settings.mods = []
         settings.baseRuleset = Ruleset.baseRulesetName
     }
@@ -852,7 +1155,7 @@ struct NewGameScreen: View {
     private func filterVictoryTypes() {
         let names = rs.victories.map(\.name)
         settings.victoryTypes = settings.victoryTypes.filter { names.contains($0) }
-        if settings.victoryTypes.isEmpty { settings.victoryTypes = Set(names) }
+        if settings.victoryTypes.isEmpty { settings.victoryTypes = Set(rs.selectableVictories.map(\.name)) }
     }
     /// Unciv GameOptionsTable.numberOfMajorCivs: the major nations without "Will not be chosen for new games"
     private var numberOfMajorCivs: Int { rs.majorNations.filter { !$0.uniques.contains("Will not be chosen for new games") }.count }
@@ -888,6 +1191,7 @@ struct NewGameScreen: View {
     /// civs" - the civilization and city-state counts lowered to what it can supply; then update()
     private func reloadRuleset() {
         Ruleset.activate(mods: settings.mods, baseRuleset: settings.baseRuleset)   // RulesetCache.getComplexRuleset(gameParameters)
+        settings.acceptedModCheckErrors = ""
         filterVictoryTypes()
         let maxMajorCivs = numberOfMajorCivs
         if settings.maxNumberOfPlayers > maxMajorCivs { settings.maxNumberOfPlayers = maxMajorCivs }
@@ -919,12 +1223,7 @@ struct NewGameScreen: View {
     /// Unciv PlayerPickerTable.popupFriendPicker: FriendSelectionPopup over getAvailableFriends; the friend chosen (by
     /// name) gives the seat its ID and the table is updated. update() also runs as the popup opens.
     private func popupFriendPicker(_ seat: UUID) {
-        picker = OptionPicker(title: L("Select friend"), options: availableFriends().map(\.name), selected: "", onPick: { name in
-            guard let friend = UserSettings.friends.first(where: { $0.name == name }), let k = settings.players.firstIndex(where: { $0.id == seat }) else { return }
-            settings.players[k].playerId = friend.id
-            updatePlayerPicker()
-        })
-        activeSheet = .options
+        activeSheet = .friendPicker(seat)
         updatePlayerPicker()
     }
     /// Unciv PlayerPickerTable.getAvailableFriends: the friends list less the friend (getFriendById) of every seat's ID
@@ -962,26 +1261,57 @@ struct NewGameScreen: View {
     }
 
     // MARK: small controls
+    /// the label ends in a colon as Unciv's "{Difficulty}:" / "{Map Shape}:" / "{Map Type}:" … (GameOptionsTable.kt:416-466,
+    /// MapOptionsTable.kt:69, MapParametersTable.kt:145, 220, 247, 351, MapFileSelectTable.kt:87); the picker's title has none
     private func selectRow(_ title: String, value: String, options: [String], onPick: @escaping (String) -> Void) -> some View {
-        HStack {
-            Text(title).font(Theme.heading(14))
-            Spacer()
-            Button { picker = OptionPicker(title: title, options: options, selected: value, onPick: onPick); activeSheet = .options } label: {
-                HStack(spacing: 4) { Text(L(value)).font(Theme.caption.bold()).lineLimit(1); Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)) }
-                    .padding(.horizontal, 10).padding(.vertical, 6).background(RoundedRectangle(cornerRadius: 8).fill(Theme.panelDark)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.gold, lineWidth: 1))
-            }.buttonStyle(.plain)
+        let box = Button { picker = OptionPicker(title: title, options: options, selected: value, onPick: onPick); activeSheet = .options } label: {
+            HStack(spacing: 4) { Text(L(value)).font(Theme.caption.bold()).lineLimit(1).minimumScaleFactor(0.75); Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)) }
+                .padding(.horizontal, 10).padding(.vertical, 6).background(RoundedRectangle(cornerRadius: 8).fill(Theme.panelDark)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.gold, lineWidth: 1))
+        }.buttonStyle(.uncivPlain)
+        // label and box side by side while both fit their column; otherwise the box goes under its label with the column's
+        // whole width, where a third of a landscape phone had wrapped the label and cut the value short ("Civ V - Tanrılar...")
+        return ViewThatFits(in: .horizontal) {
+            HStack { Text(title + ":").font(Theme.heading(14)).lineLimit(1); Spacer(); box }
+            VStack(alignment: .leading, spacing: 4) { Text(title + ":").font(Theme.heading(14)); box.frame(maxWidth: .infinity, alignment: .trailing) }
         }
     }
-    private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double, format: @escaping (Double) -> String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack { Text(title).font(Theme.caption).foregroundStyle(Theme.creamDim); Spacer(); Text(format(value.wrappedValue)).font(Theme.caption.bold()).foregroundStyle(Theme.gold) }
-            EpochsSlider(value: value, range: range, step: step)
-        }
+    /// Unciv MapParametersTable.addAdvancedControls' addSlider: `table.add(text.toLabel()).left()` then
+    /// `table.add(slider).fillX().row()` - the label on the left and the UncivSlider filling the rest of the row
+    /// (MapParametersTable.kt:459-470); the label column as wide as the widest label (a Table's column)
+    private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(Theme.caption).foregroundStyle(Theme.cream).frame(minWidth: 90, alignment: .leading)
+            UncivSliderView(value: value, range: range, step: step)
+        }.padding(.top, 10)   // room for the tip standing on the slider
+    }
+    private func intSliderRow(_ title: String, _ get: @escaping () -> Int, _ set: @escaping (Int) -> Void, range: ClosedRange<Double>) -> some View {
+        sliderRow(title, value: Binding(get: { Double(get()) }, set: { set(Int($0)) }), range: range, step: 1)   // `.apply { stepSize = 1f }`, `it.toInt()`
     }
     private func checkbox(_ title: String, _ on: Bool, _ act: @escaping () -> Void) -> some View {
         Button(action: act) {
             HStack(spacing: 6) { Image(systemName: on ? "checkmark.square.fill" : "square").foregroundStyle(Theme.gold); Text(title).font(Theme.body).foregroundStyle(Theme.cream) }
-        }.buttonStyle(.plain)
+        }.buttonStyle(.uncivPlain)
+    }
+}
+
+/// Unciv ModCheckboxTable.setBaseRuleset's "Extension mods" ExpanderTab (Mods icon, persistenceID "NewGameExpansionMods" -
+/// the new game screen's and the map editor's Mods page share it): no compatible mod, no expander; over ten, a "Search mods"
+/// field first, which keeps the mods whose name contains its text, case ignored (ModCheckboxTable.kt:92-126).
+struct ExtensionModsExpander<Row: View>: View {
+    let mods: [String]   // the compatible ones (ModCompatibility.meetsBaseRequirements), sorted by name
+    @Binding var open: Bool
+    @ViewBuilder var row: (String) -> Row
+    @State private var search = ""
+    var body: some View {
+        Expander(L("Extension mods"), open: $open, compact: true, icon: "Mods") {
+            VStack(alignment: .leading, spacing: 6) {
+                if mods.count > 10 {
+                    TextField(L("Search mods"), text: $search).textFieldStyle(.roundedBorder).font(Theme.body)
+                }
+                let text = search.lowercased()
+                ForEach(mods.filter { text.isEmpty || $0.lowercased().contains(text) }, id: \.self) { row($0) }
+            }
+        }
     }
 }
 
@@ -990,19 +1320,23 @@ struct Expander<Content: View>: View {
     let title: String
     @Binding var open: Bool
     var compact = false
+    /// Unciv ExpanderTab's optional icon before the title (an OtherIcons image unless iconFolder says otherwise)
+    var icon: String? = nil
+    var iconFolder = "OtherIcons"
     @ViewBuilder var content: () -> Content
-    init(_ title: String, open: Binding<Bool>, compact: Bool = false, @ViewBuilder content: @escaping () -> Content) { self.title = title; _open = open; self.compact = compact; self.content = content }
+    init(_ title: String, open: Binding<Bool>, compact: Bool = false, icon: String? = nil, iconFolder: String = "OtherIcons", @ViewBuilder content: @escaping () -> Content) { self.title = title; _open = open; self.compact = compact; self.icon = icon; self.iconFolder = iconFolder; self.content = content }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             // Unciv ExpanderTab: the BackArrow turns from pointing left (closed) to pointing down (open), linearly in 0.2 s
             Button { withAnimation(.linear(duration: 0.2)) { open.toggle() } } label: {
                 HStack {
+                    if let icon { ArtIcon(name: icon, folder: iconFolder, fallback: "gearshape", size: 20) }
                     Text(title).font(compact ? Theme.heading(14) : Theme.heading(16)).foregroundStyle(Theme.gold)
                     Spacer()
                     ArtIcon(name: "BackArrow", folder: "OtherIcons", fallback: "chevron.left", size: 18)
                         .rotationEffect(.degrees(open ? -90 : 0))
                 }
-            }.buttonStyle(.plain)
+            }.buttonStyle(.uncivPlain)
             if open { content() }
         }
         .padding(compact ? 8 : 12)
@@ -1080,14 +1414,14 @@ struct NationPickerSheet: View {
                 roundButton("xmark", Color(red: 0.7, green: 0.13, blue: 0.13)) { onClose() }
                 Button { listMode = listMode == "Icons" ? "List" : "Icons"; UserSettings.nationPickerListMode = listMode } label: {
                     ArtIcon(name: "NationSwap", folder: "OtherIcons", fallback: "square.grid.2x2", size: 34).frame(width: 56, height: 56).background(Circle().fill(Color.black.opacity(0.67)))
-                }.buttonStyle(.plain)
+                }.buttonStyle(.uncivPlain)
             }.padding(14)
         }
         .overlay(alignment: .bottomTrailing) { roundButton("checkmark", .green) { if let key = selected { onPick(key) } }.padding(14) }
         .foregroundStyle(Theme.cream)
     }
     private func roundButton(_ symbol: String, _ color: Color, _ act: @escaping () -> Void) -> some View {
-        Button(action: act) { Image(systemName: symbol).font(.system(size: 22, weight: .bold)).foregroundStyle(color).frame(width: 56, height: 56).background(Circle().fill(Color.black.opacity(0.67))) }.buttonStyle(.plain)
+        Button(action: act) { Image(systemName: symbol).font(.system(size: 22, weight: .bold)).foregroundStyle(color).frame(width: 56, height: 56).background(Circle().fill(Color.black.opacity(0.67))) }.buttonStyle(.uncivPlain)
     }
     @ViewBuilder private func icon(_ key: String, _ rs: Ruleset) -> some View {
         if let n = rs.nations[key] { NationBadge(nation: n, size: 46) }
@@ -1138,17 +1472,17 @@ struct RandomNationsPoolSheet: View {
                     column(L("Available nations"), nations.filter { selected.contains($0.name) }) { selected.remove($0) }
                 }
                 HStack {
-                    Button { onClose() } label: { Image(systemName: "xmark").font(.system(size: 20, weight: .bold)).foregroundStyle(Color(red: 0.7, green: 0.13, blue: 0.13)).frame(width: 50, height: 50).background(Circle().fill(Color.black.opacity(0.67))) }.buttonStyle(.plain)
+                    Button { onClose() } label: { Image(systemName: "xmark").font(.system(size: 20, weight: .bold)).foregroundStyle(Color(red: 0.7, green: 0.13, blue: 0.13)).frame(width: 50, height: 50).background(Circle().fill(Color.black.opacity(0.67))) }.buttonStyle(.uncivPlain)
                     Spacer()
                     Button { selected = Set(nations.map(\.name)).subtracting(selected) } label: {
                         ArtIcon(name: "NationSwap", folder: "OtherIcons", fallback: "arrow.left.arrow.right", size: 34).frame(width: 50, height: 50).background(Circle().fill(Color.black.opacity(0.67)))
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.uncivPlain)
                     Spacer()
                     Button {
                         pool = nations.map(\.name).filter { selected.contains($0) }
                         if pool.isEmpty { enabled = false }
                         onClose()
-                    } label: { Image(systemName: "checkmark").font(.system(size: 20, weight: .bold)).foregroundStyle(Color.green).frame(width: 50, height: 50).background(Circle().fill(Color.black.opacity(0.67))) }.buttonStyle(.plain)
+                    } label: { Image(systemName: "checkmark").font(.system(size: 20, weight: .bold)).foregroundStyle(Color.green).frame(width: 50, height: 50).background(Circle().fill(Color.black.opacity(0.67))) }.buttonStyle(.uncivPlain)
                 }.padding(.horizontal, 20)
             }.padding(12)
         }
@@ -1163,9 +1497,9 @@ struct RandomNationsPoolSheet: View {
                 VStack(spacing: 6) {
                     ForEach(list) { n in
                         Button { tap(n.name) } label: {
-                            HStack(spacing: 8) { NationBadge(nation: n, size: 30); VStack(alignment: .leading, spacing: 1) { Text(L(n.name)).font(Theme.caption.bold()); Text(L(n.leaderName ?? "")).font(Theme.small) }; Spacer() }
+                            HStack(spacing: 8) { NationBadge(nation: n, size: 30); VStack(alignment: .leading, spacing: 1) { Text(verbatim: L(n.name)).font(Theme.caption.bold()); Text(L(n.leaderName ?? "")).font(Theme.small) }; Spacer() }
                                 .padding(6).background(RoundedRectangle(cornerRadius: 8).fill(Theme.fill))
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(.uncivPlain)
                     }
                 }
             }
@@ -1181,13 +1515,18 @@ struct FlowToggles: View {
             ForEach(items.indices, id: \.self) { i in
                 Button { items[i].2() } label: {
                     HStack(spacing: 6) { Image(systemName: items[i].1 ? "checkmark.square.fill" : "square").foregroundStyle(Theme.gold); Text(items[i].0).font(Theme.caption).lineLimit(1).foregroundStyle(Theme.cream) }
-                }.buttonStyle(.plain)
+                }.buttonStyle(.uncivPlain)
             }
         }
     }
 }
 
-/// Slider for integer settings; keeps its own Double state so the binding never round-trips through a transform (which loops SwiftUI's layout).
+/// Unciv GameOptionsTable's sliders (addLinkedMinMaxSliders, addCityStatesSlider, addMaxTurnsSlider; GameOptionsTable.kt:
+/// 334-399): `add("{X}:".toLabel()).left().expandX()` then `add(slider).padTop(10f).row()` - an UncivSlider with its
+/// defaults ("-" / "+" and the value as a permanent tip), `isDisabled = locked`; Max Turns also calls
+/// setSnapToValues(threshold = 125f, ...): a drag snaps before the step's rounding and "-" / "+" walk the snap values
+/// (UncivSliderView). The label goes over the slider when the two do not fit one row. Keeps its own Double state so the
+/// binding never round-trips through a transform (which loops SwiftUI's layout).
 struct IntSliderRow: View {
     let title: String
     let value: Int
@@ -1198,19 +1537,102 @@ struct IntSliderRow: View {
     var snapThreshold: Int = 0
     let onChange: (Int) -> Void
     @State private var local: Double = 0
+    @Environment(\.isEnabled) private var isEnabled
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack { Text(title).font(Theme.caption).foregroundStyle(Theme.creamDim); Spacer(); Text("\(Int(local))").font(Theme.caption.bold()).foregroundStyle(Theme.gold) }
-            EpochsSlider(value: $local, range: Double(range.lowerBound)...Double(max(range.lowerBound, range.upperBound)), step: Double(step))
+        ViewThatFits(in: .horizontal) {
+            // `add(slider).padTop(10f)` (Theme.stage), the slider its own width (UncivSliderView.ownWidth)
+            HStack(spacing: 8) { label; Spacer(minLength: 8); slider.frame(minWidth: UncivSliderView.ownWidth) }.padding(.top, Theme.stage(10))
+            VStack(alignment: .leading, spacing: 2) { label; slider.padding(.top, Theme.stage(10)) }
         }
         .onAppear { local = Double(min(max(value, range.lowerBound), range.upperBound)) }
         // Unciv MapParametersTable "Reset to defaults" sets the sliders' values from outside
         .onChange(of: value) { _, v in if Int(local) != v { local = Double(min(max(v, range.lowerBound), range.upperBound)) } }
-        .onChange(of: local) { _, v in
-            let near = snapValues.filter { abs(Double($0) - v) <= Double(snapThreshold) }.min { abs(Double($0) - v) < abs(Double($1) - v) }
-            if let n = near, Double(n) != v { local = Double(n); return }
-            onChange(Int(v))
+        .onChange(of: local) { _, v in onChange(Int(v)) }   // `it.toInt()`
+    }
+    private var label: some View { Text(title).font(Theme.caption).foregroundStyle(Theme.creamDim).lineLimit(1) }
+    private var slider: some View {
+        UncivSliderView(value: $local, range: Double(range.lowerBound)...Double(max(range.lowerBound, range.upperBound)), step: Double(step),
+                        snapValues: snapValues.map(Double.init), snapThreshold: Double(snapThreshold))
+            .allowsHitTesting(isEnabled)   // slider.isDisabled = locked
+    }
+}
+
+/// Unciv UncivSlider with its defaults (plusMinus = true, tipType = TipType.Permanent; UncivSlider.kt): a "-" circle, the
+/// slider, a "+" circle in one row - padding 5 around the slider and outside the buttons, each button at half alpha and
+/// untouchable at its end of the range (setPlusMinusEnabled) and a step away on a tap - or the next snap value when
+/// there are snap values (addToValue: libGDX's setValue rounds to the step and clamps) - and the value as a LIGHT_GRAY tip standing on the slider's top centre, outside the
+/// row's layout (showTip), formatted by the step (stepChanged: "%.0f" from 0.99, "%.1f" from 0.099, "%.2f" from 0.0099,
+/// else "%.3f") unless `tip` formats it. Its colours are ours.
+struct UncivSliderView: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    var tip: ((Double) -> String)? = nil
+    /// TipType.Auto: the tip shows when the value changes and hides `hideDelay` (3 s) after the last change
+    var autoTip = false
+    /// UncivSlider.setSnapToValues(threshold, values): a drag snaps to them (libGDX Slider.snap) and the "-" / "+"
+    /// buttons walk through them (addToValue)
+    var snapValues: [Double] = []
+    var snapThreshold: Double = 0
+    /// UncivSlider(sound = UncivSound.Slider): a change the knob's drag makes plays it (the ChangeListener, UncivSlider.kt:62,
+    /// 189-202) - nil for the silent ones (the music volume and the pause between tracks, MusicControls.kt:30, 89). A value
+    /// set from outside goes through UncivSlider.value's setter, `blockListener` (:105-110): silent - the map editor's
+    /// brush keys 1-5 and Ctrl+F (MapEditorEditTab.kt:52-56, 132-137) among them; and the "-" / "+" circles click as their
+    /// onClick does and set the value through that setter (addToValue, :161-178, 206-230), so no slider sound with it. Ours
+    /// played the slider sound on every change of the value, those too.
+    var sound: String? = "slider"
+    @State private var tipShown = false
+    @State private var tipGeneration = 0
+    static func tipFormat(_ step: Double) -> String { step > 0.99 ? "%.0f" : step > 0.099 ? "%.1f" : step > 0.0099 ? "%.2f" : "%.3f" }
+    /// UncivSlider's own width (its prefWidth with no minWidth on its cell): the libGDX Slider's 140 at the rule
+    /// (Theme.stage) and around it our "-" / "+" circles, kept at their touch size (Unciv's 20), with the four 5 paddings
+    static let ownWidth: CGFloat = Theme.stage(140) + 2 * (20 + 5 + 5)
+    var body: some View {
+        HStack(spacing: 0) {
+            plusMinus("-", enabled: value > range.lowerBound) { add(-step) }.padding(.leading, 5)
+            // the drag's changes - the only ones that play the slider's sound
+            EpochsSlider(value: Binding(get: { value }, set: { new in
+                guard new != value else { return }
+                value = new
+                if let sound { Audio.shared.play(sound) }
+            }), range: range, step: step, snapValues: snapValues, snapThreshold: snapThreshold)
+                .overlay(alignment: .top) {
+                    // Kotlin's String.format: the JVM's default (the device's) locale, "0,30" on a Turkish device
+                    Text(tip?(value) ?? String(format: Self.tipFormat(step), locale: Locale.current, value))
+                        .font(Theme.small).foregroundStyle(Theme.creamDim).fixedSize()
+                        .alignmentGuide(.top) { $0[.bottom] }
+                        .allowsHitTesting(false)
+                        .opacity(!autoTip || tipShown ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.2), value: tipShown)
+                }
+                .onChange(of: value) { _, _ in
+                    guard autoTip else { return }
+                    tipShown = true; tipGeneration += 1
+                    let generation = tipGeneration
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if tipGeneration == generation { tipShown = false } }
+                }
+                .padding(5)
+            plusMinus("+", enabled: value < range.upperBound) { add(step) }.padding(.trailing, 5)
         }
+    }
+    /// UncivSlider.addToValue (UncivSlider.kt:206-230): without snap values a step away; with them the next (or previous)
+    /// snap value whatever the step - counted from the one closest to the value within the threshold, the first on a tie;
+    /// with none that close "+" goes to the first and "-" nowhere - and nothing past either end of the list. Either way
+    /// through ProgressBar.setValue (rounded to the step, clamped).
+    private func add(_ delta: Double) {
+        guard !snapValues.isEmpty else { value = EpochsSlider.setValue(value + delta, range: range, step: step); return }
+        let index = (EpochsSlider.snapIndex(value, snapValues, snapThreshold) ?? -1) + (delta > 0 ? 1 : delta < 0 ? -1 : 0)
+        guard snapValues.indices.contains(index) else { return }
+        value = EpochsSlider.setValue(snapValues[index], range: range, step: step)
+    }
+    /// `"-".toLabel(Color.WHITE, plusMinusFontSize).surroundWithCircle(plusMinusCircleSize = 20, true, skin color)`
+    private func plusMinus(_ sign: String, enabled: Bool, _ action: @escaping () -> Void) -> some View {
+        Text(sign).font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.cream)
+            .frame(width: 20, height: 20)
+            .background(Circle().fill(Theme.panelDark).opacity(enabled ? 1 : 0.5))
+            .contentShape(Circle())
+            .onTapGesture { if enabled { Audio.shared.playButton(.click); action() } }   // onClick: the Click sound
+            .allowsHitTesting(enabled)
     }
 }
 
@@ -1219,6 +1641,9 @@ struct EpochsSlider: View {
     @Binding var value: Double
     let range: ClosedRange<Double>
     let step: Double
+    /// libGDX Slider.setSnapToValues(threshold, values)
+    var snapValues: [Double] = []
+    var snapThreshold: Double = 0
     var body: some View {
         GeometryReader { geo in
             let w = max(1, geo.size.width - 20)
@@ -1232,12 +1657,34 @@ struct EpochsSlider: View {
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { g in
                 let f = min(1, max(0, (g.location.x - 10) / w))
-                var v = range.lowerBound + f * span
-                if step > 0 { v = (v / step).rounded() * step }
-                value = min(range.upperBound, max(range.lowerBound, v))
+                value = Self.dragValue(range.lowerBound + f * span, range: range, step: step, snapValues: snapValues, snapThreshold: snapThreshold)
             })
         }
         .frame(height: 24)
+    }
+    /// libGDX Slider.calculatePositionAndValue: `value = snap(value)` first (unless Shift is held), then setValue - the
+    /// snap goes before the step's rounding, so a raw 11.2 snaps to 12 where rounding first would give 11 and then 10
+    static func dragValue(_ raw: Double, range: ClosedRange<Double>, step: Double, snapValues: [Double] = [], snapThreshold: Double = 0) -> Double {
+        var v = raw
+        if let i = snapIndex(v, snapValues, snapThreshold) { v = snapValues[i] }
+        return setValue(v, range: range, step: step)
+    }
+    /// libGDX ProgressBar.setValue: `clamp(round(value))`, round being `Math.round(value / stepSize) * stepSize`
+    static func setValue(_ value: Double, range: ClosedRange<Double>, step: Double) -> Double {
+        var v = value
+        if step > 0 { v = (v / step).rounded() * step }
+        return min(range.upperBound, max(range.lowerBound, v))
+    }
+    /// libGDX Slider.snap's search, which UncivSlider.addToValue repeats: the index of the snap value closest to `value`
+    /// within the threshold, the first on a tie (`diff < bestDiff`), in Float as libGDX's; nil when none is that close
+    static func snapIndex(_ value: Double, _ snapValues: [Double], _ threshold: Double) -> Int? {
+        let v = Float(value), t = Float(threshold)
+        var bestDiff: Float = -1, bestIndex: Int? = nil
+        for (i, s) in snapValues.enumerated() {
+            let diff = abs(v - Float(s))
+            if diff <= t && (bestIndex == nil || diff < bestDiff) { bestDiff = diff; bestIndex = i }
+        }
+        return bestIndex
     }
 }
 
@@ -1273,11 +1720,6 @@ extension NewGameScreen {
     static let worldSizeNames = MapSizePreset.allCases.map { $0.rawValue } + ["Auto"]
     /// Unciv MapResourceSetting.activeLabels()
     static let resourceSettings = ["Sparse", "Default", "Abundant"]
-    /// Unciv UncivSlider tip format: two decimals for a step under 0.1, one for a step under 1 - Kotlin's String.format,
-    /// i.e. the JVM's default (the device's) locale, "0,30" on a Turkish device
-    static let tip2: (Double) -> String = { String(format: "%.2f", locale: Locale.current, $0) }
-    static let tip1: (Double) -> String = { String(format: "%.1f", locale: Locale.current, $0) }
-
     /// Unciv MapParameters.reseed: System.currentTimeMillis()
     static func freshSeed() -> UInt64 { UInt64(Date().timeIntervalSince1970 * 1000) }
     /// Unciv's "RNG Seed" field (UncivTextField.Numeric(integerOnly = true)): it takes digits and the number format's
@@ -1385,13 +1827,13 @@ extension NewGameScreen {
     }
 
     /// Unciv MapFileSelectTable.getMapFilesSequence: the saved maps and every installed mod's maps, newest first. A mod
-    /// map's category is its mod; a saved map's is its base ruleset - ours do not record one, so Unciv's
-    /// MapParameters default (Gods & Kings)
+    /// map's category is its mod; a saved map's is its own `mapPreview.mapParameters.baseRuleset` (MapWrapper.getCategoryName,
+    /// MapFileSelectTable.kt:70-74) - a map saved on Vanilla is listed under Vanilla
     static func loadMapEntries() -> [MapFileEntry] {
         var out: [MapFileEntry] = []
         for name in MapStore.list() {
             let url = MapStore.directory.appendingPathComponent("\(name).json")
-            out.append(MapFileEntry(id: name, name: name, category: Ruleset.baseRulesetName, url: url, modified: modificationDate(url)))
+            out.append(MapFileEntry(id: name, name: name, category: MapStore.baseRuleset(name: name), url: url, modified: modificationDate(url)))
         }
         for id in MapStore.modMaps(mods: Ruleset.availableMods()) {
             let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
@@ -1500,9 +1942,12 @@ struct ScenarioEntry: Equatable {
 }
 private struct NewGameScenarioPeek: Decodable { let settings: GameSettings }
 
-/// Unciv ExpanderTab.persistedStates: open states of the expanders with a persistenceID, kept while the app runs.
-enum NewGameExpanderMemory {
+/// Unciv ExpanderTab.persistedStates: open states of the expanders with a persistenceID, kept while the app runs - "for
+/// the duration of one app run", a companion-object HashMap never written to the settings (ExpanderTab.kt:36, 61, 83, 133)
+enum ExpanderTabMemory {
     nonisolated(unsafe) static var open: [String: Bool] = [:]
+    /// `isOpen = persistedStates[persistenceID] ?: startsOutOpened`
+    static func isOpen(_ id: String, startsOutOpened: Bool) -> Bool { open[id] ?? startsOutOpened }
 }
 
 extension View {
@@ -1527,6 +1972,106 @@ struct NewGameIntField: View {
             .onChange(of: value) { _, v in
                 if (Int32(text.trimmingCharacters(in: .whitespaces)).map { Int($0) } ?? 0) != v { text = String(v) }
             }
+    }
+}
+
+/// Unciv FriendSelectionPopup (PlayerPickerTable.kt:366-408) with its FriendPickerList: a popup 700 wide, between half
+/// and four fifths of the screen high, holding a PickerPane - the friends available (getAvailableFriends) as one plain
+/// text button each, their names untranslated, 5 apart with 10 above and below the list; under the pane's divider
+/// "Close" at the left and the right-side button, disabled with "Select friend" until a name is tapped, then
+/// "Select [name]". A tap marks nothing in the list; the right-side button closes the popup and gives the seat the ID
+/// of the first friend of that name (FriendList.getFriendByName). A tap behind it closes it (clickBehindToClose).
+struct FriendSelectionPopup: View {
+    let friends: [(name: String, id: String)]
+    let onSelect: (String) -> Void
+    let onClose: () -> Void
+    @State private var selectedName: String? = nil
+    var body: some View {
+        GeometryReader { g in
+            Panel(padding: 0) {
+                VStack(spacing: 0) {
+                    ScrollView {
+                        VStack(spacing: 5) {
+                            ForEach(Array(friends.enumerated()), id: \.offset) { _, f in
+                                Button(f.name) { selectedName = f.name }.buttonStyle(ThemedButtonStyle(compact: true))
+                            }
+                        }
+                        .padding(.vertical, 10).frame(maxWidth: .infinity)
+                    }
+                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                    HStack {
+                        Button(L("Close")) { onClose() }.buttonStyle(ThemedButtonStyle(compact: true)).modifier(ActivationKey(key: .escape) { onClose() })
+                        Spacer()
+                        Button(selectedName.map { L("Select [\($0)]") } ?? L("Select friend")) {
+                            onClose()
+                            if let name = selectedName, let id = UserSettings.friends.first(where: { $0.name == name })?.id { onSelect(id) }
+                        }
+                        .buttonStyle(ThemedButtonStyle(filled: true, compact: true)).disabled(selectedName == nil)
+                    }
+                    .padding(10)
+                }
+            }
+            .frame(maxWidth: min(700, g.size.width - 12))
+            .frame(minHeight: g.size.height * 0.5, maxHeight: g.size.height * 0.8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+/// Unciv MapParametersTable.generateExampleMap: whenever the shape, the generation type, the world size or an advanced
+/// slider changes (and when the table is built), the previous job is cancelled and a map is generated in the background
+/// from a copy of the parameters with seed 0 (a fresh seed each time) and no mirroring, for the default GameParameters
+/// (four major civs, six city-states, for an Auto size); the newest result replaces the preview, "Example map" over its
+/// top centre, 10 below the edge. Our generator places no ruins for it - they need a game around the map, and the
+/// preview shows terrain alone. cancelBackgroundJobs (the screen closed or a game started) drops a job still queued or
+/// running: its result is never shown (Unciv's job.cancel() - MapGenerator(ruleset) has no scope to stop in, so the
+/// map is made and thrown away - and its `exampleMapGeneration++`). Unciv keeps the table, preview included, while
+/// another map type is chosen; coming back to "Generated" shows that preview again, not a new map.
+struct NewGameExampleMap: View {
+    let settings: GameSettings
+    @State private var map: GameMap? = nil
+    nonisolated(unsafe) private static var latest = 0
+    /// the preview the table holds and the parameters it was made for, for this screen
+    nonisolated(unsafe) private static var shown: (trigger: String, map: GameMap)? = nil
+    /// Unciv MapParametersTable.cancelBackgroundJobs
+    static func cancelBackgroundJobs() { latest += 1; shown = nil }
+    private static let queue = DispatchQueue(label: "Generate example map", qos: .userInitiated)
+    private var trigger: String {
+        let s = settings
+        return "\(s.mapShape)|\(s.mapType)|\(s.mapSizeName)|\(s.elevationExponent)|\(s.temperatureIntensity)|\(s.temperatureShift)|\(s.vegetationRichness)|\(s.rareFeaturesRichness)|\(s.maxCoastExtension)|\(s.tilesPerBiomeArea)|\(s.waterThreshold)"
+    }
+    var body: some View {
+        Group {
+            if let m = map {
+                NewGameMapPreview(map: m, side: 250)
+                    .overlay(alignment: .top) { Text(L("Example map")).font(Theme.caption).foregroundStyle(Theme.cream).padding(.top, 10) }
+                    .frame(maxWidth: .infinity)
+            } else {
+                Color.clear.frame(height: 1)   // an empty view would never see the change
+            }
+        }
+        .onChange(of: trigger, initial: true) { _, _ in generate() }
+    }
+    private func generate() {
+        let trigger = self.trigger
+        if map == nil, let kept = Self.shown, kept.trigger == trigger { map = kept.map; return }   // the table built earlier
+        Self.latest += 1
+        let generation = Self.latest
+        var s = settings
+        s.seed = NewGameScreen.freshSeed(); s.mirroring = "None"
+        HexCoord.isolatingWrapWidth(on: Self.queue, {
+            guard generation == Self.latest else { return nil as GameMap? }   // cancelled by a newer job before it started
+            var gen = MapGenerator(seed: s.seed)
+            gen.mapType = s.mapType; gen.wrapX = s.worldWrap
+            gen.configure(s)
+            gen.placeRuinsEnabled = false
+            guard let size = try? GameState.uncivMapSize(&s, majorCivs: 4, cityStates: 6) else { return nil }
+            gen.mapSize = size
+            return try? gen.generate(width: s.mapWidth, height: s.mapHeight)
+        }, done: { result in
+            guard generation == Self.latest, let result else { return }
+            map = result; Self.shown = (trigger, result)
+        })
     }
 }
 
@@ -1570,22 +2115,28 @@ struct DurationSelectorRow: View {
     @State private var minute: Int
     init(title: String, defaultDays: Int, defaultHours: Int, defaultMinutes: Int, present: @escaping (OptionPicker) -> Void, onChange: @escaping (Int) -> Void) {
         self.title = title; self.present = present; self.onChange = onChange
-        // Unciv createTimeCell: `timeBox.selected = "$initialValue$suffix"` (libGDX selects the first item for a value it lacks)
+        // Unciv createTimeCell: `timeBox.selectedIndex = intValues.indexOf(initialValue)` (5.0.1, c98c2c94c; every default is in its list)
         _day = State(initialValue: Self.dayValues.firstIndex(of: defaultDays) ?? 0)
         _hour = State(initialValue: Self.hourValues.firstIndex(of: defaultHours) ?? 0)
         _minute = State(initialValue: Self.minuteValues.firstIndex(of: defaultMinutes) ?? 0)
     }
     var body: some View {
-        HStack(spacing: 6) {
+        // Unciv 5.0.1 (c98c2c94c): the title on a row of its own (`colspan(3).left().row()`), the three boxes under it -
+        // their items are whole translated phrases now ("[3] Days"), too wide to share the title's row
+        VStack(alignment: .leading, spacing: 4) {
             Text(title).font(Theme.caption).foregroundStyle(Theme.creamDim)
-            Spacer()
-            box(Self.dayValues, "d", day) { select(day: $0, hour: hour, minute: minute) }
-            box(Self.hourValues, "h", hour) { select(day: day, hour: $0, minute: minute) }
-            box(Self.minuteValues, "m", minute) { select(day: day, hour: hour, minute: $0) }
+            HStack(spacing: 6) {
+                box(Self.dayValues, "Days", day) { select(day: $0, hour: hour, minute: minute) }
+                box(Self.hourValues, "Hours", hour) { select(day: day, hour: $0, minute: minute) }
+                box(Self.minuteValues, "Minutes", minute) { select(day: day, hour: hour, minute: $0) }
+                Spacer(minLength: 0)
+            }
         }
     }
-    private func box(_ values: [Int], _ suffix: String, _ selected: Int, onSelect: @escaping (Int) -> Void) -> some View {
-        let labels = values.map { "\($0)\(suffix)" }
+    /// Unciv 5.0.1 (c98c2c94c) createTimeCell: each item is `"[${intValues[it]}] $unit".tr()` - "[amount] Days",
+    /// "[amount] Hours", "[amount] Minutes" in the player's language (was the bare "3d" / "0h" / "5m")
+    private func box(_ values: [Int], _ unit: String, _ selected: Int, onSelect: @escaping (Int) -> Void) -> some View {
+        let labels = values.map { "[\($0)] \(unit)" }   // translated where shown: here and by the picker's rows (L)
         return Button {
             present(OptionPicker(title: title, options: labels, selected: labels[selected], onPick: { pick in
                 // libGDX SelectBox: a change event only when the selection changes
@@ -1593,9 +2144,9 @@ struct DurationSelectorRow: View {
                 onSelect(i)
             }))
         } label: {
-            HStack(spacing: 3) { Text(labels[selected]).font(Theme.caption.bold()).lineLimit(1); Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)) }
+            HStack(spacing: 3) { Text(L(labels[selected])).font(Theme.caption.bold()).lineLimit(1); Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)) }
                 .padding(.horizontal, 8).padding(.vertical, 5).background(RoundedRectangle(cornerRadius: 8).fill(Theme.panelDark)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.gold, lineWidth: 1))
-        }.buttonStyle(.plain)
+        }.buttonStyle(.uncivPlain)
     }
     /// Unciv DurationSelector box.onChange: preventNullTime, then updateGameParameter
     private func select(day d: Int, hour h: Int, minute m: Int) {
@@ -1641,5 +2192,13 @@ struct PlayerIdControls: View {
             playerId = text.trimmingCharacters(in: .whitespacesAndNewlines)
             valid = true
         } else { valid = false }
+    }
+}
+
+extension Ruleset {
+    /// Unciv Ruleset.selectableVictories: the victories offered as checkboxes in the new game options, and enabled by the
+    /// "all victories" default - those without "Will not be chosen for new games"
+    var selectableVictories: [VictoryDef] {
+        victories.filter { v in !v.uniques.contains { Unique($0).pattern == "Will not be chosen for new games" } }
     }
 }

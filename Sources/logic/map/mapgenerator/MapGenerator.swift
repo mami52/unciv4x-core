@@ -81,8 +81,9 @@ struct TerrainOccursRange {
     var occursInGroups: Bool { terrain.uniques.contains("Occurs in groups around high elevations") }
     var hasVegetation: Bool { terrain.uniques.contains("Vegetation") }
     var isRough: Bool { terrain.isRough }
-    var isFreshwater: Bool { terrain.uniques.contains("Fresh water") }
-    var isCoast: Bool { terrain.uniques.contains("Coastal Water") }
+    var isFreshwater: Bool { terrain.isFreshwater }
+    /// Unciv Terrain.isCoast: salt water with "Coastal Water" - or named "Coast" (a mod's Coast without the unique, RekMOD's)
+    var isCoast: Bool { terrain.isCoast }
     var isOcean: Bool { terrain.isOcean }
     var rareFeature: Bool { terrain.uniques.contains("Rare feature") }
 
@@ -108,8 +109,12 @@ struct TerrainOccursRange {
 struct MapGenerator {
     var rng: SeededRandom
     let rs: Ruleset
-    init(seed: UInt64) {
-        rng = SeededRandom(seed: seed); rs = Ruleset.shared; buildTerrainConditions()
+    init(seed: UInt64) { self.init(seed: seed, ruleset: Ruleset.shared) }
+    /// Unciv `MapGenerator(ruleset)` on a ruleset other than the shared one - the map editor's example map is made in
+    /// RulesetCache.getVanillaRuleset() (MapParametersTable.generateExampleMap). The tiles' own lookups stay on the
+    /// shared ruleset; both base rulesets have the same base terrains and features.
+    init(seed: UInt64, ruleset: Ruleset) {
+        rng = SeededRandom(seed: seed); rs = ruleset; buildTerrainConditions()
         // Unciv MapLandmassGenerator.getInitializationTerrain: the first naturally generating terrain of each type
         let natural = rs.terrainOrder.compactMap { rs.terrains[$0] }.filter { !$0.uniques.contains("Doesn't generate naturally") }
         landTerrainName = natural.first { $0.type == .land }?.name ?? "Grassland"
@@ -149,15 +154,6 @@ struct MapGenerator {
         waterThreshold = MapGenerator.uncivFloat(s.waterThreshold)
         maxCoastExtension = s.maxCoastExtension; tilesPerBiomeArea = s.tilesPerBiomeArea
         resourceRichness = 0.1   // Unciv MapParameters.resourceRichness default; Unciv has no legacy climate presets
-        mapType = MapGenerator.canonicalType(mapType)
-    }
-    static func canonicalType(_ t: String) -> String {
-        switch t {
-        case "Inland Sea": return "Inner Sea"
-        case "Continents": return "Two Continents"
-        case "Smoothed Random", "Default": return "Perlin"
-        default: return t
-        }
     }
 
     // MARK: terrain conditions (Unciv terrainConditions / baseTerrainPicker / terrainFeaturePicker)
@@ -261,9 +257,9 @@ struct MapGenerator {
         getNoise(i, seed, nOctaves: nOctaves, persistence: persistence, lacunarity: lacunarity, scale: scale, ridged: true)
     }
 
-    /// Kotlin'in `baseTerrainsToChosenTiles` alani bir java.util.HashMap: anahtar sirasi ekleme
-    /// sirasi degil, kova sirasidir ve `sortedBy` kararli oldugu icin her esitlikte bu sira belirler.
-    /// 16 kova (varsayilan kapasite, <= 12 anahtar icin buyume yok), kova icinde ekleme sirasi.
+    /// Kotlin's `baseTerrainsToChosenTiles` field is a java.util.HashMap: its key order is bucket order, not
+    /// insertion order, and since `sortedBy` is stable that order decides every tie.
+    /// 16 buckets (the default capacity, no growth for <= 12 keys), insertion order inside a bucket.
     private static func javaHashMapKeyOrder(_ keys: [String]) -> [String] {
         var buckets = [[String]](repeating: [], count: 16)
         for k in keys {
@@ -294,7 +290,7 @@ struct MapGenerator {
             var counts: [String: Int] = [:]
             for k in order { counts[k] = 0 }
             for _ in 0..<number {
-                // Kotlin: entries.sortedBy { it.value } - kararli siralama, esitlikte hash sirasi kalir
+                // Kotlin: entries.sortedBy { it.value } - a stable sort, ties keep hash order
                 let keys = hashOrder.enumerated().sorted { a, b in
                     let ca = counts[a.element] ?? 0, cb = counts[b.element] ?? 0
                     return ca != cb ? ca < cb : a.offset < b.offset
@@ -355,7 +351,7 @@ struct MapGenerator {
     /// Tiles are copied in place in Unciv's tileList order (column, then row), rivers edge by edge.
     mutating func mirror(_ map: inout GameMap) {
         guard mirroring != "None" else { return }
-        let frame = UncivSave.Frame.forExport(width: map.width, height: map.height)
+        let frame = UncivSave.Frame.forMap(map)
         func unciv(_ c: HexCoord) -> (x: Int, y: Int) { frame.unciv(col: c.offsetCol, row: c.offsetRow) }
         func tileAt(_ x: Int, _ y: Int) -> HexCoord? {   // Unciv TileMap.getIfTileExistsOrNull (wrapping handled by GameMap.normalize)
             let o = frame.ours(x: x, y: y)
@@ -364,15 +360,17 @@ struct MapGenerator {
         }
         func mirrorTile(_ c: HexCoord) -> HexCoord? {
             let (x, y) = unciv(c)
-            let row = (x + y) / 2, column = y - x   // HexMath.getRow / getColumn (Kotlin integer division)
+            // Unciv 4.22.14 (b74b8179f): `rowSum = x + y` instead of getRow()'s truncated (x+y)/2 - which put x+y = -1, 0, 1
+            // in row 0 and left mirror pairs unmirrored; `column = getColumn()` = y - x. Axis tiles have rowSum/column 0.
+            let rowSum = x + y, column = y - x
             switch mirroring {
-            case "Top-bottom": return row <= 0 ? nil : tileAt(-y, -x)
+            case "Top-bottom": return rowSum <= 0 ? nil : tileAt(-y, -x)
             case "Left-right": return column <= 0 ? nil : tileAt(y, x)
-            case "Around center tile": return row <= 0 ? nil : tileAt(-x, -y)
+            case "Around center tile": return (rowSum < 0 || (rowSum == 0 && column <= 0)) ? nil : tileAt(-x, -y)
             case "Four-way":
-                if row < 0 && column < 0 { return nil }
-                if row < 0 { return tileAt(y, x) }
-                if column < 0 { return tileAt(-y, -x) }
+                if rowSum <= 0 && column <= 0 { return nil }
+                if rowSum <= 0 { return tileAt(y, x) }
+                if column <= 0 { return tileAt(-y, -x) }
                 return tileAt(-x, -y)
             default: return nil
             }
@@ -392,8 +390,11 @@ struct MapGenerator {
         let order = uncivOrder.map { map.tiles[$0].coord }
         for c in order {
             guard let m = mirrorTile(c), let src = map[m] else { continue }
-            map[c]?.baseTerrain = src.baseTerrain
+            // Unciv 4.22.14 (b74b8179f): the wonder is replaced FIRST, then setBaseTerrain - whose TileNormalizer
+            // .normalizeToRuleset reads the tile's (now mirrored) natural wonder: one with a turnsInto makes that the base
             map[c]?.naturalWonder = src.naturalWonder
+            map[c]?.baseTerrain = src.baseTerrain
+            if let nw = map[c]?.naturalWonder, let wonder = rs.terrains[nw], let into = wonder.turnsInto { map[c]?.baseTerrain = into }
             map[c]?.features = src.features
             map[c]?.resource = src.resource
             map[c]?.resourceAmount = src.resourceAmount
@@ -424,7 +425,10 @@ struct MapGenerator {
         case "Boreal": createBoreal(&map)
         case "Small Continents": createSmallContinents(&map)
         case "Spiral": createSpiral(&map)
-        default: createPerlin(&map)
+        case "Perlin": createPerlin(&map)
+        // Unciv's `when (tileMap.mapParameters.type)` has no else branch (MapLandmassGenerator.kt:52): a name it does not
+        // know leaves every tile the land TileMap's constructor filled it with (getInitializationTerrain) - no water at all
+        default: for i in uncivOrder { map.tiles[i].baseTerrain = landTerrainName }
         }
         if flatEarth { generateFlatEarthExtraWater(&map) }
     }
@@ -623,7 +627,7 @@ struct MapGenerator {
         var (lonF, latF) = lonLatFactors(i)
         let sizeReductionFactor = flatEarth ? 3.0 : 2.0   // Unciv: a flat earth shrinks the third continent further
         if isEastWest {
-            // Unciv: max(0, maxLatitude - abs(latitude * f)) / maxLatitude - maxLongitude'a degil maxLatitude'a bolunur
+            // Unciv: max(0, maxLatitude - abs(latitude * f)) / maxLatitude - divided by maxLatitude, not maxLongitude
             if (isNorth && lon[i] < 0) || (!isNorth && lon[i] > 0) { latF = max(0, (maxLat - abs(lat[i] * sizeReductionFactor)) / maxLat) }
         } else if (isNorth && lat[i] < 0) || (!isNorth && lat[i] > 0) {
             // Unciv: getReverseLongitudeFactor(abs(longitude * f).toInt()) - Kotlin tam sayiya kirpar
@@ -679,7 +683,9 @@ struct MapGenerator {
     // The continent ids themselves are GameMap.assignContinents (Tile.swift): stored per tile, like Unciv's.
 
     // MARK: - applyHumidityAndTemperature
-    private func lastTerrain(_ t: Tile) -> Terrain? { rs.terrains[t.features.last ?? t.baseTerrain] }
+    /// Unciv Tile.lastTerrain: the last feature, else the natural wonder, else the base terrain (a wonder placed earlier
+    /// is no candidate for the next one: ours read its base terrain, and the fallback wonders sorted by other counts)
+    private func lastTerrain(_ t: Tile) -> Terrain? { rs.terrains[t.lastTerrainName] }
     /// Unciv MapElevationGenerator.raiseMountainsAndHills: `tileMap.setTransients` fills every tile's baseTerrainObject once,
     /// then applyTerrain only writes the `baseTerrain` string until the closing setTerrainTransients loop. Everything that
     /// asks `getBaseTerrain()` in between - TerrainOccursRange.matchesBaseTerrain, and lastTerrain on a tile without
@@ -690,7 +696,7 @@ struct MapGenerator {
         let baseName = staleBase?[i] ?? t.baseTerrain
         guard let base = rs.terrains[baseName] else { return false }
         switch r.terrain.type {
-        case .water: return base.type == .water && base.uniques.contains("Fresh water") == r.isFreshwater && base.uniques.contains("Coastal Water") == r.isCoast
+        case .water: return base.type == .water && base.isFreshwater == r.isFreshwater && base.isCoast == r.isCoast
         case .land: return base.type == .land && base.uniques.contains("Occurs in chains at high elevations") == r.occursInChains
         default:
             // Unciv Tile.lastTerrain: the last feature, else the base terrain object (no natural wonder exists yet)
@@ -729,7 +735,7 @@ struct MapGenerator {
                 if rs.terrains[auto] != nil { map.tiles[i].baseTerrain = auto }   // Unciv: water included
                 continue
             }
-            let terrains = t.isLand ? landTerrains : (rs.terrains[t.baseTerrain]?.uniques.contains("Coastal Water") == true ? coastTerrains : oceanTerrains)
+            let terrains = t.isLand ? landTerrains : (rs.terrains[t.baseTerrain]?.isCoast == true ? coastTerrains : oceanTerrains)
             let matching = terrains.filter { matchesTempAndTerrain($0, t, i) }
             if let pick = rng.pick(matching.isEmpty ? terrains : matching) { map.tiles[i].baseTerrain = pick.name }
         }
@@ -865,7 +871,7 @@ struct MapGenerator {
                 for j in ringOrder {
                     let n = map.tiles[j]
                     if n.isLand { toCoast.append(i); break }
-                    else if rs.terrains[n.baseTerrain]?.uniques.contains("Coastal Water") == true { if rng.nextBoolean() { toCoast.append(i) }; break }
+                    else if rs.terrains[n.baseTerrain]?.isCoast == true { if rng.nextBoolean() { toCoast.append(i) }; break }
                 }
             }
             for i in toCoast {
@@ -908,7 +914,7 @@ struct MapGenerator {
         if oceanTerrains.isEmpty { oceanTerrains = terrainFeaturePicker.filter { $0.terrain.isOcean } }
         let iceTerrains = terrainFeaturePicker.filter { $0.terrain.isIce }   // Unciv Terrain.isIce: an impassable feature that occurs on ocean
         guard !iceTerrains.isEmpty else { return }
-        if flatEarth { spawnFlatEarthIceWalls(&map, iceTerrains) }
+        if flatEarth { spawnFlatEarthIceWalls(&map, iceTerrains, oceanTerrains) }
         let seed = seedValue()
         for i in uncivOrder {
             let t = map.tiles[i]
@@ -946,8 +952,9 @@ struct MapGenerator {
         }
     }
     /// A 1 tile wide perimeter of ice / snow / mountains and a 2 radius cluster of ice in the centre
-    private mutating func spawnFlatEarthIceWalls(_ map: inout GameMap, _ iceTerrains: [TerrainOccursRange]) {
-        let oceanTerrains = baseTerrainPicker.filter { $0.isOcean && !$0.rareFeature }
+    /// `oceanTerrains` is spawnIce's own list (MapGenerator.kt:676-677, 687): the ocean base terrains reaching temperature
+    /// -1, else the ocean features - the bases spawnBestIce puts under an ice that does not fit the tile
+    private mutating func spawnFlatEarthIceWalls(_ map: inout GameMap, _ iceTerrains: [TerrainOccursRange], _ oceanTerrains: [TerrainOccursRange]) {
         let snowTerrains = baseTerrainPicker.filter { $0.maybeSnow() }
         let mountainTerrains = baseTerrainPicker.filter { $0.terrain.impassable && $0.occursInChains && !$0.rareFeature }
         let arcticTerrains = iceTerrains + snowTerrains + mountainTerrains
@@ -1052,8 +1059,8 @@ struct MapGenerator {
     }
     private mutating func closestWaterTile(_ map: GameMap, _ c: HexCoord) -> HexCoord? {
         for d in 1...max(1, rs.constants.maxRiverLength) {
-            // Unciv RiverGenerator.getClosestWaterTile: getTilesAtDistance(d) - halka, Unciv'in kendi sirasiyla.
-            // HexCoord.ring(radius:) yaricap icindeki TUM diski donduruyor ve sirasi Unciv'inkiyle ortusmuyor.
+            // Unciv RiverGenerator.getClosestWaterTile: getTilesAtDistance(d) - the ring, in Unciv's own order.
+            // HexCoord.ring(radius:) returns the WHOLE disc within the radius, and its order does not match Unciv's.
             let water = map.tilesInDistanceUncivOrder(c, radius: d).filter { $0.distance(to: c) == d && map[$0]?.isWater == true }
             if !water.isEmpty { return rng.pick(water) }
             if d > max(W, H) { break }
@@ -1249,11 +1256,13 @@ struct MapGenerator {
         var all = rs.naturalWonders
         var chosen: [Terrain] = []
         while !all.isEmpty && chosen.count < numberToSpawn {
-            let total = all.reduce(0.0) { $0 + Double($1.weight) }
+            // Unciv: `totalWeight = sumOf { weight }.toFloat()`, `sum: Float += weight / totalWeight`, `random <= sum` with
+            // the Double draw - when the Float sum ends below the draw nothing is chosen and the loop draws again (ours took
+            // the last wonder then)
+            let total = Float(all.reduce(0) { $0 + $1.weight })
             let random = rng.double()
-            var sum = 0.0
-            for w in all { sum += Double(w.weight) / total; if random <= sum { chosen.append(w); all.removeAll { $0.name == w.name }; break } }
-            if all.count == rs.naturalWonders.count - chosen.count && sum < random { chosen.append(all.removeLast()) }
+            var sum: Float = 0
+            for w in all { sum += Float(w.weight) / total; if random <= Double(sum) { chosen.append(w); if let k = all.firstIndex(where: { $0.name == w.name }) { all.remove(at: k) }; break } }
         }
         let tooClose = Set(startLocations.flatMap { map.tilesWithin($0, radius: 5) }.compactMap { map.index(of: $0) })
         func candidates(_ w: Terrain) throws -> [Int] {
@@ -1265,11 +1274,13 @@ struct MapGenerator {
         var spawned = 0
         var cand: [String: [Int]] = [:]
         for w in chosen { cand[w.name] = try candidates(w) }
-        chosen.sort { (cand[$0.name]?.count ?? 0) < (cand[$1.name]?.count ?? 0) }
+        MeasureSetup.log("NWC " + chosen.map { "\($0.name):\(cand[$0.name]?.count ?? 0)" }.joined(separator: ",") + " close=\(tooClose.count)")
+        // Kotlin `sortBy { candidates.size }` is stable: equal counts keep their order (Swift's sort promises no stability)
+        chosen = chosen.enumerated().sorted { ((cand[$0.element.name]?.count ?? 0), $0.offset) < ((cand[$1.element.name]?.count ?? 0), $1.offset) }.map(\.element)
         for w in chosen { if try trySpawn(&map, (cand[w.name] ?? []).filter { !blockedTiles.contains($0) }, w) { spawned += 1 } }
         if spawned < numberToSpawn {
             for w in all { cand[w.name] = try candidates(w) }
-            all.sort { (cand[$0.name]?.count ?? 0) < (cand[$1.name]?.count ?? 0) }
+            all = all.enumerated().sorted { ((cand[$0.element.name]?.count ?? 0), $0.offset) < ((cand[$1.element.name]?.count ?? 0), $1.offset) }.map(\.element)
             for w in all {
                 if try trySpawn(&map, (cand[w.name] ?? []).filter { !blockedTiles.contains($0) }, w) { spawned += 1 }
                 if spawned >= numberToSpawn { break }
@@ -1292,6 +1303,7 @@ struct MapGenerator {
             list.append(pick)
         }
         guard list.count >= minGroup else { return false }
+        MeasureSetup.log("NWS \(wonder.name) " + list.map { let p = map.uncivPosition(map.tiles[$0].coord); return "\(p.x),\(p.y)" }.joined(separator: ";"))
         for i in list {
             placeNaturalWonder(&map, wonder, i)
             blockedTiles.formUnion(map.tilesWithin(map.tiles[i].coord, radius: naturalWonderBlockRadius).compactMap { map.index(of: $0) })
@@ -1359,11 +1371,11 @@ struct MapGenerator {
         let suitable = uncivOrder.filter { i in let t = map.tiles[i]; return t.isLand && !t.isImpassable && equivalents.contains { isPlaceable($0, i) } }
         // Unciv: `(suitableTiles.size * ancientRuinCountMultiplier).roundToInt()` - an Int times a Float is a Float
         let count = Stats.roundToInt(Double(Float(suitable.count) * Float(rs.constants.ancientRuinCountMultiplier)))
-        // Unciv MapGenerator.kt:458-459 —
+        // Unciv MapGenerator.kt:458-459 -
         //   val rng = GameContext(tile = tile).stateBasedRandom("MapGenerator.spreadAncientRuins")
         //   val ruins = ruinsEquivalents.values.filter { isPlaceable(it, tile) }.random(rng)
-        // Konum listesi paylaşılan akıştan (chooseSpreadOutLocations) gelir, kalıntı seçimi gelmez.
-        let frame = UncivSave.Frame.forExport(width: map.width, height: map.height)
+        // The list of locations comes from the shared stream (chooseSpreadOutLocations); the choice of ruins does not.
+        let frame = UncivSave.Frame.forMap(map)
         for i in chooseSpreadOutLocations(count, suitable: suitable, map: map) {
             let c = map.tiles[i].coord
             let p = frame.unciv(col: c.offsetCol, row: c.offsetRow)
@@ -1434,22 +1446,22 @@ struct SeededRandom: Codable {
         for _ in 0..<64 { _ = nextInt() }
     }
     /// Kotlin `Random(seed: Int)` = `XorWowRandom(seed, seed shr 31)`.
-    /// Unciv `stateBasedRandom` tohumlari Int oldugu icin tam bu yol kullanilir;
-    /// `init(seed: UInt64)`'in 0 -> 42 esleme kestirmesi burada YOK (Kotlin'de de yok).
+    /// Unciv's `stateBasedRandom` seeds are Int, so exactly this path is used;
+    /// the 0 -> 42 shortcut of `init(seed: UInt64)` is NOT here (nor in Kotlin).
     init(kotlinSeed s: Int32) {
         let seed1 = s, seed2 = s >> 31
         x = seed1; y = seed2; z = 0; w = 0; v = ~seed1
         addend = (seed1 << 10) ^ Int32(bitPattern: UInt32(bitPattern: seed2) >> 4)
-        for _ in 0..<64 { _ = nextInt() }   // Kotlin XorWowRandom.init: ilk 64 degeri at
+        for _ in 0..<64 { _ = nextInt() }   // Kotlin XorWowRandom.init: discard the first 64 values
     }
     /// Kotlin `Random(seed: Long)` = `XorWowRandom(seed.toInt(), seed.shr(32).toInt())`.
-    /// `Random(Int)`ten FARKLI tohumlar: orada ikinci kelime isaret uzantisi (`s shr 31`),
-    /// burada Long'un ust 32 biti. `init(seed: UInt64)`'in `0 -> 42` kestirmesi burada YOK.
+    /// Seeds DIFFERENTLY from `Random(Int)`: there the second word is the sign extension (`s shr 31`),
+    /// here the upper 32 bits of the Long. The `0 -> 42` shortcut of `init(seed: UInt64)` is NOT here.
     init(kotlinSeedLong s: Int64) {
         let seed1 = Int32(truncatingIfNeeded: s), seed2 = Int32(truncatingIfNeeded: s >> 32)
         x = seed1; y = seed2; z = 0; w = 0; v = ~seed1
         addend = (seed1 << 10) ^ Int32(bitPattern: UInt32(bitPattern: seed2) >> 4)
-        for _ in 0..<64 { _ = nextInt() }   // Kotlin XorWowRandom.init: ilk 64 degeri at
+        for _ in 0..<64 { _ = nextInt() }   // Kotlin XorWowRandom.init: discard the first 64 values
     }
     /// Kotlin XorWowRandom.nextInt()
     mutating func nextInt() -> Int32 {

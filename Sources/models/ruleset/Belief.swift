@@ -4,6 +4,8 @@
 
 import Foundation
 struct BeliefDef: Decodable, Identifiable {
+    /// Unciv ICivilopediaText.civilopediaText - the mod checker reads it (checkCivilopediaText)
+    var civilopediaText: [CivilopediaLine] = []
     var id: String { name }
     let name: String
     let type: String          // Pantheon, Founder, Follower, Enhancer
@@ -11,12 +13,13 @@ struct BeliefDef: Decodable, Identifiable {
     /// Parsed once at load, as Unciv's IHasUniques does (`uniqueObjects by lazy`) - the city's religion uniques are asked
     /// for on every construction's purchase check
     let uniqueObjects: [Unique]
-    private enum CodingKeys: String, CodingKey { case name, type, uniques }
+    private enum CodingKeys: String, CodingKey { case name, type, uniques, civilopediaText }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
         type = try c.decodeIfPresent(String.self, forKey: .type) ?? "None"   // Unciv Belief.type = BeliefType.None
         uniques = try c.decodeIfPresent([String].self, forKey: .uniques) ?? []
+        civilopediaText = (try? c.decodeIfPresent([CivilopediaLine].self, forKey: .civilopediaText)) ?? []
         uniqueObjects = uniques.map(Unique.init)
     }
 }

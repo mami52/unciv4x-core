@@ -38,10 +38,15 @@ extension GameState {
         return city.buildings.contains { rs.buildings[$0]?.replaces == name }
     }
 
-    /// Unciv Unique.hasTriggerConditional: a unique carrying an "upon ..." trigger is fired by that trigger, never
-    /// read as a standing unique.
+    /// Unciv Unique.hasTriggerConditional (Unique.kt:75-86): a unique carrying a modifier whose type targets
+    /// TriggerCondition, UnitActionModifier or UnitTriggerCondition is fired by that trigger or action, never read as a
+    /// standing unique - `conditional.type?.targetTypes?.any { ... } ?: false`, so an unknown modifier is none of them.
+    /// Ours looked for an "upon " prefix only, which missed the unit action modifiers ("by consuming this unit",
+    /// "once", "[] times", "for [] movement", ...).
     func hasTriggerConditional(_ u: Unique) -> Bool {
-        u.conditionals.contains { $0.pattern.hasPrefix("upon ") }
+        u.conditionals.contains { c in
+            UniqueTypeInfo.byPlaceholder[c.pattern]?.targets.contains { $0 == .triggerCondition || $0 == .unitActionModifier || $0 == .unitTriggerCondition } ?? false
+        }
     }
 
     /// Unciv CivConstructions.startTurn → tryAddFreeBuildings.
@@ -219,6 +224,7 @@ extension GameState {
         guard let cx = cityIndex(cityId), let cv = civIndex(cities[cx].civId) else { return }
         let autoChooses = !civs[cv].isPlayer || UserSettings.autoAssignCityProduction || autoPlayingFullAI || cities[cx].isPuppet
         cities[cx].inProgressConstructions[name] = nil
+        cities[cx].inProgressOrder.removeAll { $0 == name }
         if cities[cx].currentProduction == .building(name) {
             // The work goes with the construction: clear it before City.currentProduction's didSet parks it.
             cities[cx].productionStored = 0
@@ -231,8 +237,8 @@ extension GameState {
             cities[cx].currentConstructionIsUserSet = !emptied
             if cities[cx].currentProduction == nil, autoChooses { chooseNextConstruction(cityId: cityId) }
         }
-        // validateConstructionQueue: every entry must still be buildable - rebuilt one entry at a time, as in
-        // validateConstructions, so a "Limited to [N] per Civilization" entry is not counted against itself (a free
+        // validateConstructionQueue: every entry must still be buildable - judged as in validateConstructions, so a
+        // "Limited to [N] per Civilization" entry is not counted against itself (a free
         // Broadcast Tower from the CN Tower in a city building the SS Cockpit dropped the Cockpit). Unciv's
         // completeConstruction calls only validateConstructionQueue: no wonder refund, no validateInProgressConstructions.
         let queue = combinedQueue(cities[cx])
@@ -247,14 +253,13 @@ extension GameState {
 
     /// Unciv CityConstructions.validateInProgressConstructions / validateConstructionQueue: drop what can no longer be built,
     /// refunding wonder production as gold ("Excess production for [w] converted to [n] gold").
-    func validateConstructions(cityId: Int) {
+    func validateConstructions(cityId: Int, markers: Bool = true) {
         guard let ci = cityIndex(cityId) else { return }
         let city = cities[ci]
-        // Unciv validateConstructionQueue: `queueSnapshot = constructionQueue.toMutableList(); constructionQueue.clear()`,
-        // then each entry in turn is re-added if `isBuildable(this)` - judged with only the entries kept BEFORE it in
-        // the queue. So an entry never counts itself: "Limited to [5] per Civilization" sees this city's own Recycling
-        // Center only once it is back in (fresh turn 269: France's fifth, in just-conquered Ragusa, was checked against
-        // a count that included itself, dropped, re-chosen, dropped again, and never received a hammer).
+        // Unciv validateConstructionQueue / validatedCopyOf (4.22.18): `queueSnapshot = constructionQueue`, each entry kept
+        // in a NEW list if `isBuildable(this, validatedQueue)` - judged with the old queue still in place - and that list
+        // swapped in at the end. For "Limited to [5] per Civilization" an entry counts only the entries kept before it in
+        // this city's queue, not itself (#15937).
         // The dropped entries' work stays in inProgressConstructions (our didSet parks it), settled by
         // validateInProgressConstructions below - a wonder refunded, an obsolete unit's work carried - on definitive
         // rejections only.
@@ -269,39 +274,50 @@ extension GameState {
         var willRefund = false
         if case .building(let name)? = city.currentProduction, kept.first != city.currentProduction, let def = rs.buildings[name] {
             var probe = city; probe.currentProduction = nil; probe.productionQueue = []
-            willRefund = def.isWonder && Int(city.productionStored) != 0 && buildingRejections(def, city: probe).contains { definitive.contains($0.type) }
+            // validateInProgressConstructions: `getRejectionReasons(this, queueWithoutOneOf(queue, name))` on the new queue (#15937)
+            willRefund = def.isWonder && Int(city.productionStored) != 0
+                && buildingRejections(def, city: probe, ownQueue: queueWithoutOneOf(kept, name)).contains { definitive.contains($0.type) }
         }
         if EvLog.on { EvLog.probing = false }
         constructionProbe = nil
         if kept != snapshot { setCombinedQueue(ci, kept) }   // City.currentProduction's didSet parks / resumes the banked work
+        // Unciv: each dropped building's CreatesOneImprovement marker goes (removeImprovementForBuilding), in queue order
+        if kept != snapshot {
+            var k = 0
+            for p in snapshot { if k < kept.count && kept[k] == p { k += 1 } else { removeImprovementForBuilding(cityIndex: ci, p) } }
+        }
         if willRefund, let civIdx = civIndex(city.civId), cities[ci].currentProduction == nil,
            !civs[civIdx].isPlayer || UserSettings.autoAssignCityProduction || autoPlayingFullAI || cities[ci].isPuppet {
             chooseNextConstruction(cityId: cityId)   // Unciv validateConstructionQueue ends in chooseNextConstruction()
         }
+        // Unciv validateConstructionQueue ends in chooseNextConstruction() then validateCreatesOneImprovementMarkers(); a
+        // caller that runs the choice itself passes markers: false and validates after it
+        if markers { validateCreatesOneImprovementMarkers(cityId: cityId) }
         validateInProgressConstructions(cityIndex: ci)
     }
 
-    /// Unciv CityConstructions.validateConstructionQueue's rebuild: `queueSnapshot = constructionQueue.toMutableList();
-    /// constructionQueue.clear()`, then each entry is re-added if `construction.isBuildable(this)` - judged with only
-    /// the entries kept before it in the queue. Each step probes a copy of the city through the game's constructionProbe;
+    /// Unciv CityConstructions.validatedCopyOf (4.22.18): each entry of the snapshot goes into a new list if
+    /// `construction.isBuildable(this, validatedQueue)` - judged with the city's old queue unchanged, MaxNumberBuildable
+    /// counting only the entries kept so far. Each step probes a copy of the city through the game's constructionProbe;
     /// the caller sets EvLog.probing and clears both afterwards (the last probe stays in place until then).
     private func rebuildQueueIncrementally(cityIndex ci: Int, snapshot: [Production]) -> [Production] {
         let city = cities[ci]
         var kept: [Production] = []
         for p in snapshot {
-            var probe = cities[ci]   // the city as its queue stands at this point of the rebuild
-            probe.currentProduction = kept.first
-            probe.productionQueue = Array(kept.dropFirst())
+            // Unciv 4.22.10 (#15720): the kept entries go into a separate list swapped in at the end, so every entry is
+            // judged with the city's OLD queue still in place - but MaxNumberBuildable counts, of this city's queue, only
+            // the entries kept before it (4.22.18 `isBuildable(this, validatedQueue)`, #15937)
+            let probe = cities[ci]
             constructionProbe = probe
             let buildable: Bool
-            if case .building(let name) = p { buildable = !probe.buildings.contains(name) && canProduce(p, in: probe) }
-            else { buildable = canProduce(p, in: probe) }
+            if case .building(let name) = p { buildable = !probe.buildings.contains(name) && canProduce(p, in: probe, ownQueue: kept) }
+            else { buildable = canProduce(p, in: probe, ownQueue: kept) }
             if buildable { kept.append(p) }
-            else if ProcessInfo.processInfo.environment["VALDBG"] == city.name {
+            else if ProcEnv["VALDBG"] == city.name {
                 let why: [String]
                 switch p {
-                case .building(let n): why = rs.buildings[n].map { buildingRejections($0, city: probe).map { "\($0.type):\($0.message)" } } ?? ["?"]
-                case .unit(let n): why = rs.units[n].map { unitRejections($0, city: probe).map { "\($0.type):\($0.message)" } } ?? ["?"]
+                case .building(let n): why = rs.buildings[n].map { buildingRejections($0, city: probe, ownQueue: kept).map { "\($0.type):\($0.message)" } } ?? ["?"]
+                case .unit(let n): why = rs.units[n].map { unitRejections($0, city: probe, ownQueue: kept).map { "\($0.type):\($0.message)" } } ?? ["?"]
                 }
                 let counted = cities(of: city.civId).map { $0.id == probe.id ? probe : $0 }.compactMap { c -> String? in
                     if containsBuildingOrEquivalent(c, p.name) { return "\(c.name):built" }
@@ -320,13 +336,16 @@ extension GameState {
     /// start right now (missing prerequisite, missing resource) keeps its hammers.
     func validateInProgressConstructions(cityIndex ci: Int) {
         let definitive: Set<String> = ["Obsoleted", "WonderAlreadyBuilt", "NationalWonderAlreadyBuilt", "CannotBeBuiltWith", "MaxNumberBuildable"]
-        let currentName = cities[ci].currentProduction?.name   // Unciv: `inProgressConstructions.keys.filter { it != currentConstructionName() }`
+        let queue = combinedQueue(cities[ci])   // Unciv 4.22.18: `val queue = constructionQueue // Once for the whole pass`
+        let currentName = queue.first?.name   // `inProgressConstructions.keys.filter { it != currentName }`
         for (name, banked) in cities[ci].inProgressConstructions.sorted(by: { $0.key < $1.key }) where name != currentName {
             let here = cities[ci]
             let reasons: [ConstructionRejection]
-            if let def = rs.buildings[name] { reasons = buildingRejections(def, city: here) }
-            else if let def = rs.units[name] { reasons = unitRejections(def, city: here) }
-            else { cities[ci].inProgressConstructions[name] = nil; continue }   // not in the ruleset any more
+            // A queued entry must not count against itself when it is checked for MaxNumberBuildable (#15937)
+            let ownQueue = queueWithoutOneOf(queue, name)
+            if let def = rs.buildings[name] { reasons = buildingRejections(def, city: here, ownQueue: ownQueue) }
+            else if let def = rs.units[name] { reasons = unitRejections(def, city: here, ownQueue: ownQueue) }
+            else { cities[ci].inProgressConstructions[name] = nil; cities[ci].inProgressOrder.removeAll { $0 == name }; continue }   // not in the ruleset any more
             guard reasons.contains(where: { definitive.contains($0.type) }) else { continue }
             // Unciv: production put into wonders gets refunded
             if let def = rs.buildings[name], def.isWonder, banked != 0, let civIdx = civIndex(here.civId) {
@@ -335,26 +354,31 @@ extension GameState {
             }
             // ...and production put into a unit that is merely obsolete moves to the unit it upgrades into. This is
             // the same rule the queue walk above applies; Unciv runs both from one loop over inProgressConstructions.
-            carryObsoleteWork(cityIndex: ci, unit: name, work: banked)
+            carryObsoleteWork(cityIndex: ci, unit: name, work: banked, rejectionReasons: reasons, queue: queue)
             cities[ci].inProgressConstructions[name] = nil
+            cities[ci].inProgressOrder.removeAll { $0 == name }
         }
     }
 
     /// Unciv CityConstructions.validateInProgressConstructions: "Production put into upgradable units gets put into
     /// the upgraded version" - but only when obsolescence is the ONLY thing rejecting the unit.
-    private func carryObsoleteWork(cityIndex ci: Int, unit name: String, work: Int) {
-        guard work > 0, let def = rs.units[name] else { return }
+    /// `rejectionReasons`: the ones validateInProgressConstructions judged the unit by; `queue`: its snapshot of the queue,
+    /// the upgrade being checked with `isBuildable(this, queue)` (4.22.18, #15937).
+    private func carryObsoleteWork(cityIndex ci: Int, unit name: String, work: Int, rejectionReasons: [ConstructionRejection], queue: [Production]) {
+        guard let def = rs.units[name] else { return }   // no `work > 0`: Unciv carries an entry of 0 too, `(... ?: 0) + workDone`
         let city = cities[ci]
-        guard unitRejections(def, city: city).allSatisfy({ $0.type == "Obsoleted" }) else { return }
+        guard rejectionReasons.allSatisfy({ $0.type == "Obsoleted" }) else { return }
         let upgrades = def.uniqueObjects.filter { $0.pattern == "Can upgrade to []" }.map { $0.param(0) }
             + (def.upgradesTo.map { [$0] } ?? [])
         guard let best: UnitDef = upgrades.compactMap({ (n: String) -> UnitDef? in rs.units[equivalentUnitName(city.civId, n)] })
-            .filter({ canProduce(.unit($0.name), in: city) })
+            .filter({ canProduce(.unit($0.name), in: city, ownQueue: queue) })
             .min(by: { $0.cost < $1.cost }) else { return }
         // Unciv keeps one map and the current construction is just an entry in it; we hold the current one in
         // productionStored instead, so the hammers have to land there or nothing ever spends them.
+        if !cities[ci].inProgressOrder.contains(best.name) { cities[ci].inProgressOrder.append(best.name) }   // `[name] = (... ?: 0) + workDone`
         if case .unit(let cur)? = city.currentProduction, cur == best.name {
             cities[ci].productionStored += Double(work)
+            cities[ci].workDoneOn = cur   // the current construction has its entry now, 0 included
         } else {
             cities[ci].inProgressConstructions[best.name, default: 0] += work
         }

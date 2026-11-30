@@ -48,7 +48,7 @@ struct BeliefButtonLabel: View {
             if let b = belief {
                 if withTypeLabel { Text(L(b.type)).font(Theme.small).foregroundStyle(beliefTypeColor(b.type)) }
                 Text(L(b.name)).font(Theme.heading(15)).multilineTextAlignment(.center)
-                Text(b.uniques.filter(isPlayerFacing).map { L($0) }.joined(separator: "\n")).font(Theme.small).multilineTextAlignment(.center)
+                InlineIcons.text(FontRulesetIcons.showing { b.uniques.filter(isPlayerFacing).map { L($0) }.joined(separator: "\n") }, size: 10).font(Theme.small).multilineTextAlignment(.center)
             } else if slotType == "Any" {
                 Text(L("Choose any belief!")).font(Theme.caption)
             } else if let t = slotType {
@@ -74,7 +74,7 @@ struct BeliefButton: View {
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(state == .selected ? Theme.gold : state == .normal ? Theme.hairline : tint.opacity(0.6), lineWidth: state == .selected ? 1.5 : 1))
                 .opacity(state == .green || state == .red ? 0.75 : 1)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.uncivPlain)
         .disabled(state != .normal)
     }
 }
@@ -89,10 +89,10 @@ struct BeliefDescription: View {
         VStack(alignment: .center, spacing: 6) {
             Button { onOpenCivilopedia?(); controller.civilopediaEntry = "Belief/\(belief.name)"; controller.showCivilopedia = true } label: {
                 Text(L(belief.name)).font(Theme.heading(17)).foregroundStyle(Theme.gold)
-            }.buttonStyle(.plain)
+            }.buttonStyle(.uncivPlain)
             Text("\(L("Type")): \(L(belief.type))").font(Theme.caption).foregroundStyle(beliefTypeColor(belief.type))
             VStack(alignment: .leading, spacing: 3) {
-                ForEach(belief.uniques.filter(isPlayerFacing), id: \.self) { Text(L($0)).font(Theme.caption).foregroundStyle(Theme.cream) }
+                ForEach(belief.uniques.filter(isPlayerFacing), id: \.self) { u in InlineIcons.text(FontRulesetIcons.showing { L(u) }, size: 12).font(Theme.caption).foregroundStyle(Theme.cream) }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(10)
@@ -113,22 +113,23 @@ struct ReligionPickerFrame<Top: View, Content: View, Description: View>: View {
     var body: some View {
         ZStack {
             Theme.background
+            // Unciv PickerPane (PickerPane.kt:34-35, 66-70): the bottomTable at most maxBottomTableHeight 150 and the split at
+            // least 0.85 - the description and the button take at most 15% of the height (ours had up to 140 points, about
+            // 38% of a phone's)
+            GeometryReader { geo in
             VStack(spacing: 0) {
                 top()
                 content().frame(maxHeight: .infinity)
                 Rectangle().fill(Theme.hairline).frame(height: 1)
                 HStack(alignment: .bottom, spacing: 12) {
-                    ScrollView { description().frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 120)
+                    ScrollView { description().frame(maxWidth: .infinity, alignment: .leading) }
+                        .frame(maxHeight: max(0, min(Theme.stage(150), geo.size.height * 0.15) - 20))   // less the 10 above and under
                     Button(okTitle, action: onOK).buttonStyle(ThemedButtonStyle(filled: true)).disabled(!okEnabled)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 10)
             }
-            .overlay(alignment: .topTrailing) {
-                if showClose { Button(action: onClose) {
-                    Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.cream)
-                        .frame(width: 34, height: 34).background(Circle().fill(Theme.fill)).overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
-                }.padding(12) }
             }
+            .overlay(alignment: .topTrailing) { if showClose { CloseButton(action: onClose).padding(.horizontal, 16).padding(.top, 14) } }
         }
         .foregroundStyle(Theme.cream)
     }
@@ -215,7 +216,7 @@ struct FoundReligionSheet: View {
         .overlay {
             if renaming, let n = religionName {
                 // Unciv AskTextPopup "Choose a name for your religion": not "No religion", no ruleset religion, no founded one, not empty
-                RenamePopup(title: L("Choose a name for your religion"), initial: n, validate: { s.religionDisplayNameIsValid($0) }, onDone: { t in
+                RenamePopup(title: L("Choose a name for your religion"), icon: .religion(n), initial: n, validate: { s.religionDisplayNameIsValid($0) }, onDone: { t in
                     if let t { displayName = t }
                     renaming = false
                 })
@@ -232,7 +233,7 @@ struct FoundReligionSheet: View {
                     Text(displayName.map { L($0) } ?? L("Choose an Icon and name for your Religion")).font(Theme.heading(16))
                     Button { renaming = true } label: {
                         Image(uiImage: Art.shared.image("Pencil", folder: "OtherIcons") ?? UIImage()).renderingMode(.template).resizable().foregroundStyle(Color(white: 0.2)).padding(6).frame(width: 30, height: 30).background(Circle().fill(Color.white))
-                    }.buttonStyle(.plain).disabled(religionName == nil).opacity(religionName == nil ? 0.4 : 1)
+                    }.buttonStyle(.uncivPlain).disabled(religionName == nil).opacity(religionName == nil ? 0.4 : 1)
                 }
             }
             ScrollViewReader { proxy in
@@ -242,13 +243,15 @@ struct FoundReligionSheet: View {
                             let isCurrent = pickIconAndName ? religionName == r : civ.religionName == r
                             let taken = s.foundedReligions.contains(r)
                             Button {
-                                religionName = r; displayName = r   // Unciv changeDisplayedReligionName(religionName)
+                                // Unciv changeDisplayedReligionName(religionName): its descriptionLabel.setText replaces the
+                                // belief described there
+                                religionName = r; displayName = r; described = nil
                             } label: {
                                 ReligionPortrait(name: r, size: 50).padding(3)
                                     .overlay(Circle().stroke(isCurrent ? Theme.good : taken ? Theme.danger : Color.clear, lineWidth: 2.5))
                                     .opacity(taken && !isCurrent ? 0.45 : 1)
                             }
-                            .buttonStyle(.plain).id(r)
+                            .buttonStyle(.uncivPlain).id(r)
                             .disabled(!pickIconAndName || isCurrent || taken)
                         }
                     }.padding(.horizontal, 16)
@@ -299,7 +302,7 @@ struct FoundReligionSheet: View {
     }
 }
 
-/// Unciv EspionageOverviewScreen: the spies (name, rank, location, action, Move) beside the locations (the hideout, then
+/// Unciv EspionageScreen (EspionageOverviewScreen until 4.22.11): the spies (name, rank, location, action, Move) beside the locations (the hideout, then
 /// every explored city: ours, majors', city-states'); tapping Move shows where the spy may go, a long press picks the city
 /// on the map.
 struct EspionageScreen: View {
@@ -307,14 +310,11 @@ struct EspionageScreen: View {
     var body: some View {
         ZStack {
             Theme.background
-            EspionageList(controller: controller, onMove: { controller.showEspionage = false })
-                .padding(.top, 50)
-        }
-        .overlay(alignment: .topTrailing) {
-            Button { controller.closeEspionage() } label: {   // Unciv closeButton: updateViewableTiles, then popScreen
-                Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.cream)
-                    .frame(width: 34, height: 34).background(Circle().fill(Theme.fill)).overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
-            }.padding(12)
+            VStack(spacing: 0) {
+                // Unciv closeButton: updateViewableTiles, then popScreen
+                ScreenHeader(L("Espionage"), onClose: { controller.closeEspionage() })
+                EspionageList(controller: controller, onMove: { controller.showEspionage = false })
+            }
         }
         .foregroundStyle(Theme.cream)
         .screenShown("espionage")
@@ -327,26 +327,39 @@ struct EspionageList: View {
     @State private var selectedSpyId: Int? = nil   // Unciv EspionageOverviewScreen.selectedSpy
     @State private var coupCity: Int? = nil        // Unciv CoupButton ConfirmPopup
     @State private var promiseMove: Int? = nil     // Unciv MoveToLocationButton "This may result in breaking your promise to [civ]"
+    /// Unciv locationLabels + `locationScrollPane.scrollTo(actor, true)`: the location row (a city id, -1 the hideout) to bring into view
+    @State private var scrollToLocation: LocationRequest? = nil
+    private struct LocationRequest: Equatable { let key: Int; let token: Int }
     /// Unciv onSpyRightClicked (long press here): select the spy on the world screen and pick a city on the map.
     var onMove: (() -> Void)? = nil
     private static func rankColor(_ r: Int) -> Color { r == 1 ? Color(red: 0.59, green: 0.29, blue: 0) : r == 2 ? Color(white: 0.75) : Theme.gold }   // BROWN, LIGHT_GRAY, GOLD
     var body: some View {
         let s = controller.state
         let civ = controller.selectedCiv   // Unciv EspionageOverviewScreen(worldScreen.selectedCiv, worldScreen)
-        HStack(alignment: .top, spacing: 0) {
-            ScrollView { spyTable(s, civ).padding(10) }.frame(maxWidth: .infinity)
-            Rectangle().fill(Theme.hairline).frame(width: 1)
-            ScrollView { locationTable(s, civ).padding(10) }.frame(maxWidth: .infinity)
+        // (Unciv 4X's minimal look, 20 Oct: the two tables as wide as they are, side by side in the middle, where each took
+        // half the screen and left its columns far apart)
+        HStack(alignment: .top, spacing: 18) {
+            // each table on the screens' card (11 Nov), where they stood bare on the background with a line between
+            ScrollView { spyTable(s, civ).padding(12).screenCard() }.fixedSize(horizontal: true, vertical: false)
+            ScrollViewReader { proxy in
+                ScrollView { locationTable(s, civ).padding(12).screenCard() }.fixedSize(horizontal: true, vertical: false)
+                    // Unciv 4.22.11 (29cf76a34): a spy's location in the left list scrolls the right one to that location
+                    .onChange(of: scrollToLocation) { _, req in
+                        guard let req else { return }
+                        withAnimation { proxy.scrollTo(req.key, anchor: .center) }
+                    }
+            }
         }
+        .padding(.top, 12).frame(maxWidth: .infinity)
         // Unciv CoupButton: `(getCoupChanceOfSuccess(false) * 100f).toInt()` - without the defending spy ("we don't want
         // to reveal that there is a defending spy"), multiplied and truncated in Float
-        .confirmationDialog(L("Do you want to stage a coup in [\(coupCity.flatMap { s.city($0) }.flatMap { s.civ($0.civId) }?.nation ?? "?")] with a [\(Int(Float((selectedSpyId.flatMap { id in civ.spies.first { $0.id == id } }).flatMap { s.coupChance(civId: civ.id, spy: $0, includeUnknownFactors: false) } ?? 0) * Float(100)))]% chance of success?"), isPresented: Binding(get: { coupCity != nil }, set: { if !$0 { coupCity = nil } }), titleVisibility: .visible) {
+        .confirmPopup(L("Do you want to stage a coup in [\(coupCity.flatMap { s.city($0) }.flatMap { s.civ($0.civId) }?.nation ?? "?")] with a [\(Int(Float((selectedSpyId.flatMap { id in civ.spies.first { $0.id == id } }).flatMap { s.coupChance(civId: civ.id, spy: $0, includeUnknownFactors: false) } ?? 0) * Float(100)))]% chance of success?"), isPresented: Binding(get: { coupCity != nil }, set: { if !$0 { coupCity = nil } })) {
+            Button(L("Cancel"), role: .cancel) {}
             Button(L("Stage Coup"), role: .destructive) { if let id = selectedSpyId { controller.attemptCoup(id) }; coupCity = nil; selectedSpyId = nil }
-            Button(L("Cancel"), role: .cancel) {}
         }
-        .confirmationDialog(L("This may result in breaking your promise to [\(promiseMove.flatMap { s.city($0) }.flatMap { s.civ($0.civId) }?.nation ?? "?")]"), isPresented: Binding(get: { promiseMove != nil }, set: { if !$0 { promiseMove = nil } }), titleVisibility: .visible) {
-            Button(L("Move")) { if let id = selectedSpyId, let c = promiseMove { controller.assignSpy(id, to: c) }; promiseMove = nil; selectedSpyId = nil }
+        .confirmPopup(L("This may result in breaking your promise to [\(promiseMove.flatMap { s.city($0) }.flatMap { s.civ($0.civId) }?.nation ?? "?")]"), isPresented: Binding(get: { promiseMove != nil }, set: { if !$0 { promiseMove = nil } })) {
             Button(L("Cancel"), role: .cancel) {}
+            Button(L("Move")) { if let id = selectedSpyId, let c = promiseMove { controller.assignSpy(id, to: c) }; promiseMove = nil; selectedSpyId = nil }
         }
     }
 
@@ -358,25 +371,33 @@ struct EspionageList: View {
     @ViewBuilder private func spyTable(_ s: GameState, _ civ: Civilization) -> some View {
         Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
             GridRow {
-                Text(L("Spy")); Text(L("Rank")); Color.clear.frame(width: 1, height: 1); Text(L("Location")); Text(L("Action")); Color.clear.frame(width: 1, height: 1)
-            }.font(Theme.caption.bold()).foregroundStyle(Theme.gold)
+                Text(L("Spy")); Text(L("Spy rank")); Color.clear.frame(width: 1, height: 1); Text(L("Location")); Text(L("Action")); Color.clear.frame(width: 1, height: 1)
+            }.font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.creamDim)
             ForEach(civ.spies) { spy in
                 let rank = s.effectiveSpyRank(spy, action: GameState.spyActionDisplay[spy.action] ?? spy.action)
                 let display = L(GameState.spyActionDisplay[spy.action] ?? spy.action)
                 let showTurns = ["Moving", "EstablishNetwork", "StealingTech", "RiggingElections", "Dead"].contains(spy.action)
                 let city = spy.cityId.flatMap { s.city($0) }
                 GridRow {
-                    Text(L(spy.name)).font(Theme.caption)
+                    Text(verbatim: L(spy.name)).font(Theme.caption)
                     Text(Translations.shared.numberTr(rank)).font(Theme.caption)   // getEffectiveRank().toLabel()
                     locationIcon(s, city)
-                    Text(city?.name ?? L("Spy Hideout")).font(Theme.caption).lineLimit(1)
-                    Text(showTurns ? "\(display) \(spy.turnsRemaining)⏳" : display).font(Theme.caption).lineLimit(1)
-                    Text(selectedSpyId == spy.id ? L("Cancel") : L("Move")).font(.system(size: 12, weight: .semibold))
+                    Text(city.map { L($0.name) } ?? L("Spy Hideout"))   // getLocationName().toLabel()
+                        .onTapGesture { scrollToLocation = LocationRequest(key: city?.id ?? -1, token: (scrollToLocation?.token ?? 0) + 1) }.font(Theme.caption).lineLimit(1)
+                    InlineIcons.text(showTurns ? "\(display) \(spy.turnsRemaining)⏳" : display, size: 12).font(Theme.caption).lineLimit(1)
+                    // Unciv 4.22.11 (29cf76a34): Move and Cancel as wide as the wider of the two (`minWidth(moveButtonWidth)`),
+                    // so the table does not shift when a spy is selected; the long-press indicator while the spy can move -
+                    // a long press picks its city on the map
+                    ZStack {
+                        Text(L("Move")).hidden(); Text(L("Cancel")).hidden()
+                        Text(selectedSpyId == spy.id ? L("Cancel") : L("Move"))
+                    }.font(.system(size: 12, weight: .semibold))
                         .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.panelDark)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.gold, lineWidth: 1))
+                        .glassPill()
                         .opacity(canMove(spy) ? 1 : 0.4)
+                        .longPressIndicator(canMove(spy))
                         .onTapGesture { if canMove(spy) { toggle(spy) } }
-                        .onLongPressGesture { if canMove(spy) { controller.selectSpy(spy.id); onMove?() } }
+                        .onLongPressGesture(minimumDuration: UserSettings.longPressSeconds) { if canMove(spy) { controller.selectSpy(spy.id); onMove?() } }
                 }
             }
         }
@@ -407,7 +428,7 @@ struct EspionageList: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { if canMove(spy) { toggle(spy) } }
-        .onLongPressGesture { if canMove(spy) { controller.selectSpy(spy.id); onMove?() } }
+        .onLongPressGesture(minimumDuration: UserSettings.longPressSeconds) { if canMove(spy) { controller.selectSpy(spy.id); onMove?() } }
     }
 
     /// Unciv updateLocationList: the hideout, then explored cities - ours first, then majors', then city-states', by
@@ -416,7 +437,7 @@ struct EspionageList: View {
         Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
             GridRow {
                 Color.clear.frame(width: 1, height: 1); Text(L("City")); Text(L("Spy present")); Color.clear.frame(width: 1, height: 1)
-            }.font(Theme.caption.bold()).foregroundStyle(Theme.gold)
+            }.font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.creamDim)
             locationRow(s, civ, nil)
             ForEach(sortedLocations()) { c in locationRow(s, civ, c) }
         }
@@ -441,13 +462,14 @@ struct EspionageList: View {
             locationIcon(s, c)
             if let c {
                 // Unciv: tapping a city's name closes the screen and centres the map on it (setCenterPosition, selectUnit)
-                Button(L(c.name)) { onMove?(); controller.setCenterPosition(c.coord); controller.refresh(full: false) }.font(Theme.caption).buttonStyle(.plain)
+                Button(L(c.name)) { onMove?(); controller.setCenterPosition(c.coord); controller.refresh(full: false) }.font(Theme.caption).buttonStyle(.uncivPlain)
             } else {
                 Text(L("Spy Hideout")).font(Theme.caption)
             }
             HStack(spacing: 4) { ForEach(spiesHere) { sp in spyIcon(s, sp) } }
             actionButton(s, civ, c, spiesHere: spiesHere, selected: selected)
         }
+        .id(c?.id ?? -1)
     }
 
     /// Unciv SpyLocationActionButton: shown only while a spy is selected - at its own location (the coup fist in a
@@ -459,14 +481,14 @@ struct EspionageList: View {
             let first = spiesHere.first
             if let c, s.civ(c.civId)?.isCityState == true, let f = first, s.canDoCoup(civId: civ.id, spy: f) {
                 if isCurrent {
-                    Button { if f.action == "Coup" { controller.cancelCoup(f.id) } else { coupCity = c.id } } label: {
+                    Button { if f.action == "Coup" { controller.cancelCoup(f.id); selectedSpyId = nil } else { coupCity = c.id } } label: {
                         ArtIcon(name: "Resistance", folder: "StatIcons", fallback: "hand.raised.fill", size: 24).opacity(f.action == "Coup" ? 1 : 0.45)
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.uncivPlain)
                 }
             } else if isCurrent || c == nil || !civ.spies.contains(where: { $0.cityId == c!.id && $0.action != "Dead" }) {
                 Button { move(spy, to: c) } label: {
                     Image(systemName: isCurrent ? "arrow.right" : "arrow.left").font(.system(size: 18, weight: .bold)).foregroundStyle(isCurrent ? Theme.creamDim : Theme.cream)
-                }.buttonStyle(.plain).disabled(isCurrent)
+                }.buttonStyle(.uncivPlain).disabled(isCurrent)
             }
         }
     }

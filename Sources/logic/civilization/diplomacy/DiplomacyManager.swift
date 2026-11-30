@@ -119,9 +119,10 @@ extension GameState {
         guard let c = civ(civId), let mods = c.opinions[other], !mods.isEmpty else { return 0 }
         var sum: Float = 0
         // Float addition commutes, so the order only matters from three terms on; the walk is the HashMap's - bucket by
-        // bucket, each bucket in insertion order (opinionOrder)
+        // bucket, each bucket in insertion order (opinionOrder), in a table that grew with the map and never shrank
+        // (opinionTableLength)
         if mods.count <= 2 { for v in mods.values { sum += Float(v) } }
-        else { for k in javaHashMapOrder(Civilization.ordered(c.opinionOrder[other] ?? [], Set(mods.keys))) { sum += Float(mods[k] ?? 0) } }
+        else { for k in c.opinionWalk(other) { sum += Float(mods[k] ?? 0) } }
         if mods[DiploModifier.DestroyedProtectedMinor.rawValue] != nil, let a = mods[DiploModifier.AttackedProtectedMinor.rawValue] { sum -= Float(a) }
         return Double(sum)
     }
@@ -131,16 +132,34 @@ extension GameState {
     func modifier(_ civId: Int, _ other: Int, _ m: DiploModifier) -> Double { civ(civId)?.opinions[other]?[m.rawValue] ?? 0 }
 
     /// Unciv addModifier - accumulates in Float (optionally clamped) and drops the entry when it reaches zero.
-    /// A city-state's modifiers are never read (its relationship is its influence), so it keeps none.
+    /// A city-state keeps its modifiers as Unciv's DiplomacyManager does (DiplomacyManager.kt:675-689 has no
+    /// city-state test): its relationship is read from its influence, but the modifiers go out with the save - two
+    /// city-states at peace gather YearsOfPeace (DiplomacyTurnManager.kt:280-281). Ours kept none for a city-state, so
+    /// a game played here reached the Unciv client with Kabul and Kathmandu strangers of no years.
     func addModifier(_ civId: Int, _ other: Int, _ m: DiploModifier, _ amount: Double, limit: Double? = nil) {
-        guard let i = civIndex(civId), civs[i].isMajor, civId != other else { return }
+        guard let i = civIndex(civId), !civs[i].isBarbarian, civId != other else { return }
         var v = Float(civs[i].opinions[other]?[m.rawValue] ?? 0) + Float(amount)
         if let l = limit { v = l < 0 ? max(v, Float(l)) : min(v, Float(l)) }
+        // `if (!hasModifier(modifier)) setModifier(modifier, 0f)` (DiplomacyManager.kt:677): the key goes into the HashMap
+        // before the sum is known, so one that comes to 0 and is taken out again has still been put - and a put past three
+        // quarters of the table doubled it (opinionTableLength), which a remove never undoes: France's three modifiers
+        // toward Greece walked a table of 8 from turn 47 of the clone-played victory game, ours the clone's 4
+        if v == 0, civs[i].opinions[other] != nil, civs[i].opinions[other]?[m.rawValue] == nil { civs[i].opinions[other]?[m.rawValue] = 0 }
         if v == 0 { civs[i].opinions[other]?[m.rawValue] = nil } else { civs[i].opinions[other, default: [:]][m.rawValue] = Double(v) }
     }
 
+    /// Unciv DiplomacyManager.addDiminishingModifier (4.22.14): repeated additions shrink - 20 onto 0 adds 20, onto 20
+    /// adds 10, onto 60 adds 5. A sign different from the stored value's (or no value: `sign(0f)` is 0) adds in full.
+    /// `amount * amount / (getModifier(modifier) + amount)` in Float, then addModifier.
+    func addDiminishingModifier(_ civId: Int, _ other: Int, _ m: DiploModifier, _ amount: Double) {
+        let a = Float(amount), current = Float(modifier(civId, other, m))
+        func sign(_ x: Float) -> Float { x > 0 ? 1 : x < 0 ? -1 : 0 }   // Kotlin sign(Float) = Math.signum
+        let change: Float = (a == 0 || sign(a) != sign(current)) ? a : a * a / (current + a)
+        addModifier(civId, other, m, Double(change))
+    }
+
     func setModifier(_ civId: Int, _ other: Int, _ m: DiploModifier, _ amount: Double) {
-        guard let i = civIndex(civId), civs[i].isMajor, civId != other else { return }
+        guard let i = civIndex(civId), !civs[i].isBarbarian, civId != other else { return }
         civs[i].opinions[other, default: [:]][m.rawValue] = Double(Float(amount))
     }
 
@@ -206,7 +225,7 @@ extension GameState {
     /// set that keeps OUR diplomacy map's order (ours sorted by id). The WithSpectators variant keeps the spectator.
     func commonKnownCivIds(_ a: Int, _ b: Int, withSpectators: Bool = false) -> [Int] {
         guard let cb = civ(b) else { return [] }
-        return knownCivs(a).filter { $0.id != a && $0.id != b && cb.metCivs.contains($0.id) && (withSpectators || !$0.isSpectator) }.map { $0.id }
+        return (withSpectators ? knownCivsWithSpectators(a) : knownCivs(a)).filter { $0.id != a && $0.id != b && cb.metCivs.contains($0.id) }.map { $0.id }
     }
 
     private func believesSameReligion(_ civId: Int, _ other: Int) -> Bool {
@@ -265,14 +284,15 @@ extension GameState {
         return !hasFlag(a, b, "Denunciation") && !hasFlag(a, b, "DeclarationOfFriendship")
     }
 
-    /// Unciv DiplomacyManager.denounce / activateDenounceEffects
+    /// Unciv DiplomacyManager.denounce / activateDenounceEffects - with no condition of its own: the diplomacy table offers
+    /// the button and the AI picks its targets by canDenounce's conditions, the console's `diplomacy denounce` asks none
     func denounce(_ a: Int, _ b: Int) {
-        guard canDenounce(a, b), let ai = civIndex(a), let bi = civIndex(b) else { return }
+        guard a != b, let ai = civIndex(a), let bi = civIndex(b) else { return }
         civs[ai].denouncements[b] = turn
         // -35, -25, -18, -12, ...: the more civs already denounce them, the less ours surprises them (Float)
         let active = knownCivs(b).filter { hasFlag($0.id, b, "Denunciation") }.count
         let change = Float(GameState.INITIAL_OPINION_CHANGE_WHEN_DENOUNCED) * powf(2, -0.5 * Float(active))
-        setModifier(b, a, .Denunciation, Double(change))
+        addDiminishingModifier(b, a, .Denunciation, Double(change))   // Unciv 4.22.14: was setModifier
         setFlag(a, b, "Denunciation", 30)
         addAlert(b, .Denounced, "\(a)")
         notify(b, "[\(civs[ai].nation)] has denounced us!", category: .Diplomacy, icons: ["Diplomacy", civs[ai].nation])
@@ -295,7 +315,7 @@ extension GameState {
     /// Unciv DiplomacyFunctions.canSignDefensivePactWith
     func canSignDefensivePact(_ a: Int, _ b: Int) -> Bool {
         guard let ca = civ(a), let cb = civ(b), ca.isMajor, cb.isMajor, !ca.isAtWar(with: b), !ca.defensivePacts.contains(b), advancedDiplomacyAllowed(a, b) else { return false }
-        func enabled(_ c: Civilization) -> Bool { c.techs.contains { rs.techs[$0]?.uniques.contains(where: { $0.hasPrefix("Enables Defensive Pacts") }) == true } }
+        func enabled(_ c: Civilization) -> Bool { civHasApplyingUnique(c.id, "Enables Defensive Pacts") }   // DiplomacyFunctions.kt:202
         return enabled(ca) && enabled(cb) && hasFlag(a, b, "DeclarationOfFriendship") && !hasFlag(a, b, "DefensivePact") && !hasFlag(b, a, "DefensivePact")
     }
 }

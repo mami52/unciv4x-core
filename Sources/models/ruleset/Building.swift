@@ -23,6 +23,13 @@ struct BuildingDef: Decodable, Identifiable {
     let requiredResource: String?
     let greatPersonPoints: [String: Int]
     let specialistSlots: [String: Int]
+    /// Unciv Building.specialistSlots and greatPersonPoints are Counters - LinkedHashMaps read in the json's key order
+    /// (Counter.read). CityPopulationManager.getMaxSpecialists adds the slots in that order, and autoAssignPopulation's
+    /// `maxByOrNull` gives a tie between two equally ranked specialists to the first (RekMOD's Fine Art Specialist:
+    /// Artist, Writer, Musician); GreatPersonPointsBreakdown meets the points in it. Set by Ruleset.load from the file
+    /// that defined the building last (Ruleset.add replaces the whole building).
+    var specialistSlotsOrder: [String] = []
+    var greatPersonPointsOrder: [String] = []
     let hurryCostModifier: Int
     let requiredNearbyImprovedResources: [String]
 
@@ -59,6 +66,17 @@ struct BuildingDef: Decodable, Identifiable {
         requiredNearbyImprovedResources = try c.decodeIfPresent([String].self, forKey: .requiredNearbyImprovedResources) ?? []
     }
     var isAnyWonder: Bool { isWonder || isNationalWonder }
+    /// The slots in the json's order (Unciv Building.newSpecialists()); a name the order misses goes after it, sorted
+    var orderedSpecialistSlots: [(name: String, count: Int)] { Self.ordered(specialistSlots, specialistSlotsOrder) }
+    /// The great person points in the json's order (Unciv Building.greatPersonPoints)
+    var orderedGreatPersonPoints: [(name: String, count: Int)] { Self.ordered(greatPersonPoints, greatPersonPointsOrder) }
+    /// A Counter's entries in its json key order (Unciv Counter.read keeps it), names the order misses after it, sorted.
+    /// A key the json repeats is one map entry in Unciv, so it is kept once, where it first appears.
+    static func ordered(_ counter: [String: Int], _ order: [String]) -> [(name: String, count: Int)] {
+        var seen = Set<String>()
+        let known = order.filter { counter[$0] != nil && seen.insert($0).inserted }
+        return (known + counter.keys.filter { !known.contains($0) }.sorted()).map { ($0, counter[$0]!) }
+    }
     var cannotBeHurried: Bool { uniques.contains("Cannot be hurried") }
 }
 
@@ -78,9 +96,10 @@ extension GameState {
     }
 
     /// Unciv hasTagUnique(tag[, state]): a unique whose placeholder text is the tag - with a state its
-    /// conditionals must hold, without one (`hasTagUnique(tag)`) they are not looked at.
+    /// conditionals must hold and it must not be timed (UniqueMap.hasMatchingTagUnique, 4.22.17 #15917: a
+    /// `<for [n] turns>` unique is a trigger), without one (`hasTagUnique(tag)`) they are not looked at.
     func hasTagUnique(_ uniques: [Unique], _ tag: String, _ ctx: UniqueContext?) -> Bool {
-        uniques.contains { u in u.pattern == tag && (ctx.map { c in self.conditionalsHold(u, c) } ?? true) }
+        uniques.contains { u in u.pattern == tag && (ctx.map { c in u.timedTurns == nil && self.conditionalsHold(u, c) } ?? true) }
     }
 
     /// Unciv Technology.matchesFilter: all, its name, its era, then (only when a state with a game is known)

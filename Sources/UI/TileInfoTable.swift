@@ -17,16 +17,30 @@ struct TileInfoTableView: View {
     var body: some View {
         let s = controller.state
         // Unciv WorldScreen.update: bottomTileInfoTable.civView = getGameViewConsideringForOfWar().civView
-        let lines = controller.tileDescriptionLines(coord, viewer: controller.viewCivId)
+        // MarkupRenderer.render(..., iconDisplay = IconDisplay.None): no link icons, so each FormattedLine's label is
+        // tr()'d with its ruleset icons (FormattedLine.render: `hideIcons = iconCount != 0`)
+        let lines = FontRulesetIcons.showing { controller.tileDescriptionLines(coord, viewer: controller.viewCivId) }
         let stats = s.map[coord].map { s.yields(of: $0, for: controller.viewCivId) } ?? Stats()
         let table = VStack(alignment: .leading, spacing: 2) {
             if !stats.isEmpty {
-                Button { showBreakdown = true } label: { Text(stats.short).font(Theme.small.bold()).foregroundStyle(Theme.gold) }.buttonStyle(.plain)
+                Button { showBreakdown = true } label: { InlineIcons.text(stats.uncivTileInfoText, size: 10).font(Theme.small.bold()).foregroundStyle(Theme.gold) }.buttonStyle(.uncivPlain)
             }
+            // MarkupRenderer's lines are Labels: the font draws their symbols ("Farm - 3⏳", "Warrior - 4⏳") as images
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 if let link = line.link {
-                    Button { controller.civilopediaEntry = link; controller.showCivilopedia = true } label: { Text(line.text).font(Theme.small).foregroundStyle(Theme.cream).lineLimit(1) }.buttonStyle(.plain)
-                } else { Text(line.text).font(Theme.small).foregroundStyle(Theme.cream).lineLimit(1) }
+                    Button { controller.civilopediaEntry = link; controller.showCivilopedia = true } label: { InlineIcons.text(line.text, size: 10).font(Theme.small).foregroundStyle(line.color ?? Theme.cream).lineLimit(1) }.buttonStyle(.uncivPlain)
+                } else { InlineIcons.text(line.text, size: 10).font(Theme.small).foregroundStyle(Theme.cream).lineLimit(1) }
+            }
+            // Unciv TileInfoTable.updateTileTable (TileInfoTable.kt:44-48): with "View entire map" the tile's
+            // `position().toPrettyString()`, with "Show tile image locations" `"Images: " + tileBaseImages.joinToString
+            // { "\n" + it.name }` - the default ", " between the names
+            if UserSettings.debugVisibleMap {
+                let p = s.map.uncivPosition(coord)
+                Text(L("(\(p.x),\(p.y))")).font(Theme.small)   // Unciv 5.0.1: `toPrettyString().toLabel()`, through tr() now.foregroundStyle(Theme.cream).padding(5)
+            }
+            if debugShowTileImageLocations {
+                Text("Images: " + (controller.scene.tileBaseImages[coord] ?? []).map { "\n" + $0 }.joined(separator: ", "))
+                    .font(Theme.small).foregroundStyle(Theme.cream)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -41,7 +55,7 @@ struct TileInfoTableView: View {
         }
         // opaque, so what lies beneath - the map, an entry of the notification list scrolled under it - never shows through
         // its lines; Unciv's skin tints it `baseColor.darken(0.5f)` with the border addBorderAllowOpacity(1f, Color.WHITE)
-        .padding(8).background(RoundedRectangle(cornerRadius: 8).fill(Theme.panelDark)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.8), lineWidth: 1))
+        .padding(.horizontal, 10).padding(.vertical, 8).glassCard(radius: 12, opacity: 0.6)   // Unciv 4X's own glass card (20 Oct)
         .overlay { if showBreakdown, let t = s.map[coord] { breakdownPopup(t) } }
     }
 
@@ -53,7 +67,8 @@ struct TileInfoTableView: View {
         let rows = s.tileStatsBreakdown(t, civId: controller.viewCivId, city: s.owningCity(t.coord))
         return Panel(highlighted: true) {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, r in Text("\(L(r.0)): \(r.1.short)").font(Theme.small).foregroundStyle(Theme.cream) }
+                // `"${name.tr()}: {${stats.clone()}}"` - Stats.toString: "+2 ⚙Production, +1 ⁂Food" (TileInfoTable.kt:64-67)
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, r in InlineIcons.text("\(L(r.0)): \(r.1.uncivTextWithIcons)", size: 10).font(Theme.small).foregroundStyle(Theme.cream) }
                 Button(L("Close")) { showBreakdown = false }.buttonStyle(ThemedButtonStyle(compact: true))
             }
         }.fixedSize().offset(y: -60)

@@ -29,7 +29,7 @@ extension GameState {
     /// Unciv DiplomacyFunctions.canTradeEmbassies: a major civ with the EnablesEmbassies unique.
     func canTradeEmbassies(_ civId: Int) -> Bool {
         guard let a = civ(civId), a.isMajor else { return false }
-        return a.techs.contains { rs.techs[$0]?.uniques.contains(where: { $0.hasPrefix("Enables establishment of embassies") || $0.hasPrefix("Enables embassies") }) == true }
+        return civHasApplyingUnique(civId, "Enables establishment of embassies", "Enables embassies")   // DiplomacyFunctions.kt:106
     }
 
     var embassyCost: Double { 30 * speed.goldCostModifier }
@@ -51,7 +51,9 @@ extension GameState {
         guard canEstablishEmbassy(civId, with: other), let i = civIndex(civId), civs[i].gold >= embassyCost else { return false }
         civs[i].gold -= embassyCost
         civs[i].embassiesWith.insert(other)
-        civs[i].explored.formUnion(cities(of: other).filter { $0.isCapital }.flatMap { map.tilesWithin($0.coord, radius: 2) })
+        let revealed = cities(of: other).filter { $0.isCapital }.flatMap { map.tilesWithin($0.coord, radius: 2) }
+        noteExplored(civId, revealed)
+        civs[i].explored.formUnion(revealed)
         // as TradeLogic's Embassy transfer: `forEachTileInDistance(2) { it.setExplored(to, true) }`, ring by ring
         if let capital = cities(of: other).first(where: { $0.isCapital }) { checkExploredRegion(i, map.tilesInDistanceUncivOrder(capital.coord, radius: 2), explorer: nil) }
         applyEmbassyModifiers(civId, with: other)
@@ -70,7 +72,8 @@ extension GameState {
     /// RequiresEmbassiesForDiplomacy unique anything goes, with it `a`'s manager must carry SharedEmbassies.
     /// Ours also accepted two one-way embassies, which Unciv does not.
     func advancedDiplomacyAllowed(_ a: Int, _ b: Int) -> Bool {
-        let requires = rs.globalUniques.contains { $0.pattern == "Requires establishing embassies to conduct advanced diplomacy" }
+        // `civInfo.hasUnique(UniqueType.RequiresEmbassiesForDiplomacy)`: any of the civ's uniques, its conditionals holding
+        let requires = civUniques(a).contains { $0.pattern == "Requires establishing embassies to conduct advanced diplomacy" && conditionalsHold($0, UniqueContext(civId: a)) }
         return !requires || hasModifier(a, b, .SharedEmbassies)
     }
 
@@ -91,7 +94,10 @@ extension GameState {
     func declareFriendship(_ a: Int, _ b: Int) {
         guard let ai = civIndex(a), let bi = civIndex(b) else { return }
         setModifier(a, b, .DeclarationOfFriendship, 35); setModifier(b, a, .DeclarationOfFriendship, 35)
-        setFlag(a, b, "DeclarationOfFriendship", 30); setFlag(b, a, "DeclarationOfFriendship", 30)
+        // Unciv 5.0.1 (f9c694b77): lasts as long as other diplomatic deals, so it scales with game speed like them -
+        // `civInfo.gameInfo.speed.dealDuration` (it was a fixed 30)
+        let duration = speed.dealDuration
+        setFlag(a, b, "DeclarationOfFriendship", duration); setFlag(b, a, "DeclarationOfFriendship", duration)
         civs[ai].friendships[b] = turn; civs[bi].friendships[a] = turn
         for third in commonKnownCivIds(a, b, withSpectators: true) {
             notify(third, "[\(civs[ai].nation)] and [\(civs[bi].nation)] have signed a Declaration of Friendship!", category: .Diplomacy, icons: [civs[ai].nation, "Diplomacy", civs[bi].nation])

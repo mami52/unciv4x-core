@@ -277,13 +277,17 @@ extension GameState {
         case .building(let name):
             addBuilding(cityIndex: ci, name)   // Building.construct
         case .unit(let name):
-            guard let def = rs.units[name], let spawned = spawnUnit(name, civId: civId, at: cities[ci].coord), let ui = unitIndex(spawned.id) else { return false }   // nothing built - no pay
-            units[ui].charges = def.spreadCharges   // religion already set by spawnUnit (Unciv addUnit rule)
+            guard let def = rs.units[name], let spawned = spawnUnit(name, civId: civId, at: cities[ci].coord) else { return false }   // nothing built - no pay
+            // What construct does to the unit placed reaches no unit once its own effects have destroyed or upgraded it
+            // (placedUnitIndex); the unit is bought all the same - construct returns it (BaseUnit.kt:370-381)
+            if let ui = placedUnitIndex(spawned) { units[ui].charges = def.spreadCharges }   // religion already set by spawnUnit (Unciv addUnit rule)
             // Unciv BaseUnit.construct → civ.units.addUnit(unit, city): a great person is announced as born there
-            if def.isGreatPerson, let c = city(cityId) { notify(civId, "A [\(name)] has been born in [\(c.name)]!", category: .General, icons: [name], actions: [.unit(spawned.coord, spawned.id)]) }
-            if !settings.godMode, def.canMoveImmediatelyOnceBought != true { units[ui].movementLeft = 0 }   // BaseUnit.construct(boughtWith)
-            if let c = city(cityId) { addConstructionBonuses(unitIndex: ui, city: c) }
-            civs[civIdx].everEarnedUnits.insert(name)
+            if def.isGreatPerson, let c = city(cityId) {
+                notify(civId, "A [\(name)] has been born in [\(c.name)]!", category: .General, icons: [name], actions: [.unit(spawned.coord, spawned.id)])
+                greatPersonBornQuests()   // Unciv 5.0.1 (78f4b2744): every alive city-state handles its individual quests
+            }
+            if !settings.godMode, def.canMoveImmediatelyOnceBought != true, let ui = placedUnitIndex(spawned) { units[ui].movementLeft = 0 }   // BaseUnit.construct(boughtWith)
+            if let c = city(cityId) { addConstructionBonuses(HeldUnit(id: spawned.id, gen: 0), city: c) }
         }
         if !settings.godMode, let cix = cityIndex(cityId) {
             spendStat(stat, Double(cost), cityIndex: cix)   // city.addStat(stat, -cost)
@@ -304,6 +308,7 @@ extension GameState {
             }
             if increasing {
                 if case .unit(let u) = p, rs.units[u]?.greatPersonType != nil { civs[civIdx].faithGreatPeopleBought += 1 }   // legacy counter
+                if civs[civIdx].boughtWithIncreasingPrice[p.name] == nil { civs[civIdx].boughtItemsOrder.append(p.name) }   // a new Counter key goes last
                 civs[civIdx].boughtWithIncreasingPrice[p.name, default: 0] += 1
             }
             if workDoneBefore == 0 { payConstructionStockpileCosts(cityId: cityId, p) }
@@ -357,13 +362,15 @@ extension GameState {
     /// the unit's XP, then every "All newly-trained [unitFilter] units [cityFilter] receive the [promotion] promotion"
     /// adds its promotion for free (UnitPromotions.addPromotion, with its triggers). The uniques are the city's
     /// (city.forEachMatchingUnique: conditionals read in the city's state).
-    func addConstructionBonuses(unitIndex ui: Int, city: City) {
-        let spawned = units[ui]
-        let unitId = spawned.id
+    func addConstructionBonuses(unitIndex ui: Int, city: City) { addConstructionBonuses(hold(units[ui].id), city: city) }
+    /// `held`: the MapUnit the caller holds - the destroyed one once its own effects have upgraded it away, whose XP is
+    /// then set to no purpose but whose promotions still fire their triggers on it (heldAddPromotion).
+    func addConstructionBonuses(_ held: HeldUnit, city: City) {
+        guard let spawned = heldUnit(held) else { return }
         var xp = 0
         for u in cityMatchingUniques(city, "New [] units start with [] XP []")
             where unitMatches(spawned, u.param(0)) && cityMatchesFilter(u.param(2), city: city, viewer: city.civId) { xp += u.int(1) }
-        units[ui].xp = xp
+        updateHeld(held) { $0.xp = xp }
         for u in cityMatchingUniques(city, "All newly-trained [] units [] receive the [] promotion") {
             guard cityMatchesFilter(u.param(1), city: city, viewer: city.civId) else { continue }
             let filter = u.param(0)
@@ -371,8 +378,8 @@ extension GameState {
             // "relevant" is not a unit filter - it means the promotion itself lists this unit's type, which is how
             // the Alhambra hands Drill I to land units only.
             let isRelevantPromotion = filter == "relevant" && rs.promotionOrder.contains { $0.name == promotion && $0.unitTypes.contains(spawned.def.unitType) }
-            guard let now = unit(unitId), isRelevantPromotion || unitMatches(now, filter) else { continue }
-            addPromotion(unitId: unitId, promotion, isFree: true)
+            guard let now = heldUnit(held), isRelevantPromotion || unitMatches(now, filter) else { continue }
+            heldAddPromotion(held, promotion, isFree: true)
         }
     }
 
@@ -420,7 +427,7 @@ extension GameState {
         let previousHappiness = happinessCache[civId] ?? 0
         // The field is written HERE and only here, as Unciv writes civ.stats.happiness.
         let happinessNow = Stats.roundToInt(happinessBreakdown(civId).total)   // Unciv `values.sum().roundToInt()`
-        if ProcessInfo.processInfo.environment["DUMP_HAPPY"] == civs[ci].nation, happinessCache[civId] != happinessNow {
+        if ProcEnv["DUMP_HAPPY"] == civs[ci].nation, happinessCache[civId] != happinessNow {
             print("HAPPYE t=\(turn) \(civs[ci].nation) \(happinessCache[civId].map(String.init) ?? "-") -> \(happinessNow) from \(file):\(line) rows=\(happinessBreakdown(civId).rows.filter { $0.1 != 0 }.map { "\($0.0)=\($0.1)" }) cities=" + cities(of: civId).map { c in "\(c.name):\(currentCityStats(c.id).happinessRows.first { $0.0 == "Buildings" }?.1 ?? 0)" }.joined(separator: ","))
         }
         happinessCache[civId] = happinessNow
@@ -428,14 +435,14 @@ extension GameState {
         if previousHappiness != happinessNow,
            rs.happinessLevelsThatAffectUniques.contains(where: { (happinessNow < $0) != (previousHappiness < $0) }) {
             for c in cities(of: civId) { updateCityStats(c.id, updateCivStats: false, reason: "CityConstructions:32253") }
-            if ProcessInfo.processInfo.environment["DUMP_HAPPY"] == civs[ci].nation {
+            if ProcEnv["DUMP_HAPPY"] == civs[ci].nation {
                 print("HAPPYX t=\(turn) cross \(previousHappiness)->\(happinessNow) cities=" + cities(of: civId).map { c in "\(c.name):\(currentCityStats(c.id).happinessRows.first { $0.0 == "Buildings" }?.1 ?? 0)\(c.buildings.contains("Castle") ? "C" : "")" }.joined(separator: ","))
             }
         }
         var total = Stats()
         let rows = statMapForNextTurn(civId)
         for row in rows { total = (total + row.1).f32 }   // Unciv `for (stats in statMapForNextTurn.values) newStats.add(stats)`, in Float
-        if ProcessInfo.processInfo.environment["NEXTGOLD_CIV"] == civs[ci].nation, (civs[ci].statsForNextTurn?.gold ?? -999) != total.gold {
+        if ProcEnv["NEXTGOLD_CIV"] == civs[ci].nation, (civs[ci].statsForNextTurn?.gold ?? -999) != total.gold {
             print("NEXTGE t=\(turn) \(civs[ci].statsForNextTurn?.gold ?? -999) -> \(total.gold) from \(file):\(line) cities=" + cities(of: civId).map { "\($0.name):\(storedCityStats[$0.id]?.total.gold ?? -1)" }.joined(separator: ",") + " rows=" + rows.filter { $0.1.gold != 0 }.map { "\($0.0)=\($0.1.gold)" }.joined(separator: ","))
         }
         civs[ci].statsForNextTurn = total
@@ -456,15 +463,17 @@ extension GameState {
     }
 
     /// Same answer as membership in buildableUnits/buildableBuildings, without building the whole list (Unciv isBuildable for one construction)
-    func canProduce(_ p: Production, in city: City) -> Bool {
+    /// `ownQueue`: Unciv INonPerpetualConstruction.isBuildable(cityConstructions, ownQueue) (4.22.18, #15937) - nil is the
+    /// whole queue, see buildingRejections.
+    func canProduce(_ p: Production, in city: City, ownQueue: [Production]? = nil) -> Bool {
         guard let civ = civ(city.civId) else { return false }
         switch p {
         case .unit(let n):
             guard let u = rs.availableUnitDefs(for: civ.nation).first(where: { $0.name == n }) else { return false }
-            return unitRejections(u, city: city).isEmpty
+            return unitRejections(u, city: city, ownQueue: ownQueue).isEmpty
         case .building(let n):
             guard let b = rs.availableBuildingDefs(for: civ.nation).first(where: { $0.name == n }) else { return false }
-            return buildingRejections(b, city: city).isEmpty
+            return buildingRejections(b, city: city, ownQueue: ownQueue).isEmpty
         }
     }
 
@@ -472,7 +481,8 @@ extension GameState {
 
     func removeFromQueue(cityId: Int, index: Int) {
         guard let ci = cityIndex(cityId), cities[ci].productionQueue.indices.contains(index) else { return }
-        cities[ci].productionQueue.remove(at: index)
+        let removed = cities[ci].productionQueue.remove(at: index)
+        removeImprovementForBuilding(cityIndex: ci, removed)   // Unciv removeFromQueue: the CreatesOneImprovement marker
     }
 
     /// Unciv CityConstructions.lowerPriority: a queued entry swaps places with the one after it
@@ -487,15 +497,6 @@ extension GameState {
         let item = cities[ci].productionQueue.remove(at: index)
         if let cur = cities[ci].currentProduction { cities[ci].productionQueue.insert(cur, at: 0) }
         cities[ci].currentProduction = item
-    }
-
-    func chooseDefaultProduction(cityId: Int) {
-        guard let ci = cityIndex(cityId), cities[ci].currentProduction == nil else { return }
-        // Unciv: a puppet is ranked by the same construction automation as any other city
-        let city = cities[ci]
-        let mil = buildableUnits(for: city).filter { !$0.isCivilian }.sorted { $0.cost < $1.cost }
-        if let b = buildableBuildings(for: city).first(where: { $0.name == Names.obelisk }) { cities[ci].currentProduction = .building(b.name) }
-        else if let u = mil.first { cities[ci].currentProduction = .unit(u.name) }
     }
 
     /// Unciv CityConstructions.constructionBegun: pay the stockpiled resource costs, then the build-start alert
@@ -574,11 +575,21 @@ extension GameState {
     /// `queuePosition` is Unciv's; nil is its -1 ("not from the queue"). The AI (UseGoldAutomation) passes 0.
     /// `automatic` is Unciv's: the AI's purchase (true) lets an emptied queue choose again, the player's (false) leaves Idle.
     @discardableResult
-    func purchase(cityId: Int, _ p: Production, queuePosition: Int? = nil, fromList: Bool = false, automatic: Bool = true) -> Bool {
+    func purchase(cityId: Int, _ p: Production, queuePosition: Int? = nil, fromList: Bool = false, automatic: Bool = true, tile: HexCoord? = nil) -> Bool {
         guard let ci = cityIndex(cityId), let civIdx = civIndex(cities[ci].civId), canPurchase(p, in: cities[ci]) else { return false }
         let civId = cities[ci].civId
         let cost = purchaseCost(p, for: civId, in: cities[ci])
         guard settings.godMode || civs[civIdx].gold >= Double(cost) else { return false }
+        // Unciv CityConstructions.purchaseConstruction (CityConstructions.kt:762-770): a "Creates a [] improvement on a
+        // specific tile" building needs its tile first - the one given, else Automation.getTileForConstructionImprovement,
+        // and with none `return false` (nothing bought, nothing paid); then tryPlaceCreateOneImprovementMarker (:893-905):
+        // already this city's marker for the improvement, or a tile canPlaceCreateOneImprovementOn accepts and marks.
+        // Ours bought it without a tile: an AI paid 200 Gold for a building whose improvement is "Unbuildable"
+        // (trig scenario t=36, Persia's Test Cairn Lodge), where Unciv's useGold buys nothing.
+        if let imp = improvementToCreate(p, civId: cities[ci].civId) {
+            guard let finalTile = tile ?? tileForConstructionImprovement(cities[ci], imp) else { return false }
+            guard tryPlaceCreateOneImprovementMarker(cityIndex: ci, imp, finalTile) else { return false }
+        }
         // The city screen buys its current construction without naming a position; that is position 0 there.
         let position: Int? = queuePosition ?? ((!fromList && cities[ci].currentProduction == p) ? 0 : nil)
         let workDoneBefore = workDone(p, in: cities[ci])
@@ -586,10 +597,11 @@ extension GameState {
         case .building(let name):
             addBuilding(cityIndex: ci, name)   // Building.construct
         case .unit(let name):
-            guard let spawned = spawnUnit(name, civId: civId, at: cities[ci].coord), let ui = unitIndex(spawned.id) else { return false }   // nothing built - no pay
-            if !settings.godMode, rs.units[name]?.canMoveImmediatelyOnceBought != true { units[ui].movementLeft = 0 }
-            if let c = city(cityId) { addConstructionBonuses(unitIndex: ui, city: c) }
-            civs[civIdx].everEarnedUnits.insert(name)
+            guard let spawned = spawnUnit(name, civId: civId, at: cities[ci].coord) else { return false }   // nothing built - no pay
+            // BaseUnit.construct: the penalty and the bonuses go to the MapUnit placed - none once its own effects have
+            // destroyed or upgraded it (placedUnitIndex), though it is bought all the same
+            if !settings.godMode, rs.units[name]?.canMoveImmediatelyOnceBought != true, let ui = placedUnitIndex(spawned) { units[ui].movementLeft = 0 }
+            if let c = city(cityId) { addConstructionBonuses(HeldUnit(id: spawned.id, gen: 0), city: c) }
         }
         if !settings.godMode {
             civs[civIdx].gold -= Double(cost); goldTrace(civId, -Double(cost))   // city.addStat(Gold, -cost)
@@ -627,8 +639,9 @@ extension GameState {
     /// Unciv CityConstructions.validateConstructionQueue (+ validateInProgressConstructions, which our
     /// validateConstructions does in the same pass): it always ends in chooseNextConstruction().
     func validateConstructionQueue(cityId: Int) {
-        validateConstructions(cityId: cityId)
+        validateConstructions(cityId: cityId, markers: false)
         chooseNextConstructionIfAutomated(cityId: cityId)
+        validateCreatesOneImprovementMarkers(cityId: cityId)   // Unciv validateConstructionQueue: after chooseNextConstruction
         if GameState.evlogOn { EvLog.flushProduction() }   // EVLOG: Unciv evProdCheck at the end of validateConstructionQueue
     }
 
@@ -663,27 +676,26 @@ extension GameState {
         // and `builtBuildings.add(buildingName)` (a set)
         if !cities[ci].buildings.contains(name) { cities[ci].buildings.append(name) } else { cities[ci].duplicateBuildingObjects.append(name) }
         buildingUniquesChanged(cityIndex: ci)
-        // Unciv applyCreateOneImprovement: the improvement appears on the tile the construction claimed
-        for u in def.uniqueObjects where u.pattern == "Creates a [] improvement on a specific tile" {
-            guard let c = self.city(cityId), let cx = cityIndex(cityId) else { break }
-            let target = c.reservedImprovementTile ?? tileForCreatedImprovement(c, u.param(0))
-            cities[cx].reservedImprovementTile = nil; cities[cx].reservedImprovement = ""
-            // Unciv: removeCreatesOneImprovementMarker(removeConstruction = false), then
-            // `tileForImprovement.setImprovement(improvement, city.civ)` - resource recount, the city's refresh, the
-            // improvement's triggers and feature removal. We set the tile fields by hand.
-            if let t = target {
-                // the marker's queue is cleared (Unciv only for a marked tile: turnsToImprovement < 0)
-                if c.reservedImprovementTile == t, var tile = map[t] { GameState.setImprovementQueue(&tile, []); map[t] = tile }
-                removeCreatesOneImprovementMarker(at: t)
-                setImprovement(at: t, u.param(0), civToActivateBroaderEffects: civId)
-            }
+        // Unciv applyCreateOneImprovement (CityConstructions.kt:1072-1081): the building's improvementToCreate (the first
+        // "Creates a [] improvement on a specific tile"), then getTileForImprovement - the first of the city's tiles, in
+        // its HashSet walk, marked for that improvement - `?: return`: without a marked tile nothing is placed and nothing
+        // is cleared. Then removeCreatesOneImprovementMarker(removeConstruction = false) and
+        // `tileForImprovement.setImprovement(improvement, city.civ)`.
+        if let imp = improvementToCreate(.building(name), civId: civId),
+           let c = self.city(cityId),
+           let t = tileForImprovement(c, imp) {
+            removeCreatesOneImprovementMarker(at: t, removeConstruction: false)
+            setImprovement(at: t, imp, civToActivateBroaderEffects: civId)
         }
         // Unciv triggerNewBuildingUniques: the building's own triggerable uniques, then TriggerUponConstructingBuilding(CityFilter).
         // One pass in uniqueObjects (json) order - the National Intelligence Agency promotes its spies BEFORE it recruits
         // the extra one ("Order is significant here") - skipping a unique with a trigger conditional, each repeated
         // getUniqueMultiplier(city.state) times; triggerUniques checks conditionalsApply.
         guard let city = self.city(cityId) else { return }
-        let newBuildingUniques = def.uniqueObjects.filter { ["Free [] appears", "[] free [] units appear", "Free Great Person", "Free Social Policy", "Free Technology", "[] Free Technologies", "Empire enters golden age", "Gain a free [] []", "Triggers a Cultural Victory upon completion", "Triggers a global alert upon completion", "Triggers voting for the Diplomatic Victory", "Provides the cheapest [] building in your first [] cities for free", "[] population []", "Promotes all spies [] time(s)", "Gain an extra spy"].contains($0.pattern) && !hasTriggerConditional($0) }
+        // Every unique of the building goes to triggerUnique (CityConstructions.kt:662-671), which ignores the ones that
+        // are not triggerable; a fixed list here missed a mod building's "Instantly provides", "Adopt", "Gain control
+        // over [] tiles []" or "[] units gain the [] promotion".
+        let newBuildingUniques = def.uniqueObjects.filter { !hasTriggerConditional($0) }
         triggerUniques(multiplied(newBuildingUniques, UniqueContext(civId: civId, city: city)), civId: civId, cityId: cityId, triggerText: "due to constructing [\(name)]")
         triggerConditionalUniques(civId: civId, cityId: cityId, triggerText: "due to constructing [\(name)]") { u in (u.pattern == "upon constructing []" && self.buildingMatches(name, u.param(0))) || (u.pattern == "upon constructing [] []" && self.buildingMatches(name, u.param(0)) && self.cityMatchesFilter(u.param(1), city: city, viewer: civId)) }
         // Unciv: `if (building.hasUnique(EnemyUnitsSpendExtraMovement)) civ.cache.updateHasActiveEnemyMovementPenalty()`
@@ -697,25 +709,26 @@ extension GameState {
         let happinessAfter = happiness(of: civId)
         if happinessBefore != happinessAfter,
            rs.happinessLevelsThatAffectUniques.contains(where: { (happinessAfter < $0) != (happinessBefore < $0) }) {
-            for i in cities.indices where cities[i].civId == civId && cities[i].id != cityId { reassignPopulationDeferred(i) }
+            for c in cities(of: civId) where c.id != cityId { if let i = cityIndex(c.id) { reassignPopulationDeferred(i) } }   // Unciv CityConstructions.kt:656 `city.civ.cities.filter { it != city }` - the civ's order
         }
         if tryFree { tryAddFreeBuildings(civId) }
     }
 
     /// Unciv CityConstructions.removeBuilding: the building goes, a tile improvement it created goes with it, and
-    /// updateUniques runs.
+    /// updateUniques runs - whether or not the city had it (CityConstructions.kt:684-700 checks only that the ruleset
+    /// knows the name): moveToCiv's free-building loop and Civilization.moveCapitalTo's old indicator call it for names
+    /// the city may not hold, and each such call still refreshes the connections, the city's stats and the resources.
     func removeBuilding(cityIndex ci: Int, _ name: String) {
-        guard cities.indices.contains(ci), cities[ci].builtBuildingObjects.contains(name) else { return }
+        guard cities.indices.contains(ci), rs.buildings[name] != nil else { return }
         // Unciv `builtBuildingObjects.withoutItem(building)` drops the FIRST copy - the one `buildings` holds - and
         // `builtBuildings.remove(name)` the name: a second copy stays an object without a name. Removing the name
         // again finds only that copy.
         if cities[ci].buildings.contains(name) { cities[ci].buildings.removeAll { $0 == name } }
         else if let k = cities[ci].duplicateBuildingObjects.firstIndex(of: name) { cities[ci].duplicateBuildingObjects.remove(at: k) }
-        if let def = rs.buildings[name] {
-            for u in def.uniqueObjects where u.pattern == "Creates a [] improvement on a specific tile" {
-                if let t = cities[ci].tiles.first(where: { map[$0]?.improvement == u.param(0) }) { removeImprovement(at: t) }   // Unciv tile.removeImprovement()
-            }
-        }
+        // Unciv removeBuilding (CityConstructions.kt:693-696): hasCreateOneImprovementUnique - the first such unique -
+        // then getImprovementToCreate(ruleset, civ)!!, the civ's equivalent, and the first city tile holding it loses it
+        if let imp = improvementToCreate(.building(name), civId: cities[ci].civId),
+           let t = uncivTileWalk(cities[ci]).first(where: { map[$0]?.improvement == imp }) { removeImprovement(at: t) }   // Unciv tile.removeImprovement()
         buildingUniquesChanged(cityIndex: ci)
     }
 
@@ -761,12 +774,18 @@ extension GameState {
             }
         case .unit(let name):
             var builtUnit: Unit? = nil
-            if let spawned = spawnUnit(name, civId: city.civId, at: city.coord), let ui = unitIndex(spawned.id) {
+            if let spawned = spawnUnit(name, civId: city.civId, at: city.coord) {
                 builtUnit = spawned
-                if rs.units[name]?.isGreatPerson == true { notify(city.civId, "A [\(name)] has been born in [\(city.name)]!", category: .General, icons: [name], actions: [.unit(spawned.coord, spawned.id)]) }   // Unciv construct → addUnit
-                if let cv = civIndex(city.civId) { civs[cv].everEarnedUnits.insert(name) }
-                addConstructionBonuses(unitIndex: ui, city: city)
-                applyDefaultPromotions(unitId: spawned.id, city: city)   // Unciv "Use default promotions"
+                if rs.units[name]?.isGreatPerson == true {   // Unciv construct → addUnit
+                    notify(city.civId, "A [\(name)] has been born in [\(city.name)]!", category: .General, icons: [name], actions: [.unit(spawned.coord, spawned.id)])
+                    greatPersonBornQuests()   // Unciv 5.0.1 (78f4b2744): every alive city-state handles its individual quests
+                }
+                // construct's bonuses and completeConstruction's saved promotions go to the MapUnit placed: the destroyed one
+                // once its own effects have upgraded it away - RekMOD's Kuva-yi Milliye, become Infantry at once, leaves the
+                // Barracks' XP behind - though the unit is built all the same (construct returns it)
+                let placedHeld = HeldUnit(id: spawned.id, gen: 0)
+                addConstructionBonuses(placedHeld, city: city)
+                applyDefaultPromotions(placedHeld, city: city)   // Unciv "Use default promotions"
             }
             else { notify(city.civId, "No space available to place [\(name)] near [\(city.name)]", category: .Production, icons: [name], coord: city.coord); return false }   // Unciv completeConstruction
             // Unciv: MapUnitAction(unit) and CivilopediaAction(construction.makeLink()), with NotificationIcon.Construction and the unit
@@ -785,11 +804,19 @@ extension GameState {
     /// next real construction starts with. Ours always added them to the current progress, so a forest chopped for a
     /// city between two builds lost its hammers (deity t=54, Orleans 24 where Unciv had 44).
     func addProductionPoints(cityIndex ci: Int, _ amount: Int) {
-        if cities[ci].currentProduction == nil { cities[ci].productionOverflow += amount }
-        else { cities[ci].productionStored += Double(amount) }
+        guard let cur = cities[ci].currentProduction else { cities[ci].productionOverflow += amount; return }
+        // `if (!inProgressConstructions.containsKey(name)) inProgressConstructions[name] = 0`: the entry exists from here on,
+        // even when nothing is added (workDoneOn marks the current construction's entry)
+        if !cities[ci].inProgressOrder.contains(cur.name) { cities[ci].inProgressOrder.append(cur.name) }
+        cities[ci].productionStored += Double(amount)
+        cities[ci].workDoneOn = cur.name
     }
 
-    func spawnUnit(_ name: String, civId: Int, at c: HexCoord, caller: String = #function) -> Unit? {
+    /// `unitId`: Unciv TileMap.placeUnitNearTile(..., unitId) → BaseUnit.newMapUnit `unit.id = unitId ?: getNextUnitId()` - a
+    /// replacement keeps the id of the unit it stands in for (a captured settler's worker) and draws no new one.
+    /// `fireGainTriggers`: false for Unciv's callers of TileMap.placeUnitNearTile itself (barbarian spawns, rebels), which
+    /// skip UnitManager.placeUnitNearTile's gaining triggers, its second resource update and LandUnitsCrossTerrainAfterUnitGained.
+    func spawnUnit(_ name: String, civId: Int, at c: HexCoord, unitId: Int? = nil, fireGainTriggers: Bool = true, caller: String = #function) -> Unit? {
         defer { if let i = units.indices.last, units[i].originalCiv == -1, units[i].civId == civId { units[i].originalCiv = civId } }
         guard let def = rs.units[name] else { return nil }
         // Unciv TileMap.placeUnitNearTile starts with `unit.assignOwner(civInfo, updateCivInfo = false)` → UnitManager.addUnit,
@@ -797,8 +824,9 @@ extension GameState {
         // place (and is removed again) leaves the list turned.
         rotateCivUnitsToNextDue(civId)
         if epochsDebug { let p = uncivPosition(c); print("SPAWN t=\(turn) \(civ(civId)?.nation ?? "?") \(name) at \(p.x),\(p.y) by=\(caller)") }
-        var unit = Unit(id: newId(), civId: civId, name: name, coord: c, movementLeft: Double(def.movement))
-        for p in def.promotions where rs.promotions[p] != nil && !unit.promotions.contains(p) { unit.promotions.append(p) }   // Unciv placeUnitNearTile: built-in promotions are free
+        var unit = Unit(id: unitId ?? newUnitId(), civId: civId, name: name, coord: c, movementLeft: Double(def.movement))
+        // The built-in promotions and the civ's come once the unit stands on its tile (see addPlacementPromotions): the
+        // unit is placed, enters its tile and sees without them, as Unciv's newMapUnit has none.
         unit.numberOfPromotions = 0
         // Unciv TileMap.placeUnitNearTile has ONE path for every unit: try the tile it was given, and if the
         // unit cannot move there, walk outwards ring by ring over passable neighbours and take the first tile
@@ -850,19 +878,40 @@ extension GameState {
                 unit.religion = majorityReligion(of: birthCity)
             }
         }
+        var namedFrom: (name: String, group: UnitNameGroup)? = nil
         for u in def.uniqueObjects where u.pattern == "[] gets a name from the [] group" {
-            if let names = rs.unitNameGroups[u.param(1)] {
-                let free = names.filter { !unitNamesTaken.contains($0) }   // Unciv: only names not yet used
-                // Unciv OneTimeUnitGetsName: `if (pair == null) return null` - a group with no free name left gives
-                // no name, takes none and draws nothing (rng.pick of an empty list does not draw)
-                if let picked = rng.pick(free) { unit.customName = picked; unitNamesTaken.insert(picked) }
+            // Unciv OneTimeUnitGetsName: every group named so or carrying the name as a tag unique (in the unit's state),
+            // available to the unit (its "Only available" uniques all hold, none of its "Unavailable" ones), each of their
+            // names not yet taken, paired with its group
+            let state = UniqueContext(civId: civId, unit: unit, tile: map[unit.coord])
+            let groupName = u.param(1)
+            let groups = rs.unitNameGroupList.filter { g in
+                g.name == groupName || g.uniques.map(Unique.init).contains { $0.pattern == groupName && conditionalsHold($0, state) }
+            }.filter { g in
+                let objects = g.uniques.map(Unique.init)
+                return !objects.contains { $0.pattern == "Only available" && !conditionalsHold($0, state) }
+                    && !objects.contains { $0.pattern == "Unavailable" && conditionalsHold($0, state) }
+            }
+            let pairs = groups.flatMap { g in g.unitNames.filter { !unitNamesTaken.contains($0) }.map { ($0, g) } }
+            if !pairs.isEmpty {
+                let free = pairs.map(\.0)   // Unciv: only names not yet used
+                // Unciv OneTimeUnitGetsName (UniqueTriggerActivation.kt:1422-1458): the free names `.shuffled().firstOrNull()`
+                // - an unseeded shuffle, so two Unciv runs of one save name their great people apart. The measurement copy
+                // seeds it as AirInterception's sweep and BattleUnitCapture's prize ships are seeded,
+                // `Random((turns * unit.getTile().position.toVector2().hashCode()).toLong())` on the tile the unit was just
+                // placed on (tools/unciv_measure.patch), and ours draws that same shuffle (Kotlin MutableList.shuffle,
+                // Fisher-Yates from the end) instead of the game's own rng. `if (pair == null) return null` - a group with
+                // no free name left gives no name and takes none.
+                var nameRandom = SeededRandom(kotlinSeedLong: Int64(Int32(truncatingIfNeeded: uncivTurns) &* uncivPositionVector2Hash(unit.coord)))
+                let order = nameRandom.shuffled(Array(free.indices))
+                if let k = order.first {
+                    unit.customName = pairs[k].0; unitNamesTaken.append(pairs[k].0)   // an ArrayList: the order taken
+                    namedFrom = (pairs[k].0, pairs[k].1)
+                }
             }
         }
-        // Nation traits such as "[{Military} {Land}] units gain the [Amphibious] promotion"
-        for u in civUniques(civId) where u.pattern == "[] units gain the [] promotion" && unitMatches(unit, u.param(0)) && rs.promotions[u.param(1)] != nil && !unit.promotions.contains(u.param(1)) {
-            unit.promotions.append(u.param(1))
-        }
         units.append(unit)
+        upgradeReplacements[unit.id] = nil   // a new MapUnit under this id (a captured settler's worker takes its id)
         // Unciv TileMap.placeUnitNearTile: `unit.putInTile(tile)` ends in moveThroughTile - the entering-tile
         // triggers, a camp or ruins on the tile, an UNGUARDED ENEMY CIVILIAN captured, terrain promotions, vision.
         // Ours ran those only for a unit that walked in: a prize ship placed on the tile of the Galleass it sank
@@ -870,12 +919,30 @@ extension GameState {
         moveThroughTile(unit.id, unit.coord)
         // EVLOG: Unciv logs UNIT_ADD right after putInTile, so a civilian the new unit captured there comes first
         if GameState.evlogOn { evUnitAdd(unit) }
-        guard let unit = self.unit(unit.id) else { return nil }
+        guard var unit = self.unit(unit.id) else { return nil }
         if let last = units.indices.last { units[last].addMovementMemory() }   // Unciv UnitManager.addUnit: the movement arrow starts here
+        // The MapUnit placed, as every later step here holds it - the destroyed one once its own effects have upgraded it away
+        let held = HeldUnit(id: unit.id, gen: 0)
+        addPlacementPromotions(held, def: def)
+        if let now = heldUnit(held) { unit = now }
+        // Unciv OneTimeUnitGetsName's effect after the name: `unit.promotions.addPromotion(name, true)` (nothing when the
+        // ruleset has no promotion of that name), then each triggerable unique of the name's group without a trigger
+        // modifier that holds in the unit's state
+        if let named = namedFrom {
+            heldAddPromotion(held, named.name, isFree: true)
+            if let now = heldUnit(held) {
+                let state = UniqueContext(civId: now.civId, unit: now, tile: map[now.coord])
+                for g in named.group.uniques.map(Unique.init) where isTriggerableUniqueType(g) && !hasTriggerConditional(g) && conditionalsHold(g, state) {
+                    if isLive(held) { triggerUniques([g], civId: now.civId, cityId: nil, unitId: now.id, tile: now.coord) }
+                    else { triggerUniques([g], civId: now.civId, cityId: nil, ghost: held, tile: now.coord) }
+                }
+            }
+            if let now = heldUnit(held) { unit = now }
+        }
         // No civ-wide view refresh here: Unciv's placement refreshes the civ's view only through putInTile →
         // moveThroughTile → updateVisibleTiles (and addPromotion's, the view unchanged by then), i.e. when the new unit
         // sees past ourTilesAndNeighboringTiles (revealFromCurrentTile above). Ours refreshed it after every placement,
-        // so a civ met through some other change of its view was met at the unit's birth: a test game, t=106
+        // so a civ met through some other change of its view was met at the unit's birth: scen3 medieval t=106
         // Denmark heard "We have encountered [Byzantium]!" before "A [Great Prophet] has been born in [Copenhagen]!",
         // where Unciv meets Byzantium at TurnManager.startTurn's updateViewableTiles after the prophet (TurnManager.kt:63).
         // Unciv TileMap.placeUnitNearTile, and only once the unit really has a tile - the early returns above
@@ -888,19 +955,46 @@ extension GameState {
         updateStatsForNextTurn(civId)   // "the new unit changes both unit upkeep and resource consumption"
         let needsResources = !resourceRequirementsPerTurn(requiredResource: def.requiredResource, uniques: def.uniqueObjects, ctx: UniqueContext(civId: civId, unit: unit)).isEmpty
         if needsResources { updateCivResources(civId) }
-        unitGainedTriggers(unit)
+        guard fireGainTriggers else { return unit }   // TileMap.placeUnitNearTile ends here
+        unitGainedTriggers(heldUnit(held) ?? unit, held: held)
         if needsResources { updateCivResources(civId) }   // Unciv UnitManager.placeUnitNearTile, after the triggers
-        // Unciv UnitManager.placeUnitNearTile, next: `forEachMatchingUnique(LandUnitsCrossTerrainAfterUnitGained,
-        // unit.cache.state) { if (unit.matchesFilter(params[1])) passableImpassables.add(params[0]) }` - every placement
-        // counts (a city-state's gift, a free great person, a trigger), not only a unit built, bought or earned.
-        if let ci = civIndex(civId) {
-            let gained = self.unit(unit.id) ?? unit
-            for q in civUniques(civId) where q.pattern == "Land units may cross [] tiles after the first [] is earned"
-                && conditionalsHold(q, UniqueContext(civId: civId, unit: gained)) && unitMatches(gained, q.param(1)) {
-                civs[ci].everEarnedUnits.insert(q.param(1))
-            }
-        }
+        // The unit's own "[This Unit] upgrades for free" may have replaced it: Unciv's `unit` is then the destroyed
+        // MapUnit, which the crossing's filter asks and which placeUnitNearTile returns (see placedUnitIndex)
+        landUnitsCrossTerrainAfterUnitGained(heldUnit(held) ?? unit)
         return unit
+    }
+
+    /// Unciv TileMap.placeUnitNearTile (TileMap.kt:745-752), once the unit is on its tile: `for (promotion in
+    /// unit.baseUnit.promotions) unit.promotions.addPromotion(promotion, true)`, then the civ's UnitsGainPromotion the same
+    /// way - each through UnitPromotions.addPromotion, so a promotion's "<upon gaining the [..] promotion>" uniques and its
+    /// direct effects fire, and the unit's view is refreshed. Ours appended the names before placing the unit. The civ's
+    /// uniques are those whose conditionals hold in the civ's own state (UniqueMap.forEachMatchingUnique), asked of the
+    /// unit as placed (RekMOD's Maori "[All] units gain the [Mana of Tumatauenga] promotion <after turn number [5]>"),
+    /// an upgrade's new unit included. `held` is the MapUnit placed: once an effect has upgraded it away, Unciv's later addPromotion calls go on with that destroyed
+    /// MapUnit (heldAddPromotion), its triggers firing on it; once destroyed outright, they reach none here.
+    func addPlacementPromotions(_ held: HeldUnit, def: UnitDef) {
+        for p in def.promotions {
+            guard heldUnit(held) != nil else { return }
+            heldAddPromotion(held, p, isFree: true)
+        }
+        guard let u0 = heldUnit(held) else { return }
+        let state = UniqueContext(civId: u0.civId)
+        for u in civUniques(u0.civId) where u.pattern == "[] units gain the [] promotion" && conditionalsHold(u, state) {
+            guard let now = heldUnit(held) else { return }
+            if unitMatches(now, u.param(0)) { heldAddPromotion(held, u.param(1), isFree: true) }
+        }
+    }
+
+    /// Unciv UnitManager.placeUnitNearTile, after the gaining triggers: `forEachMatchingUnique(LandUnitsCrossTerrainAfterUnitGained,
+    /// unit.cache.state) { if (unit.matchesFilter(params[1])) { passThroughImpassableUnlocked = true; passableImpassables.add(params[0]) } }`
+    /// - every placement counts (a city-state's gift, a free great person, a trigger, an upgrade), not only a unit built,
+    /// bought or earned. The terrain is kept, not the unit: Unciv's crossing does not ask for the unique again.
+    func landUnitsCrossTerrainAfterUnitGained(_ unit: Unit) {
+        guard let ci = civIndex(unit.civId) else { return }
+        for q in civUniques(unit.civId) where q.pattern == "Land units may cross [] tiles after the first [] is earned"
+            && conditionalsHold(q, UniqueContext(civId: unit.civId, unit: unit)) && unitMatches(unit, q.param(1)) {
+            civs[ci].passableImpassables.insert(q.param(0))
+        }
     }
 
     /// Unciv UnitManager.getCivUnitsStartingAtNextDue, as addUnit and removeUnit rebuild `unitList` from it:
@@ -909,25 +1003,86 @@ extension GameState {
     /// Our civ's list is `units(of:)`, the global array filtered: the civ's units swap places among their own slots
     /// and the other civs' units stay where they are. `excluding`: a unit already handed to this civ that Unciv
     /// has not added to its list yet (a gifted carrier while its aircraft go first).
+    /// Unciv 5.0.1 (3943b280b) "Moved unit cycling logic to UI": addUnit / removeUnit are `unitList.toMutableList()` plus
+    /// the add / remove - the list is never turned and nextPotentiallyDueAt is gone, for the human too. The callers
+    /// still mark where Unciv's addUnit / removeUnit run; there is nothing left to do here.
     func rotateCivUnitsToNextDue(_ civId: Int, excluding: Int? = nil) {
-        let k = nextPotentiallyDueAt[civId] ?? 0
-        guard k != 0 else { return }
-        nextPotentiallyDueAt[civId] = 0
-        let slots = units.indices.filter { units[$0].civId == civId && units[$0].id != excluding }
-        guard !slots.isEmpty else { return }
-        let from = k % slots.count   // Unciv's index is always below the list size (the button stores `% size`)
-        let turned = (Array(slots[from...]) + Array(slots[..<from])).map { units[$0] }
-        var all = units
-        for (j, slot) in slots.enumerated() { all[slot] = turned[j] }
-        units = all
     }
 
-    /// Unciv UnitManager.addUnit: TriggerUponGainingUnit (unit filter), depth-limited.
-    func unitGainedTriggers(_ unit: Unit) {
+    /// Unciv UnitManager.placeUnitNearTile, once the unit is on its tile (and, for an upgrade, has the old unit's
+    /// statistics): the unit's own triggerable uniques, then TriggerUponGainingUnit (unit filter); depth-limited.
+    /// `held`: the MapUnit placeUnitNearTile goes on with (the unit placed, or the destroyed one when an effect of its
+    /// placement has already upgraded it away); by default the live unit under `unit.id`.
+    func unitGainedTriggers(_ unit: Unit, held: HeldUnit? = nil) {
         guard triggerDepth < 3 else { return }
         triggerDepth += 1
         defer { triggerDepth -= 1 }
-        triggerConditionalUniques(civId: unit.civId, unitId: unit.id) { $0.pattern == "upon gaining a [] unit" && self.unitMatches(unit, $0.param(0)) }
+        // Unciv UnitManager.placeUnitNearTile: `triggerNotificationText = "due to gaining a [${unit.name}]"` (UnitManager.kt:112,
+        // 123-126) - the effect's notification reads "{Gained [+168 Culture]}{ }{due to gaining a [Great Artist]}", and
+        // getNotificationText gives none without it. Ours passed no text: RekMOD's "Gain [250] [Culture] <(modified by game
+        // speed)> <upon gaining a [Great Artist] unit>" gave the culture silently (rek 400-500, Egypt t=407, 414, 497)
+        let triggerText = "due to gaining a [\(unit.name)]"
+        let h = held ?? hold(unit.id)
+        triggerOwnUniquesOnGaining(unit, held: h, triggerText: triggerText)
+        let ghost = isLive(h) ? nil : h
+        // `civInfo.forEachTriggeredUnique(TriggerUponGainingUnit, unit.cache.state, ...)`: the civ's uniques only. Ours
+        // added the unit's own, so a unit's "<upon gaining a [..] unit>" unique fired for itself, where Unciv's never does.
+        // The filter is asked of the unit as it was placed (an upgrade its own unique made already stands in its place).
+        // When that upgrade has replaced it, Unciv's `unit` is the destroyed MapUnit: the conditionals read it and the
+        // effects act on it (UnitManager.kt:124-127) - those on its tile or city happen, those on the unit change that
+        // destroyed object, not the new unit; the new unit's own placement already fired the civ's gaining triggers for itself. Ours aimed them at the new unit
+        // by its id, so RekMOD's "[This unit] gains [10] XP <for [{Major} {AI player}] units> <on [King] difficulty>
+        // <upon gaining a [all] unit>" gave a Turkish AI's Kuva-yi Milliye, become Infantry, its XP twice.
+        triggerConditionalUniques(civId: unit.civId, unitId: ghost == nil ? unit.id : nil, ghost: ghost, unitUniques: false, triggerText: triggerText) { $0.pattern == "upon gaining a [] unit" && self.unitMatches(unit, $0.param(0)) }
+    }
+
+    /// Unciv UnitManager.placeUnitNearTile (UnitManager.kt:114-122):
+    /// `for (unique in unit.getUniques().toList()) { if (unique.hasTriggerConditional() || unique.sourceObjectType ==
+    /// UniqueTarget.Promotion || !unique.conditionalsApply(unit.cache.state)) continue; repeat(unique.getUniqueMultiplier(
+    /// unit.cache.state)) { triggerUnique(unique, unit, triggerNotificationText) } }` - every unit gained (built, bought,
+    /// given, upgraded) fires its own one-time effects: RekMOD's Burmese settler (Aahkyayhkya Sai) takes "[-1] population
+    /// [in this city]" from the city it is born in, the Turkish Kuva-yi Milliye "[This Unit] upgrades for free", the
+    /// Macedonian Hetairoi "[This Unit] gains [15] XP <starting from the [Medieval era]>". Ours fired none of them.
+    /// `getUniques()` is the unit's UniqueMap - its base unit's rulesetUniqueObjects (its own, the global unitUniques, its
+    /// type's), then its promotions' and statuses' (both Promotion-sourced, skipped) - walked as the HashMap of
+    /// placeholder texts walks them. "[] gets a name from the [] group" is left out: ours names the unit before placing it
+    /// (spawnUnit), and that naming waits for a decision of its own.
+    /// `held`: the MapUnit the loop goes on with - it stays the same object when one of these effects upgrades it away.
+    private func triggerOwnUniquesOnGaining(_ unit: Unit, held: HeldUnit, triggerText: String) {
+        let own = unit.def.rulesetUniqueObjects
+        guard !own.isEmpty else { return }
+        var last = unit
+        var keys: [String] = [], seen = Set<String>()
+        for u in unit.promotionUniques where seen.insert(u.pattern).inserted { keys.append(u.pattern) }   // the map's keys, promotions' included
+        var groups: [String: [Unique]] = [:]
+        for u in own { groups[u.pattern, default: []].append(u) }
+        let ordered = (keys.count > 1 ? javaHashMapOrder(keys) : keys).flatMap { groups[$0] ?? [] }
+        for u in ordered where u.pattern != "[] gets a name from the [] group" && !hasTriggerConditional(u) {
+            // getTriggerFunction: a `<for [n] turns>` unique of any type becomes a TemporaryUnique of the civ; otherwise
+            // only the Triggerable / UnitTriggerable types do anything (`else -> null`)
+            guard u.timedTurns != nil || isTriggerableUniqueType(u) else { continue }
+            // unit.cache.state: the unit as the effects before this one left it - or, once one of them ("[This Unit]
+            // upgrades for free") has replaced it, the destroyed MapUnit the loop goes on with: the rest of its own
+            // effects read it and act on it - Kuva-yi Milliye's, not the Infantry's
+            // (a unit an earlier effect destroyed outright is read as that effect left it)
+            if let now = heldUnit(held) { last = now }
+            let state = UniqueContext(civId: last.civId, unit: last, tile: map[last.coord])
+            guard conditionalsHold(u, state) else { continue }
+            for one in multiplied([u], state) {
+                if !isLive(held) {
+                    triggerUniques([one], civId: unit.civId, cityId: nil, ghost: held, triggerText: triggerText, tile: heldUnit(held)?.coord ?? last.coord)
+                } else {
+                    // triggerUnique(unique, unit): tile = unit.currentTile, which a unit an earlier effect removed still has
+                    triggerUniques([one], civId: unit.civId, cityId: nil, unitId: unit.id, triggerText: triggerText, tile: self.unit(unit.id)?.coord ?? last.coord)
+                }
+            }
+        }
+    }
+
+    /// A unique of a type Unciv's getTriggerFunction acts on: one declared for Triggerable or UnitTriggerable objects, or for
+    /// a target inheriting from either (Unique.isTriggerable, Unique.kt:38-42: `canAcceptUniqueTarget`, not equality).
+    private func isTriggerableUniqueType(_ u: Unique) -> Bool {
+        UniqueTypeInfo.byPlaceholder[u.pattern]?.targets.contains { $0.canAccept(.triggerable) || $0.canAccept(.unitTriggerable) } ?? false
     }
 
     // MARK: unit orders
@@ -955,10 +1110,10 @@ extension GameState {
                 tile.improvementTurnsLeft = imp == "Repair" ? repairTurns(units[ui]) : improvementBuildTurns(imp, unit: units[ui])   // Unciv Tile.queueImprovement: god mode = 1 turn
                 map[units[ui].coord] = tile
             }
-            // Unciv Tile.startWorkingOnImprovement (ve ImprovementPickerScreen.accept ile
-            // WorkerAutomation.startWorkOnCurrentTile) işe başlarken hareket harcamaz. Biz
-            // harcıyorduk, bu da UnitTurnManager.endTurn'ün "hareketi kalmışsa çalış" koşulunu
-            // başlangıç turunda düşürüyor ve her iyileştirme bir tur geç bitiyordu.
+            // Unciv Tile.startWorkingOnImprovement (and ImprovementPickerScreen.accept and
+            // WorkerAutomation.startWorkOnCurrentTile) spends no movement when work starts. We used to
+            // spend it, which failed UnitTurnManager.endTurn's "works if it has movement left" test on the
+            // first turn, so every improvement finished a turn late.
         }
     }
 
@@ -1092,7 +1247,7 @@ extension GameState {
         var g = stateBasedRandom("CityTurnManager.setWltkResourceDemandCooldown", city: cities[ci])
         var duration = 15 + g.nextInt(below: 10)
         if isNewCity && cities[ci].isCapital { duration += 10 }
-        if let w = ProcessInfo.processInfo.environment["WLTK_CITY"], cities[ci].name == w {
+        if let w = ProcEnv["WLTK_CITY"], cities[ci].name == w {
             print("WLTKE t=\(turn) \(cities[ci].name) setCooldown new=\(isNewCity) dur=\(duration) id=\(cities[ci].uncivId) hash=\(contextHash(UniqueContext(civId: cities[ci].civId, city: cities[ci], tile: map[cities[ci].coord]))) cities=\(cities(of: cities[ci].civId).count)")
         }
         // Unciv City.setFlag(flag, amount, adjustWithGameSpeed = true): the ResourceDemand countdown is
@@ -1105,7 +1260,7 @@ extension GameState {
 
     private func demandNewResource(cityIndex ci: Int) {
         let city = cities[ci]
-        let onMap = Set(map.tiles.compactMap { $0.resource })
+        let onMap = map.resourceObjects()   // Unciv `it in city.tileMap.resourceObjects`: the lazy set, not the live map
         let nearby = Set(map.tilesWithin(city.coord, radius: rs.constants.cityWorkRange).compactMap { map[$0]?.resource })
         let candidatesUnordered = rs.resources.values.filter {
             $0.resourceType == "Luxury" && !$0.uniques.contains("Can only be created by Mercantile City-States") && $0.name != city.demandedResource && onMap.contains($0.name) && !nearby.contains($0.name)
@@ -1116,7 +1271,7 @@ extension GameState {
         let candidates = candidatesUnordered.sorted { (order[$0.name] ?? Int.max) < (order[$1.name] ?? Int.max) }
         let owned = resourceCounts(city.civId)
         let missing = candidates.filter { (owned[$0.name] ?? 0) <= 0 }
-        // Unciv CityTurnManager.kt:133: `city.state.stateBasedRandom("CityTurnManager.demandNewResource")` — iki secim de AYNI uretecten.
+        // Unciv CityTurnManager.kt:133: `city.state.stateBasedRandom("CityTurnManager.demandNewResource")` - both choices from the SAME generator.
         var g = stateBasedRandom("CityTurnManager.demandNewResource", city: city)
         if missing.isEmpty { cities[ci].demandedResource = g.pick(candidates)?.name ?? ""; return }   // hooray happy day forever!
         cities[ci].demandedResource = g.pick(missing)?.name ?? ""
@@ -1135,6 +1290,15 @@ extension GameState {
     /// STORED map, which reaches other civs' cities too (a city-state capital counts), and holds the capital itself.
     func isCapitalConnected(to city: City, civId: Int) -> Bool {
         (civ(civId)?.citiesConnectedToCapital ?? findCitiesConnectedToCapital(civId)).contains(city.id)
+    }
+
+    /// Unciv City.isConnectedToCapital() (City.kt:237): `this in civ.cache.citiesConnectedToCapitalToMediums` - the
+    /// OWNER's stored map (the capital is in it as the finder's Start; empty until the owner's first update). A city
+    /// that has just changed hands (moveToCiv) is connected at once if the new owner's last update reached it through
+    /// open borders (CapitalConnectionsFinder.kt:36). City.connectedToCapital is Unciv's saved connectedToCapitalStatus
+    /// (City.kt:180), rewritten only by updateCitiesConnectedToCapital (CivInfoTransientCache.kt:318-319).
+    func cityIsConnectedToCapital(_ city: City) -> Bool {
+        civ(city.civId)?.citiesConnectedToCapital?.contains(city.id) ?? false
     }
 
     /// Unciv CapitalConnectionsFinder.find: every city whose borders we may enter is a node on the route.
@@ -1214,17 +1378,17 @@ extension GameState {
             guard let cc = cityIndex(cityId) else { continue }
             let civId = cities[cc].civId
             cities[cc].tilesWithoutItem(t, walk: uncivTileWalk(cities[cc]))   // `city.tiles = city.tiles.withoutItem(tile.position)`
-            cities[cc].lockedTiles.remove(t)
             for other in cities(of: civId) where other.workedTiles.contains(t) {
                 stopWorkingTile(cityId: other.id, t)
                 assignWorkers(cityId: other.id, onlyFreePopulation: true, why: "destroyCity")
             }
-            removeCreatesOneImprovementMarker(at: t)
+            removeCreatesOneImprovementMarker(at: t, owningCityId: cityId)
             map[t]?.ownerCivId = nil; map[t]?.workingCityId = nil
             if map[t]?.roads == true { map[t]?.roadOwner = nil }   // Tile.setOwningCity(null): "Razing City! Remove owner"
             updateOurTiles(civId)
             invalidateHappiness(civId)
             updateCityStats(cityId, reason: "destroyCity")
+            recordRelinquishOwnership(t)   // relinquishOwnership's last step (CityExpansionManager.kt:172)
         }
         guard let ci = cityIndex(cityId) else { return }
         // A worked tile can belong to a neighbouring city; Unciv derives "worked" from the cities still in play, so
@@ -1233,7 +1397,7 @@ extension GameState {
         // Move the capital if destroyed - before the city leaves the list (a puppet may be annexed, see Unciv #8337)
         if cities[ci].isCapital { moveCapitalToNextLargest(civId: city.civId, oldCapital: nil) }
         guard let cx = cityIndex(cityId) else { return }
-        destroyedCitySnapshots[cityId] = cities[cx]   // a razed city lives on in every lazy neighboringCities list that has it
+        destroyedCitySnapshots[cityId] = cities[cx]   // a razed City object others still hold (a combatant, a religion end of turn)
         unregisterCity(cityId)   // civ.cities -= city
         cities.remove(at: cx)
         map[city.coord]?.cityId = nil
@@ -1254,36 +1418,25 @@ extension GameState {
         return true
     }
 
-    /// Unciv TileImprovement.getTurnsToBuild: "[]% construction time for [improvementFilter] improvements" from the unit and its civ.
-    /// Unciv TileImprovement.getTurnsToBuild: "Can build [] improvements at a []% rate" sums into one percentage that divides the time.
+    /// Unciv TileImprovement.getTurnsToBuild (TileImprovement.kt:39-43): "Can build [] improvements at a []% rate" from
+    /// `unit.getMatchingUniques(ImprovementTimeIncrease, GameContext(civ, unit), checkCivInfoUniques = true)` - the
+    /// conditionals (difficulty, tile, civ filter) hold in the unit's context - summed into one percentage.
     func improvementRateIncrease(_ unit: Unit, _ imp: String) -> Double {
-        let sum = (unit.promotionUniques + civUniques(unit.civId)).filter { u in
-            u.pattern == "Can build [] improvements at a []% rate" && (u.param(0) == "all" || u.param(0) == "All" || improvementMatches(imp, u.param(0)))
-        }.reduce(0.0) { $0 + $1.double(1) }
-        return max(0.01, 1 + sum / 100)
+        let sum = unitMatchingUniques(unit, "Can build [] improvements at a []% rate", checkCivInfoUniques: true)
+            .filter { improvementMatches(imp, $0.param(0)) }
+            .reduce(0.0) { $0 + $1.double(1) }
+        return Double(Float(1 + sum / 100))   // Unciv sumOf { toDouble() }.toFloat().toPercent()
     }
 
-    /// Unciv CityConstructions.getTileForImprovement: a tile of ours that can take the improvement and does not have it.
-    func tileForCreatedImprovement(_ city: City, _ improvement: String) -> HexCoord? {
-        guard let civ = civ(city.civId) else { return nil }
-        return city.tiles.filter { c in
-            guard let t = map[c], !t.isCityCenter, t.improvement != improvement else { return false }
-            return rs.improvements[improvement].map { canBuildImprovement($0, on: t, civId: civ.id) } ?? false   // Unciv canBuildImprovement(improvement, city.state)
-        }.sorted { ($0.q, $0.r) < ($1.q, $1.r) }.first
-    }
-
-    func improvementTimeMultiplier(_ unit: Unit, _ imp: String) -> Double {
-        return (unit.promotionUniques + civUniques(unit.civId)).filter { u in
-            u.pattern == "[]% construction time for [] improvements" && improvementMatches(imp, u.param(1))
-        }.reduce(1.0) { $0 * max(0, 1 + $1.double(0) / 100) }
+    /// Unciv TileImprovement.getTurnsToBuild (TileImprovement.kt:39-40): "[]% construction time for [] improvements"
+    /// in the unit's context, checkCivInfoUniques = true.
+    func improvementTimeUniques(_ unit: Unit, _ imp: String) -> [Unique] {
+        unitMatchingUniques(unit, "[]% construction time for [] improvements", checkCivInfoUniques: true).filter { improvementMatches(imp, $0.param(1)) }
     }
 
     /// Unciv City.annexCity → CityConquestFunctions.annexCity
     func annex(cityId: Int) { annexCity(cityId: cityId) }
 
-    /// Unciv CityConquestFunctions.puppetCity ends in `city.cityStats.update()` - a puppet loses its science
-    /// and culture to the puppet penalty the moment it becomes one, and the empire's sum has to see that.
-    func puppet(cityId: Int) { if let ci = cityIndex(cityId) { cities[ci].isPuppet = true; cities[ci].currentProduction = nil; chooseNextConstruction(cityId: cityId); invalidateHappiness(cities[ci].civId); updateCityStats(cityId, reason: "CityConstructions:75070") } }
 
     func setRazing(cityId: Int, _ on: Bool) { guard !settings.noCityRazing || !on else { return }; if let ci = cityIndex(cityId) { cities[ci].razing = on } }
 }
@@ -1343,16 +1496,85 @@ extension GameState {
         guard let t = map[c], city.tiles.contains(c), c.distance(to: city.coord) <= rs.constants.cityWorkRange else { return false }
         return !t.isCityCenter && !isMarkedForCreatesOneImprovement(c) && canBuildCreatedImprovement(city, c, improvement)
     }
-    /// The improvement a "Creates a [] improvement on a specific tile" building makes (Building.improvementToCreate)
-    func improvementToCreate(_ p: Production) -> String? {
-        guard case .building(let b) = p else { return nil }
-        return rs.buildings[b]?.uniqueObjects.first { $0.pattern == "Creates a [] improvement on a specific tile" }?.param(0)
+    /// The improvement a "Creates a [] improvement on a specific tile" building makes for this civ - Unciv
+    /// Building.getImprovementToCreate(ruleset, civInfo) (Building.kt:555-575): the first such unique's name, null when
+    /// the ruleset has no improvement of that name, then civInfo.getEquivalentTileImprovement - a civ with its own
+    /// unique improvement replacing it marks and places that one.
+    func improvementToCreate(_ p: Production, civId: Int) -> String? {
+        guard case .building(let b) = p,
+              let name = rs.buildings[b]?.uniqueObjects.first(where: { $0.pattern == "Creates a [] improvement on a specific tile" })?.param(0),
+              rs.improvements[name] != nil else { return nil }
+        return equivalentTileImprovement(civId, name)
     }
-    /// Unciv CityView.tryAddToQueueWithTile → CityConstructions.addToQueue(construction, tile): queued, and the tile marked
+    /// Unciv CityView.tryAddToQueueWithTile → CityConstructions.addToQueue(construction, tile) (CityConstructions.kt:924-967):
+    /// `if (!canAddToQueue(construction)) return`, then markTileForCreatesOneImprovement - nothing to mark when one of the
+    /// city's tiles is already marked for the improvement, else the tile must take the marker (Unciv `require`s it) - and
+    /// the building is queued.
     func addToQueueWithTile(cityId: Int, _ p: Production, tile: HexCoord) {
-        guard let ci = cityIndex(cityId), canAddToQueue(p, in: cities[ci]), let imp = improvementToCreate(p) else { return }
+        guard let ci = cityIndex(cityId), canAddToQueue(p, in: cities[ci]), let imp = improvementToCreate(p, civId: cities[ci].civId) else { return }
+        if tileForImprovement(cities[ci], imp) == nil {
+            guard tryPlaceCreateOneImprovementMarker(cityIndex: ci, imp, tile) else { return }
+        }
         addToQueue(cityId: cityId, p)
-        cities[ci].reservedImprovementTile = tile; cities[ci].reservedImprovement = imp
+    }
+    /// Unciv CityConstructions.getTileForImprovement (CityConstructions.kt:1112-1113): the first of the city's tiles, in
+    /// its HashSet walk, marked for the improvement
+    func tileForImprovement(_ city: City, _ improvement: String) -> HexCoord? {
+        uncivTileWalk(city).first { isMarkedForCreatesOneImprovement($0, improvement) }
+    }
+    /// Unciv CityConstructions.tryPlaceCreateOneImprovementMarker (CityConstructions.kt:893-905): already this city's
+    /// marker for the improvement - true; another city's tile is a `check` failure there (false here); otherwise
+    /// canPlaceCreateOneImprovementOn decides and the tile is marked.
+    func tryPlaceCreateOneImprovementMarker(cityIndex ci: Int, _ improvement: String, _ c: HexCoord) -> Bool {
+        guard cities.indices.contains(ci) else { return false }
+        let own = owningCity(c)?.id == cities[ci].id
+        if own && isMarkedForCreatesOneImprovement(c, improvement) { return true }
+        guard own, canPlaceCreateOneImprovementOn(improvement, c, city: cities[ci]) else { return false }
+        markForCreatesOneImprovement(at: c, improvement)
+        return true
+    }
+    /// Unciv CityConstructions.removeImprovementForBuilding (CityConstructions.kt:474-478): the building's improvement's
+    /// marker in this city goes, the construction is left to the caller
+    func removeImprovementForBuilding(cityIndex ci: Int, _ p: Production) {
+        guard cities.indices.contains(ci), let imp = improvementToCreate(p, civId: cities[ci].civId),
+              let t = tileForImprovement(cities[ci], imp) else { return }
+        removeCreatesOneImprovementMarker(at: t, removeConstruction: false)
+    }
+    /// Unciv CityConstructions.validateCreatesOneImprovementMarkers (CityConstructions.kt:412-430): each of the city's
+    /// marked tiles whose improvement no queued building creates loses its marker.
+    func validateCreatesOneImprovementMarkers(cityId: Int) {
+        guard let ci = cityIndex(cityId) else { return }
+        let marked = uncivTileWalk(cities[ci]).filter { isMarkedForCreatesOneImprovement($0) }
+        if marked.isEmpty { return }
+        let inQueue = Set(combinedQueue(cities[ci]).compactMap { improvementToCreate($0, civId: cities[ci].civId) })
+        for t in marked where !inQueue.contains(map[t]?.improvementInProgress ?? "") {
+            removeCreatesOneImprovementMarker(at: t, removeConstruction: false)
+        }
+    }
+    /// Unciv CityConstructions.removeCreateOneImprovementConstruction (CityConstructions.kt:1089-1105): after a marker
+    /// was cleared from outside (pillage, a lost tile), the first queued building creating that improvement leaves the
+    /// queue; an emptied queue becomes Idle, not the player's choice.
+    func removeCreateOneImprovementConstruction(cityId: Int, _ improvement: String) {
+        guard let ci = cityIndex(cityId) else { return }
+        var list = combinedQueue(cities[ci])
+        guard let k = list.firstIndex(where: { improvementToCreate($0, civId: cities[ci].civId) == improvement }) else { return }
+        list.remove(at: k)
+        setCombinedQueue(ci, list)
+        if list.isEmpty && cities[ci].convertProductionTo.isEmpty {
+            cities[ci].convertProductionTo = City.idleConstruction
+            cities[ci].currentConstructionIsUserSet = false
+        } else {
+            cities[ci].currentConstructionIsUserSet = true
+        }
+        if GameState.evlogOn { EvLog.flushProduction() }   // evProdCheck
+    }
+    /// Unciv CityConstructions.chooseNextConstruction's tail (CityConstructions.kt:867-874): an improvement-creating
+    /// building chosen with no marked tile for its improvement gets Automation.getTileForConstructionImprovement's tile
+    func autoMarkCreatesOneImprovement(cityId: Int) {
+        guard let ci = cityIndex(cityId), let p = cities[ci].currentProduction, case .building = p,
+              let imp = improvementToCreate(p, civId: cities[ci].civId), tileForImprovement(cities[ci], imp) == nil,
+              let t = tileForConstructionImprovement(cities[ci], imp) else { return }
+        _ = tryPlaceCreateOneImprovementMarker(cityIndex: ci, imp, t)
     }
     /// Unciv CityConstructions.moveEntryToTop (combined index)
     func moveQueueEntryToTop(cityId: Int, index: Int) {
@@ -1397,8 +1619,9 @@ extension GameState {
             cities[ci].convertProductionTo = ""
         } else {
             guard list.indices.contains(index) else { return }
-            list.remove(at: index)
+            let removed = list.remove(at: index)
             setCombinedQueue(ci, list)
+            removeImprovementForBuilding(cityIndex: ci, removed)   // Unciv removeFromQueue (CityConstructions.kt:977-985)
         }
         if list.isEmpty && cities[ci].convertProductionTo.isEmpty {   // constructionQueue.isEmpty()
             if automatic { chooseNextConstructionIfAutomated(cityId: cityId) }

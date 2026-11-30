@@ -29,21 +29,30 @@ extension GameState {
         // Unciv hasUniqueToBuildImprovements: any "Can build [] improvements on tiles" - a Legion at peace too
         if hasUniqueToBuildImprovements(u1) { AI.timed("c.worker") { automateWorkerAction(unitId, dangerousTiles: dangerousTiles) }; return }
         if u1.def.createsWaterImprovements { if !automateWorkBoats(unitId) { _ = tryExplore(unitId) }; return }
-        if u1.def.canFoundReligion && civ.religionName == nil && canFoundReligion(civ) { foundReligionWith(unitId); return }
-        if u1.def.canFoundReligion && civ.isCityState { disband(unitId: unitId); return }
-        if u1.def.canEnhanceReligion && mayEnhanceReligion(civ) { enhanceReligionWith(unitId); return }
+        // Unciv `unit.hasUnique(UniqueType.MayFoundReligion)` / MayEnhanceReligion: the unit's unique with its conditionals,
+        // and both are "<if it hasn't used other actions yet>" - a prophet that has spread (one captured from its
+        // founder after it converted a city: m100 turn 168, China) has neither and goes on to automateMissionary,
+        // which disbands a unit of another religion.
+        let unusedYet = u1.abilityToTimesUsed.isEmpty
+        if u1.def.canFoundReligion && unusedYet && civ.religionName == nil && canFoundReligion(civ) { foundReligionWith(unitId); return }
+        if u1.def.canFoundReligion && unusedYet && civ.isCityState { disband(unitId: unitId); return }
+        if u1.def.canEnhanceReligion && unusedYet && mayEnhanceReligion(civ) { enhanceReligionWith(unitId); return }
         if u1.def.canAddInCapital || u1.def.isSpaceshipPart { automateAddInCapital(unitId); return }
         if u1.def.hasStrengthBonusInRadius && automateGreatGeneral(unitId) { return }
         if u1.def.hasCitadelPlacement && automateCitadelPlacer(unitId) { return }
         if maySpreadReligionAtAll(u1) { automateMissionary(unitId); return }
-        if u1.def.preventsSpreadingReligion || u1.def.canRemoveReligions { automateInquisitor(unitId); return }
+        // Unciv `unit.hasUnique(UniqueType.PreventSpreadingReligion) || unit.hasUnique(UniqueType.CanRemoveHeresy)` - with conditionals
+        if unitHasUnique(u1, GameState.preventSpreadingReligion) || unitHasUnique(u1, GameState.canRemoveHeresy) { automateInquisitor(unitId); return }
         let lateGame = isLateGame(unit.civId)
         if lateGame {
             // Unciv getHurryResearchActions: only with a current technology that is not "Cannot be hurried"
-            if u1.def.canHurryTech, let cur = self.civ(unit.civId)?.currentTech, rs.techs[cur]?.uniques.contains("Cannot be hurried") != true, let a = greatPersonActions(u1).first(where: { $0.1 == .hurryTech }) { performGreatPersonAction(unitId: unitId, a.1); return }
-            if u1.def.canHurryPolicy, let a = greatPersonActions(u1).first(where: { $0.1 == .hurryPolicy }) { performGreatPersonAction(unitId: unitId, a.1); return }
+            // Unciv UnitActions.invokeUnitAction(unit, HurryResearch / HurryPolicy): the actions come from the unit's own
+            // matching uniques, conditionals held (greatPersonActions)
+            if unitHasUnique(u1, GameState.hurryResearchUnique), let cur = self.civ(unit.civId)?.currentTech, rs.techs[cur]?.uniques.contains("Cannot be hurried") != true, let a = greatPersonActions(u1).first(where: { $0.1 == .hurryTech }) { performGreatPersonAction(unitId: unitId, a.1); return }
+            if let a = greatPersonActions(u1).first(where: { $0.1 == .hurryPolicy }) { performGreatPersonAction(unitId: unitId, a.1); return }
         }
-        if u1.def.canTradeMission && lateGame { if conductTradeMission(unitId) { return } }
+        // Unciv `unit.hasUnique(CanTradeWithCityStateForGoldAndInfluence)`, conditionals held in the unit's state
+        if unitHasUnique(u1, GameState.tradeMissionUnique) && lateGame { if conductTradeMission(unitId) { return } }
         if u1.def.canSpeedupConstruction { if speedupWonderConstruction(unitId) { return } }
         // Unciv GainFreeBuildings: walk to the closest reachable city without the building and trigger the unique there
         if let gain = u1.def.uniqueObjects.first(where: { $0.pattern == "Gain a free [] []" }) {
@@ -64,15 +73,26 @@ extension GameState {
             return
         }
         if automateImprovementPlacer(unitId) { return }
-        if u1.def.canStartGoldenAge, let a = greatPersonActions(u1).first(where: { $0.1 == .goldenAge }) { performGreatPersonAction(unitId: unitId, a.1); return }
+        // Unciv 4.22.18 (4625485da): `tryInvokeTriggerUniqueAction(OneTimeEnterGoldenAge)`, then the same for
+        // OneTimeEnterGoldenAgeTurns - the first enabled action of each kind in turn (4.22.16 took the first enabled
+        // action of either kind in the unit's action order)
+        for pattern in ["Empire enters golden age", "Empire enters a []-turn Golden Age"] {
+            if let u = self.unit(unitId), u.movementLeft > 0, let gu = goldenAgeActionUnique(u, pattern: pattern), canActivateActionSideEffects(u, gu) {
+                performGreatPersonAction(unitId: unitId, .goldenAge, goldenAgePattern: pattern); return
+            }
+        }
         // The AI doesn't know how to handle unknown civilian units
     }
     func shouldClearTileForAddInCapitalUnits(_ unit: Unit, _ c: HexCoord) -> Bool {
         guard let city = city(at: c), city.isCapital, !(unit.def.canAddInCapital || unit.def.isSpaceshipPart) else { return false }
         return units(of: unit.civId).contains { $0.def.canAddInCapital || $0.def.isSpaceshipPart }
     }
-    /// Unciv CivilianUnitAutomation.isLateGame: `researchedTechnologies.size * 1.0f / technologies.size >= 0.55f`, in Float
-    func isLateGame(_ civId: Int) -> Bool { Stats.f32(Double(civ(civId).map { researchedTechnologiesSize($0) } ?? 0) / Double(max(1, rs.techs.count))) >= Stats.f32(0.55) }
+    /// Unciv 4.22.15 CivilianUnitAutomation.isLateGame: `technologies.count { civ.isResearched(it) } * 1.0f / technologies.size
+    /// >= 0.55f`, in Float - each ruleset technology once (4.22.1 took researchedTechnologies.size, repeats of Future Tech included)
+    func isLateGame(_ civId: Int) -> Bool {
+        let researched = civ(civId).map { c in rs.techs.keys.filter { c.techs.contains($0) }.count } ?? 0
+        return Stats.f32(Double(researched) / Double(max(1, rs.techs.count))) >= Stats.f32(0.55)
+    }
     /// Unciv ReligionManager.maySpreadReligionAtAll: a major civ, religion on, the unit's religion a founded (not
     /// pantheon) one, and a usable "Can Spread Religion" action left
     func maySpreadReligionAtAll(_ u: Unit) -> Bool {
@@ -95,8 +115,30 @@ extension GameState {
     }
     private func runAway(_ unitId: Int) {
         guard let unit = unit(unitId) else { return }
-        if let c = reachableTilesInOrder(unit).first(where: { map[$0]?.isCityCenter == true && canUnitEnter(unit, $0) }) { moveUnit(unitId, toward: c); return }
-        if let c = reachableTilesInOrder(unit).first(where: { t in militaryUnitOn(t)?.civId == unit.civId && civilianUnitOn(t) == nil }) { moveUnit(unitId, toward: c); return }
+        // Unciv calls moveToTile(tile) in all three branches, not headTowards: a tile it cannot end on (a defending
+        // unit's tile whose city holds a civilian, say) still takes it along the path to the last tile it can end on
+        // (UnitMovement.moveToTile's lastReachableTile), where headTowards' getTileToMoveToThisTurn stops beside it.
+        let reachable = reachableTilesInOrder(unit)
+        let enterableCity = reachable.first(where: { map[$0]?.isCityCenter == true && canMoveTo(unit, $0) })
+        let traced = epochsDebug && epochsTraceUnit == "\(civ(unit.civId)?.nation ?? "")/\(unit.name)"
+        if traced {
+            let me = uncivPosition(unit.coord)
+            let cands = ([unit.coord] + reachable).filter { map[$0]?.isCityCenter == true || militaryUnitOn($0) != nil }.map { c -> String in
+                let p = uncivPosition(c), m = militaryUnitOn(c)
+                return "\(p.x),\(p.y):cc=\(map[c]?.isCityCenter == true):mv=\(canMoveTo(unit, c)):mil=\(m.map { "\($0.name)/\(civ($0.civId)?.nation ?? "")" } ?? "null"):civ=\(civilianUnitOn(c)?.name ?? "null")"
+            }.joined(separator: " ")
+            print("RUNBRE t=\(uncivTurns) at=\(me.x),\(me.y) city=\(enterableCity.map { let p = uncivPosition($0); return "\(p.x),\(p.y)" } ?? "null") cands=\(cands)")
+        }
+        if let c = enterableCity {
+            moveToTile(unitId, c)
+            if traced, let v = self.unit(unitId) { let p = uncivPosition(v.coord); print("RUNMVE t=\(uncivTurns) city -> \(p.x),\(p.y)") }
+            return
+        }
+        if let c = reachable.first(where: { t in militaryUnitOn(t)?.civId == unit.civId && civilianUnitOn(t) == nil }) {
+            moveToTile(unitId, c)
+            if traced, let v = self.unit(unitId) { let p = uncivPosition(v.coord), d = uncivPosition(c); print("RUNMVE t=\(uncivTurns) def=\(d.x),\(d.y) -> \(p.x),\(p.y)") }
+            return
+        }
         let dangerousOrdered = dangerousTilesInUncivOrder(for: unit)
         let dangerous = Set(dangerousOrdered)
         // Unciv: sortedByDescending(has enemy).minByOrNull(distance): distance decides, capture threats win ties
@@ -125,7 +167,7 @@ extension GameState {
             let t = furthest.map { uncivPosition($0) }
             print("RUNTOE t=\(uncivTurns) at=\(me.x),\(me.y) closestDanger=\(cd.x),\(cd.y) dangerous=\(dangerous.count) [\(dl)] target=\(t.map { "\($0.x),\($0.y)" } ?? "-")")
         }
-        if let t = furthest { moveUnit(unitId, toward: t) }
+        if let t = furthest { moveToTile(unitId, t) }
     }
     /// Unciv Tile.isFriendlyTerritory: ours, a known city-state that counts as friendly, or a civ whose borders are open to us
     func isFriendlyTerritory(_ c: HexCoord, for civId: Int) -> Bool {

@@ -30,6 +30,16 @@ struct StartingLocation: Codable, Equatable {
     }
 }
 
+/// One unit of an Unciv map file: the tile it stands on, its slot there ("militaryUnit", "civilianUnit" or "airUnits") and
+/// the MapUnit object exactly as the file has it. `json` is empty for a map saved before the units were kept.
+struct MapFileUnit: Codable, Equatable {
+    var position: HexCoord
+    var slot: String
+    var json: String
+    /// MapUnit.owner as written; nil where the file gives none
+    var owner: String?
+}
+
 /// Custom maps made in the editor, stored under Documents/Maps.
 struct CustomMap: Codable {
     var map: GameMap
@@ -39,32 +49,53 @@ struct CustomMap: Codable {
     var starts: [HexCoord] { startingLocations.map { $0.position } }
     /// Unciv TileMap.description: the editor's "Enter a description for the users of this map", shown in New Game.
     var description: String = ""
+    /// Unciv TileMap.mapParameters: the map's own, kept by the map (GameMap.mapParameters) - these are views of it
+    var parameters: MapParameters {
+        get { map.mapParameters }
+        set { map.mapParameters = newValue }
+    }
     /// Unciv TileMap.mapParameters.seed: the RNG seed the map was generated with (0 when never generated).
-    var seed: UInt64 = 0
+    var seed: UInt64 {
+        get { UInt64(bitPattern: map.mapParameters.seed) }
+        set { map.mapParameters.seed = Int64(bitPattern: newValue) }
+    }
     /// Unciv TileMap.mapParameters.baseRuleset / mods: the ruleset the map was made for.
-    var baseRuleset: String = Ruleset.baseRulesetName
-    var mods: [String] = []
-    /// The rest of Unciv's TileMap.mapParameters (type, shape, resource setting, the generator's values...), as the
-    /// settings they came from; nil for a map saved before they were kept
-    var parameters: GameSettings? = nil
-    /// The owners (civIDs) of the units a map file carries on its tiles (Unciv Tile.militaryUnit / civilianUnit /
-    /// airUnits, in tile order). Unciv 4.22.1's editor has no unit tab, but a map file can hold units, and a game
-    /// started on such a map throws in GameStarter (see MapUnitsError) - ours keeps who owns them to fail the same way.
-    var unitOwners: [String] = []
+    var baseRuleset: String {
+        get { map.mapParameters.baseRuleset }
+        set { map.mapParameters.baseRuleset = newValue }
+    }
+    var mods: [String] {
+        get { map.mapParameters.mods }
+        set { map.mapParameters.mods = newValue }
+    }
+    /// The units a map file carries on its tiles (Unciv Tile.militaryUnit / civilianUnit / airUnits, in tile order), each
+    /// as the file wrote it. Unciv 4.22.1's editor has no unit tab and refuses such a map, and a game started on one
+    /// throws in GameStarter (see MapUnitsError), but MapSaver reads them into the TileMap and writes them out again:
+    /// ours keeps them to fail the same way and to write them back (UncivSave.exportMap)
+    var units: [MapFileUnit] = []
+    /// The owners (civIDs) of those units, in the same order
+    var unitOwners: [String] { units.compactMap(\.owner) }
 
-    init(map: GameMap, startingLocations: [StartingLocation] = [], description: String = "", seed: UInt64 = 0,
-         baseRuleset: String = Ruleset.baseRulesetName, mods: [String] = [], parameters: GameSettings? = nil) {
-        self.map = map; self.startingLocations = startingLocations
-        self.description = description; self.seed = seed; self.baseRuleset = baseRuleset; self.mods = mods; self.parameters = parameters
+    /// A map whose parameters are not its own yet gets a fresh MapParameters (Unciv `TileMap.mapParameters = MapParameters()`)
+    /// with its size, shape and wrap
+    init(map: GameMap, startingLocations: [StartingLocation] = [], description: String = "") {
+        self.map = map; self.startingLocations = startingLocations; self.description = description
+        if !map.hasOwnParameters { self.map.mapParameters = CustomMap.freshParameters(of: map) }
     }
     /// Maps that only know positions (Wesnoth import, tests): every location becomes an "Any Civ" one.
     init(map: GameMap, starts: [HexCoord]) {
         self.init(map: map, startingLocations: starts.map { StartingLocation(position: $0) })
     }
+    private static func freshParameters(of map: GameMap) -> MapParameters {
+        var p = MapParameters()
+        p.mapSize = map.mapParameters.mapSize; p.shape = map.mapParameters.shape; p.worldWrap = map.wrapX
+        return p
+    }
 
     // Maps saved before nation-specific starting locations stored a plain "starts" array of positions; maps saved
-    // before the description, seed and ruleset were kept load with Unciv's defaults (empty, 0, Gods & Kings, no mods).
-    private enum CodingKeys: String, CodingKey { case map, startingLocations, starts, description, seed, baseRuleset, mods, unitOwners, parameters }
+    // before the map kept its own MapParameters carried the seed, ruleset and mods beside it, and the rest as the
+    // settings they came from ("parameters", missing on still older maps, which load with MapParameters' defaults).
+    private enum CodingKeys: String, CodingKey { case map, startingLocations, starts, description, seed, baseRuleset, mods, units, unitOwners, parameters }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         map = try c.decode(GameMap.self, forKey: .map)
@@ -74,11 +105,18 @@ struct CustomMap: Codable {
             startingLocations = (try c.decodeIfPresent([HexCoord].self, forKey: .starts) ?? []).map { StartingLocation(position: $0) }
         }
         description = (try? c.decodeIfPresent(String.self, forKey: .description)) ?? ""
-        seed = (try? c.decodeIfPresent(UInt64.self, forKey: .seed)) ?? 0
-        baseRuleset = (try? c.decodeIfPresent(String.self, forKey: .baseRuleset)) ?? Ruleset.baseRulesetName
-        mods = (try? c.decodeIfPresent([String].self, forKey: .mods)) ?? []
-        unitOwners = (try? c.decodeIfPresent([String].self, forKey: .unitOwners)) ?? []
-        parameters = try? c.decodeIfPresent(GameSettings.self, forKey: .parameters)
+        // a map saved before the units were kept kept only who owns them: they still refuse a game, and write nothing
+        units = (try? c.decodeIfPresent([MapFileUnit].self, forKey: .units))
+            ?? ((try? c.decodeIfPresent([String].self, forKey: .unitOwners)) ?? []).map { MapFileUnit(position: HexCoord(0, 0), slot: "", json: "", owner: $0) }
+        if !map.hasOwnParameters {
+            let seed = (try? c.decodeIfPresent(UInt64.self, forKey: .seed)) ?? 0
+            var p = (try? c.decodeIfPresent(GameSettings.self, forKey: .parameters)).flatMap { $0 }
+                .map { $0.mapParameters(for: map, seed: Int64(bitPattern: seed)) } ?? CustomMap.freshParameters(of: map)
+            p.seed = Int64(bitPattern: seed)
+            p.baseRuleset = (try? c.decodeIfPresent(String.self, forKey: .baseRuleset)) ?? Ruleset.baseRulesetName
+            p.mods = (try? c.decodeIfPresent([String].self, forKey: .mods)) ?? []
+            map.mapParameters = p
+        }
     }
     /// Unciv TileMap.removeMissingTerrainModReferences(ruleset), against the active ruleset: every tile drops the
     /// features, resource, improvement (the whole queue when any entry is unknown) and natural wonder the ruleset lacks -
@@ -106,15 +144,15 @@ struct CustomMap: Codable {
         try c.encode(map, forKey: .map)
         try c.encode(startingLocations, forKey: .startingLocations)
         try c.encode(description, forKey: .description)
-        try c.encode(seed, forKey: .seed)
-        try c.encode(baseRuleset, forKey: .baseRuleset)
-        try c.encode(mods, forKey: .mods)
-        if !unitOwners.isEmpty { try c.encode(unitOwners, forKey: .unitOwners) }
-        if let parameters { try c.encode(parameters, forKey: .parameters) }
+        if !units.isEmpty { try c.encode(units, forKey: .units) }
     }
 }
 
 enum MapStore {
+    /// Unciv MapSaver.saveZipped (MapSaver.kt:12, true): the Debug page's "Save maps compressed" - whether
+    /// mapToSavedString, the map editor's "Copy to clipboard", zips the map. Our own map files are not Unciv's format, so
+    /// it reaches only that. Not saved, as Unciv's static.
+    nonisolated(unsafe) static var saveZipped = true
     static var directory: URL {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Maps")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -122,6 +160,7 @@ enum MapStore {
     }
     static func save(_ m: CustomMap, name: String) throws {
         var m = m
+        m.parameters.name = name   // Unciv MapEditorSaveTab: `tileMap.mapParameters.name = mapNameTextField.text`
         m.map.assignContinents(.reassign)   // Unciv MapSaver.saveMap: tileMap.assignContinents(Reassign) before writing
         try JSONEncoder().encode(m).write(to: directory.appendingPathComponent("\(name).json"), options: .atomic)
     }
@@ -135,10 +174,35 @@ enum MapStore {
         guard let data = try? Data(contentsOf: directory.appendingPathComponent("\(name).json")) else { return nil }
         return try? JSONDecoder().decode(CustomMap.self, from: data)
     }
+    /// The base ruleset a saved map of ours records (TileMap.Preview's mapParameters.baseRuleset) without decoding its tiles;
+    /// Gods & Kings when it records none or cannot be read, as MapParameters() and CustomMap's decoder have it
+    static func baseRuleset(name: String) -> String {
+        // the map's own mapParameters, or the field beside the map on a map saved before the map kept them
+        struct Parameters: Decodable { let baseRuleset: String? }
+        struct Map: Decodable { let mapParameters: Parameters? }
+        struct Header: Decodable { let map: Map?; let baseRuleset: String? }
+        guard let data = try? Data(contentsOf: directory.appendingPathComponent("\(name).json")),
+              let header = try? JSONDecoder().decode(Header.self, from: data) else { return Ruleset.baseRulesetName }
+        return header.map?.mapParameters?.baseRuleset ?? header.baseRuleset ?? Ruleset.baseRulesetName
+    }
     static func list() -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }.sorted()
     }
-    static func delete(name: String) { try? FileManager.default.removeItem(at: directory.appendingPathComponent("\(name).json")) }
+    static func delete(name: String) {
+        // a mod map "<mod>/<file>": MapEditorLoadTab.deleteHandler deletes the mod's file as well (chosenMap.delete())
+        if name.contains("/") {
+            let parts = name.split(separator: "/", maxSplits: 1).map(String.init)
+            try? FileManager.default.removeItem(at: Ruleset.modsDirectory.appendingPathComponent(parts[0]).appendingPathComponent("maps").appendingPathComponent(parts[1]))
+            return
+        }
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent("\(name).json"))
+    }
+    /// Unciv MapEditorFilesScroll.updateMaps: `MapSaver.getMaps().sortedByDescending { it.lastModified() }`
+    static func listByModification() -> [String] {
+        let files = ((try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []).filter { $0.pathExtension == "json" }
+        func date(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast }
+        return files.map { ($0.deletingPathExtension().lastPathComponent, date($0)) }.sorted { $0.1 > $1.1 }.map(\.0)
+    }
 
     // MARK: Unciv mod maps (MapFileSelectTable: Documents/Mods/<mod>/maps/<file>), listed as "<mod>/<file>"
     static func modMaps(mods: [String]) -> [String] {

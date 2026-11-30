@@ -23,21 +23,34 @@ extension GameState {
             range = min(5, max(1, 8 - fromHome)) // Restrict vision when far from home to avoid death marches
         }
         // Unciv `gameInfo.getCities()`: civilization by civilization, each in its own order
-        let nearbyCities = civs.flatMap { cities(of: $0.id) }.filter { $0.coord.distance(to: unit.coord) <= 7 + range }
+        // Unciv 5.0.1 (0f2eb314a): `unitTile.getExploredTilesInDistance(7 + range).mapNotNull { it.getCity() }.toList()` -
+        // "only cities on tiles we have explored are known to us". TileView.getCity() is Tile.getCity(), the OWNING city
+        // of the tile (Tile.kt:301), not only a city centre: a city is listed once for every explored tile it owns within
+        // 7 + range of the unit, in getTilesInDistance order, so getDistanceToCityModifier counts it that many times; and
+        // a city none of whose tiles in that range we explored is not listed at all. (4.22.18 took every city whose
+        // centre lay within 7 + range, once.)
+        let nearbyCities = exploredTilesInDistance(unit.coord, 7 + range, civId: unit.civId).compactMap { owningCity($0) }
+        // canSettleTile only asks whether ANY of them forbids the tile, so it reads each city once (the same answer)
+        var seenCityIds = Set<Int>()
+        let distinctNearbyCities = nearbyCities.filter { seenCityIds.insert($0.id).inserted }
         // Unciv: only tiles where a FoundCity / FoundPuppetCity unique of the unit has its conditionals met
+        // Unciv 5.0.1 (0f2eb314a): "tile-specific conditionals of the founding uniques can't be checked through the view,
+        // so we only know whether the unit can found cities at all" - `(unit.getMatchingUniques(FoundCity) +
+        // unit.getMatchingUniques(FoundPuppetCity)).any()`, the conditionals asked once in the unit's own state (its
+        // current tile), and `.filter { canFoundCity }` lets every tile in or none
         let foundUniques = unit.promotionUniques.filter { $0.pattern == "Founds a new city" || $0.pattern == "Founds a new puppet city" }
-        let possible = map.tilesWithin(unit.coord, radius: range)
-            .filter { c in foundUniques.isEmpty || map[c].map { t in foundUniques.contains { conditionalsHold($0, UniqueContext(civId: unit.civId, unit: unit, tile: t)) } } == true }
-            .filter { civ.explored.contains($0) }
-            .filter { canSettleTile($0, civId: unit.civId, nearbyCities: nearbyCities) && (unit.coord == $0 || canMoveTo(unit, $0)) }
+        let canFoundCityAtAll = foundUniques.isEmpty || foundUniques.contains { conditionalsHold($0, UniqueContext(civId: unit.civId, unit: unit, tile: map[unit.coord])) }
+        let possible = exploredTilesInDistance(unit.coord, range, civId: unit.civId)
+            .filter { _ in canFoundCityAtAll }
+            .filter { canSettleTile($0, civId: unit.civId, nearbyCities: distinctNearbyCities) && (unit.coord == $0 || canMoveTo(unit, $0)) }
         var result = BestTilesToFoundCity()
         var base = BaseTileMap()   // Unciv: a fresh map per call
 
         // Assume unexplored tiles are worth the average of the explored tiles around us
         var throwaway: Set<String> = []
         // onCoast doesn't matter here, it does not change baseTileMap
-        for c in map.tilesWithin(unit.coord, radius: range + 2) where civ.explored.contains(c) {
-            _ = rankTileForSettling(c, civId: unit.civId, onCoast: false, newLuxuries: &throwaway, base: &base, unexploredPrior: 0)
+        for c in exploredTilesInDistance(unit.coord, range + 2, civId: unit.civId) {
+            _ = rankTileForSettling(c, civId: unit.civId, onCoast: false, newLuxuries: &throwaway, base: &base)
         }
         // Unciv `baseTileMap.values.average().toFloat()`: the HashMap's own walk, each Float widened and summed as a Double
         var unexploredPrior: Float = 0
@@ -97,11 +110,14 @@ extension GameState {
         return true
     }
     private func rankTileToSettle(_ c: HexCoord, civId: Int, nearbyCities: [City], base: inout BaseTileMap, unexploredPrior: Float) -> Float {
-        guard let t = map[c] else { return 0 }
+        guard let t = map[c], let civ = civ(civId) else { return 0 }
         var value: Float = 0
         value += distanceToCityModifier(c, nearbyCities: nearbyCities, civId: civId)
         // Unciv Tile.isAdjacentToCoast(): a land tile with a neighbour whose base terrain is coast (a lazy, see GameMap)
-        let onCoast = map.isAdjacentToCoast(c)
+        // Unciv 5.0.1 (0f2eb314a): TileView.isAdjacentToCoast() - `isLand && getNeighbors().any { it.getBaseTerrain().isCoast }`
+        // and TileView.getNeighbors() are the EXPLORED neighbours only: a coast we have not seen yet does not count.
+        // (isAdjacentTo(Constants.mountain) below still reads every neighbour - TileView.isAdjacentTo is tile.isAdjacentTo.)
+        let onCoast = t.isLand && map.neighbors(of: c).contains { n in civ.explored.contains(n) && (map[n].flatMap { rs.terrains[$0.baseTerrain] }?.isCoast ?? false) }
         let onHill = t.isHill
         let nextToMountain = map.neighbors(of: c).contains { map[$0]?.isMountain == true }
         // Unciv `getTerrainMatchingUniques(RestrictedBuildableImprovements).any { it.params[0] == "All Road" }` over all
@@ -130,11 +146,22 @@ extension GameState {
         for i in 0...2 {
             // Unciv forEachTileAtDistance(i): the tile, then Tile.neighbors, then the ring from 6 o'clock - the order
             // the Floats are added in, and the order the first tile of a new luxury is met in
-            for n in tilesAtDistanceUncivOrder(c, i) {
+            // Unciv 5.0.1 (0f2eb314a): `if (i == 0) sequenceOf(newCityTile) else newCityTile.getExploredTilesAtDistance(i)` -
+            // only the explored tiles of the ring are ranked (getTilesAtDistance order; ring 1 is the same walk as neighbors)
+            let tilesAtDistance = i == 0 ? [c] : exploredTilesAtDistance(c, i, civId: civId)
+            for n in tilesAtDistance {
                 tiles += 1
                 // Tiles close to the city can be worked more quickly, and thus should gain higher weight.
-                value += rankTileForSettling(n, civId: civId, onCoast: onCoast, newLuxuries: &newLuxuries, base: &base, unexploredPrior: unexploredPrior) * (3 / Float(i + 1))
+                value += rankTileForSettling(n, civId: civId, onCoast: onCoast, newLuxuries: &newLuxuries, base: &base) * (3 / Float(i + 1))
             }
+            // Unexplored tiles are unknown - estimate them as an average tile instead of reading the actual map
+            // Unciv 5.0.1 (0f2eb314a): TileView.estimateUnexploredTilesAtDistance - `(6 * distance - explored ones)
+            // .coerceAtLeast(0)`: a full hex ring minus the explored tiles, so tiles beyond the map edge count as unexplored
+            // too (and `tiles` reaches 19 whatever the edge), and the prior is added once per ring as
+            // `unexploredTilePrior * unexploredTiles * (3f / (i + 1))` instead of tile by tile inside the walk
+            let unexploredTiles = i == 0 ? 0 : max(0, 6 * i - tilesAtDistance.count)
+            tiles += unexploredTiles
+            value += unexploredPrior * Float(unexploredTiles) * (3 / Float(i + 1))
         }
         // Placing cities on the edge of the map is bad, we can't even build improvements on them!
         value -= Float(19 - tiles) * 2.4   // HexMath.getNumberOfTilesInHexagon(2) = 19
@@ -159,10 +186,11 @@ extension GameState {
         }
         return modifier
     }
-    private func rankTileForSettling(_ c: HexCoord, civId: Int, onCoast: Bool, newLuxuries: inout Set<String>, base: inout BaseTileMap, unexploredPrior: Float) -> Float {
-        guard let civ = civ(civId), let t = map[c] else { return 0 }
+    private func rankTileForSettling(_ c: HexCoord, civId: Int, onCoast: Bool, newLuxuries: inout Set<String>, base: inout BaseTileMap) -> Float {
+        guard let t = map[c] else { return 0 }
         // Unexplored tiles are unknown - estimate them as an average tile instead of reading the actual map
-        if !civ.explored.contains(c) { return unexploredPrior }
+        // Unciv 5.0.1 (0f2eb314a): rankTile only ever gets explored tiles (TileViews) now; the unexplored ones are
+        // estimated by the caller (rankTileToSettle), so the `!civ.hasExplored(rankTile)` return is gone
         if t.ownerCivId != nil { return -1 }   // Unciv: rankTile.getCity() != null
         var specific: Float = 0
         // Don't settle near but not on the coast

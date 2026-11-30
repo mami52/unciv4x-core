@@ -114,10 +114,11 @@ extension GameState {
         // finished Walls, bought a Shrine with gold, had nothing left it could build, and sat out the turn.
         // Unciv re-chose here, found the National College that Philosophy had just unlocked, and put the
         // turn's 16 production and the 15 that overflowed from the Walls into it.
-        validateConstructions(cityId: city.id)
+        validateConstructions(cityId: city.id, markers: false)
         if constructionIsAutomated(cityId: city.id) {
             chooseNextConstruction(cityId: city.id)
         }
+        validateCreatesOneImprovementMarkers(cityId: city.id)
         if epochsDebug { AI.profile["p.stats", default: 0] += Date().timeIntervalSince(tStats) }
 
         // Production
@@ -130,11 +131,12 @@ extension GameState {
             if workDone(p, in: cities[idx]) == 0 { constructionBegun(cityId: city.id, p) }   // Unciv CityConstructions.endTurn: getWorkDone == 0
             // The reference prints the same line under CHOICE_CITY (CityConstructions.endTurn), so the two
             // can be read side by side: what the stats say, what overflowed, and what was already banked.
-            if ProcessInfo.processInfo.environment["CHOICE_CITY"] == city.name {
+            if ProcEnv["CHOICE_CITY"] == city.name {
                 print("ENDE t=\(turn) \(city.name) prod=\(stats.total.production) ovf=\(cities[idx].productionOverflow) cur=\(p.name) done=\(Int(cities[idx].productionStored))")
             }
             // Unciv CityConstructions.endTurn: rounded production plus the last completion's overflow
             if GameState.evlogOn { ev(civId, "PROD_ADD", EvLog.name(cities[idx].name), EvLog.f1(Double(Float(stats.total.production))), String(cities[idx].productionOverflow)) }
+            if !cities[idx].inProgressOrder.contains(p.name) { cities[idx].inProgressOrder.append(p.name) }   // addProductionPoints: `if (!containsKey) [name] = 0`
             cities[idx].productionStored += (stats.total.production + 0.5).rounded(.down) + Double(cities[idx].productionOverflow)
             cities[idx].productionOverflow = 0
             cities[idx].workDoneOn = p.name
@@ -178,7 +180,7 @@ extension GameState {
             // refreshed by CityExpansionManager.takeOwnership and eats against the new stats.
             let foodStats = currentCityStats(cities[idx].id)
             let food = (foodStats.foodSurplus + 0.5).rounded(.down)   // Kotlin roundToInt (half up, also for negatives)
-            if let kf = ProcessInfo.processInfo.environment["KFOOD"], city.name == kf || civ(civId)?.nation == kf {
+            if let kf = ProcEnv["KFOOD"], city.name == kf || civ(civId)?.nation == kf {
                 var wl: [String] = []
                 for wc in cities[idx].workedTiles {
                     let p = uncivPosition(wc)
@@ -216,7 +218,11 @@ extension GameState {
                 else {
                     cities[idx].foodStored -= needed
                     var carry = 0.0
-                    for u in cityUniques(city) where u.pattern == "[]% Food is carried over after population increases []" && scopeIncludes(u, city: city) { carry += u.double(0) }
+                    // `city.forEachMatchingUnique(CarryOverFood) { if (city.matchesFilter(it.params[1])) ... }`: conditionals checked,
+                    // each one multiplied, the filter read as a city filter - a GlobalUniques "[5]% ... [in this city]" counts
+                    // (Civ6-mod; ours dropped it: Washington 2 food stored after growing, Unciv 3)
+                    for u in cityUniques(cities[idx]).filter({ $0.pattern == "[]% Food is carried over after population increases []" && conditionalsHold($0, growthCtx) })
+                    where cityMatchesFilter(u.param(1), city: cities[idx], viewer: civId) { carry += Double(Int(u.param(0)) ?? Int(u.double(0))) }
                     cities[idx].foodStored += (needed * min(95, carry) / 100).rounded(.towardZero)   // Unciv caps carry-over at 95%, truncated
                     addPopulation(cityIndex: idx, 1)   // Unciv addPopulation(1) with the religion pressure update
                     cities[idx].shouldReassignPopulation = true   // Unciv CityPopulationManager.nextTurn, after addPopulation(1)
@@ -238,17 +244,31 @@ extension GameState {
     func constructIfEnough(cityId: Int, civId: Int) {
         for city in cities(of: civId) where city.id == cityId {
             validateConstructions(cityId: city.id)
-            guard let idx = cityIndex(city.id) else { continue }
-            guard let p = cities[idx].currentProduction else {
+            guard let idx0 = cityIndex(city.id) else { continue }
+            var chosenNow = false
+            let banked = cities[idx0].inProgressConstructions
+            if cities[idx0].currentProduction == nil {
+                chosenNow = true
                 // Unciv CityConstructions.constructIfEnough: `if (construction is PerpetualConstruction)
                 // chooseNextConstruction()` - a city on Wealth/Research (or idle) re-decides here, at the
                 // start of its turn and BEFORE the citizens are reassigned. Leaving it perpetual until
                 // NextTurnAutomation made rankStatsForCityWork divide production by 6 for that one
                 // reassignment, so the city worked gold tiles instead of its stone hills, and the turn's
                 // production was still converted to gold on top.
+                // The choice is made in validateConstructionQueue's closing chooseNextConstruction (CityConstructions.kt:407)
+                // BEFORE constructIfEnough reads currentConstructionName() (:344), so a newly chosen construction whose
+                // banked work already covers its cost is completed in the same call - DeCiv's Factory, chosen with 413
+                // production parked on it, was built at once in Unciv and a turn later in ours.
                 chooseNextConstructionIfAutomated(cityId: city.id)
-                continue
             }
+            guard let idx = cityIndex(city.id), let p = cities[idx].currentProduction else { continue }
+            // `inProgressConstructions.containsKey(constructionName) && ... >= productionCost`: a construction chosen just now
+            // completes only on work banked under its name - a free (cost 0) one never worked on waits for its first
+            // production (DeCiv's Hex Corporation)
+            if chosenNow && banked[p.name] == nil { continue }
+            // `containsKey` for any current construction: workDoneOn marks its entry (0 included), so a construction with
+            // no entry is not completed on 0 >= cost
+            guard cities[idx].workDoneOn == p.name else { continue }
             let cost = Double(productionCost(p, for: civId))
             guard cities[idx].productionStored >= cost else { continue }
             let potentialOverflow = Int(cities[idx].productionStored - cost)
@@ -264,6 +284,7 @@ extension GameState {
                 // (fresh turn 44: France +125 gold that Unciv never paid), and the new choice must stay.
                 let stillCurrent = cities[idx2].currentProduction == p
                 cities[idx2].inProgressConstructions[p.name] = nil
+                cities[idx2].inProgressOrder.removeAll { $0 == p.name }   // `inProgressConstructions.remove(constructionName)`
                 if stillCurrent {
                     cities[idx2].productionStored = 0
                     cities[idx2].workDoneOn = ""
@@ -306,7 +327,10 @@ extension GameState {
             // Unciv constructIfEnough: `city.civ.civConstructions.builtItemsWithIncreasingCost[construction.name] += 1` after
             // the completion - whether it succeeded or not, and for every construction, though only "Cost increases by []
             // when built" reads it (BaseUnitCost, Building.getProductionCost); a free building never comes this way
-            if let cv = civIndex(civId) { civs[cv].builtItemsWithIncreasingCost[p.name, default: 0] += 1 }
+            if let cv = civIndex(civId) {
+                if civs[cv].builtItemsWithIncreasingCost[p.name] == nil { civs[cv].builtItemsOrder.append(p.name) }   // a new Counter key goes last
+                civs[cv].builtItemsWithIncreasingCost[p.name, default: 0] += 1
+            }
         }
     }
 }

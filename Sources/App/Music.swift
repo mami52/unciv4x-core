@@ -48,12 +48,12 @@ final class MusicController: NSObject, AVAudioPlayerDelegate {
 
     var musicVolume: Float {
         get { epochsAutoplay ? 0 : (UserDefaults.standard.object(forKey: "epochs.musicVolume") as? Float ?? (UserDefaults.standard.object(forKey: "epochs.music") as? Bool == false ? 0 : 0.5)) }
-        set { UserDefaults.standard.set(newValue, forKey: "epochs.musicVolume"); setVolume(newValue) }
+        set { SettingsStore.set(newValue, forKey: "epochs.musicVolume"); setVolume(newValue) }
     }
     /// Unciv GameSettings.pauseBetweenTracks (seconds).
     var pauseBetweenTracks: Int {
         get { UserDefaults.standard.object(forKey: "epochs.pauseBetweenTracks") as? Int ?? 10 }
-        set { UserDefaults.standard.set(newValue, forKey: "epochs.pauseBetweenTracks") }
+        set { SettingsStore.set(newValue, forKey: "epochs.pauseBetweenTracks") }
     }
 
     private var current: AVAudioPlayer?

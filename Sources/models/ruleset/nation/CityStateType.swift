@@ -6,9 +6,9 @@ import Foundation
 struct CityStateTypeDef: Decodable, Identifiable {
     var id: String { name }
     let name: String
-    let friendBonusUniques: [String]
-    let allyBonusUniques: [String]
-    let uniques: [String]
+    private(set) var friendBonusUniques: [String]
+    private(set) var allyBonusUniques: [String]
+    private(set) var uniques: [String]
     let color: [Int]?
     private enum CodingKeys: String, CodingKey { case name, friendBonusUniques, allyBonusUniques, color, uniques }
     init(from decoder: Decoder) throws {
@@ -18,5 +18,12 @@ struct CityStateTypeDef: Decodable, Identifiable {
         uniques = try c.decodeIfPresent([String].self, forKey: .uniques) ?? []
         allyBonusUniques = try c.decodeIfPresent([String].self, forKey: .allyBonusUniques) ?? []
         color = try c.decodeIfPresent([Int].self, forKey: .color)
+    }
+    /// Unciv Ruleset.load's copy of a Vanilla city-state type for a base-ruleset mod that has none (Ruleset.kt:579-600):
+    /// name and color as they are, each of the three unique lists filtered
+    mutating func keepUniques(where keep: (String) -> Bool) {
+        uniques = uniques.filter(keep)
+        friendBonusUniques = friendBonusUniques.filter(keep)
+        allyBonusUniques = allyBonusUniques.filter(keep)
     }
 }

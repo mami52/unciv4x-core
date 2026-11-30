@@ -4,6 +4,8 @@
 
 import Foundation
 struct NationDef: Decodable, Identifiable {
+    /// Unciv ICivilopediaText.civilopediaText - the mod checker reads it (checkCivilopediaText)
+    var civilopediaText: [CivilopediaLine] = []
     var id: String { name }
     let name: String
     let leaderName: String?
@@ -48,8 +50,11 @@ struct NationDef: Decodable, Identifiable {
     let personality: String?
     /// Unciv Nation.spyNames: EspionageManager.getSpyName picks an unused one at random
     let spyNames: [String]
+    /// Unciv Nation.style ("" by default): getStyleOrCivName - the style tag of era and owner image variants, else the name
+    let style: String
+    var styleOrCivName: String { style.isEmpty ? name : style }
 
-    private enum CodingKeys: String, CodingKey { case name, spyNames, leaderName, adjective, outerColor, innerColor, cities, uniqueName, uniques, startBias, cityStateType, favoredReligion, neutralHello, hateHello, introduction, startIntroPart1, startIntroPart2, declaringWar, attacked, defeated, denounced, declaringFriendship, neutralDenouncing, hateDenouncing, acceptingDemand, neutralRejectingDemand, hateRejectingDemand, tradeRequest, afterPeace, preferredVictoryType, personality }
+    private enum CodingKeys: String, CodingKey { case name, spyNames, leaderName, adjective, outerColor, innerColor, cities, uniqueName, uniques, startBias, cityStateType, favoredReligion, neutralHello, hateHello, introduction, startIntroPart1, startIntroPart2, declaringWar, attacked, defeated, denounced, declaringFriendship, neutralDenouncing, hateDenouncing, acceptingDemand, neutralRejectingDemand, hateRejectingDemand, tradeRequest, afterPeace, preferredVictoryType, personality, style, civilopediaText }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
@@ -74,6 +79,7 @@ struct NationDef: Decodable, Identifiable {
         preferredVictoryType = try c.decodeIfPresent(String.self, forKey: .preferredVictoryType) ?? "Neutral"
         personality = try c.decodeIfPresent(String.self, forKey: .personality)
         spyNames = try c.decodeIfPresent([String].self, forKey: .spyNames) ?? []
+        style = (try? c.decodeIfPresent(String.self, forKey: .style)) ?? ""
         adjective = try c.decodeIfPresent([String].self, forKey: .adjective) ?? [name]
         rawOuterColor = try c.decodeIfPresent([Int].self, forKey: .outerColor) ?? [200, 200, 200]
         rawInnerColor = try c.decodeIfPresent([Int].self, forKey: .innerColor)
@@ -82,6 +88,8 @@ struct NationDef: Decodable, Identifiable {
         cities = try c.decodeIfPresent([String].self, forKey: .cities) ?? []
         uniqueName = try c.decodeIfPresent(String.self, forKey: .uniqueName)
         uniques = try c.decodeIfPresent([String].self, forKey: .uniques) ?? []
+        uniqueObjects = uniques.map(Unique.init)
+        civilopediaText = (try? c.decodeIfPresent([CivilopediaLine].self, forKey: .civilopediaText)) ?? []
         startBias = try c.decodeIfPresent([String].self, forKey: .startBias) ?? []
         cityStateType = try c.decodeIfPresent(String.self, forKey: .cityStateType)
         favoredReligion = try c.decodeIfPresent(String.self, forKey: .favoredReligion)
@@ -90,7 +98,8 @@ struct NationDef: Decodable, Identifiable {
     var isMajor: Bool { leaderName != nil && !cities.isEmpty && !isBarbarian }
     var isBarbarian: Bool { name == "Barbarians" }
     var isCityState: Bool { cityStateType != nil }
-    var uniqueObjects: [Unique] { uniques.map(Unique.init) }
+    /// Parsed once at load, as Unciv IHasUniques.uniqueObjects (a lazy val) - not on every read.
+    let uniqueObjects: [Unique]
 }
 
 extension Ruleset {
@@ -112,6 +121,14 @@ extension Ruleset {
 // MARK: - Nation, era, terrain and belief uniques that had no implementation (Unciv UniqueType parity pass).
 extension GameState {
     func civHasUnique(_ civId: Int, _ pattern: String) -> Bool { civUniques(civId).contains { $0.pattern == pattern } }
+    /// Unciv `Civilization.hasUnique(type)` (state = the civ's): any of the civ's uniques - techs, policies, nation,
+    /// buildings, global uniques - whose conditionals hold. RekMOD gives "Enables Open Borders agreements" and
+    /// "Enables Defensive Pacts" in GlobalUniques, not on a tech.
+    func civHasApplyingUnique(_ civId: Int, _ patterns: String...) -> Bool {
+        let ctx = UniqueContext(civId: civId)
+        return civUniques(civId).contains { patterns.contains($0.pattern) && conditionalsHold($0, ctx) }
+    }
+    func civEnablesOpenBorders(_ civId: Int) -> Bool { civHasApplyingUnique(civId, "Enables Open Borders agreements") }
     func civUniqueFirst(_ civId: Int, _ pattern: String) -> Unique? { civUniques(civId).first { $0.pattern == pattern } }
 
     // MARK: movement (Denmark, Inca, Iroquois, Polynesia, Carthage, submarines)
@@ -139,13 +156,11 @@ extension GameState {
     /// Unciv UnitMovement.cannotPassThroughReason: `passableImpassables.contains(tile.lastTerrain.name)` - the TOP terrain
     /// only. A natural wonder's base is its turnsInto ("Mountain") but its lastTerrain is the wonder itself, so Mount
     /// Fuji and the other mountain wonders stay impassable to Carthage; matching base + features let it walk onto them.
+    /// `passThroughImpassableUnlocked && passableImpassables.contains(...)`: the terrains the civ's placed units unlocked
+    /// (landUnitsCrossTerrainAfterUnitGained), whether or not it still has the unique.
     func mayCrossImpassable(_ unit: Unit, _ tile: Tile) -> Bool {
         guard unit.def.isLand, let civ = civ(unit.civId) else { return false }
-        let lastTerrain = tile.lastTerrainName
-        for u in civUniques(unit.civId) where u.pattern == "Land units may cross [] tiles after the first [] is earned" {
-            if lastTerrain == u.param(0) && civ.everEarnedUnits.contains(u.param(1)) { return true }
-        }
-        return false
+        return civ.passableImpassables.contains(tile.lastTerrainName)
     }
     /// "Can enter ice tiles" (unit type)
     func canEnterIce(_ unit: Unit) -> Bool {
@@ -176,7 +191,6 @@ extension GameState {
     }
     // MARK: combat (Mongolia, Ottomans, anti-air, ranged ships)
     func canOnlyAttackUnitsFilter(_ unit: Unit) -> String? { unit.def.uniqueObjects.first { $0.pattern == "Can only attack [] units" }?.param(0) }
-    func cannotCaptureCities(_ unit: Unit) -> Bool { unit.def.uniques.contains("Unable to capture cities") || unit.promotionUniques.contains { $0.pattern == "Unable to capture cities" } }
     func greatGeneralDoubles(_ civId: Int) -> Bool { civHasUnique(civId, "Great General provides double combat bonus") }
     /// "When defeating a [{Barbarian} {Water}] unit, earn [25] Gold and recruit it <with [50]% chance>" – melee kills only (Unciv BattleUnitCapture).
     @discardableResult
@@ -191,7 +205,7 @@ extension GameState {
                                 opponentCivId: victim.civId, combatAction: "Attack")
         for u in civUniques(attacker.civId) + attacker.promotionUniques where u.pattern == "When defeating a [] unit, earn [] Gold and recruit it" {
             guard unitMatches(victim, u.param(0)), conditionalsHold(u, ctx) else { continue }
-            // Unciv: <with []% chance> artik conditionalsHold icinde (Conditionals.ConditionalChance) degerlendiriliyor
+            // Unciv: <with []% chance> is now evaluated inside conditionalsHold (Conditionals.ConditionalChance)
             civs[ci].gold += u.double(1)
             if let recruit = spawnUnit(victim.name, civId: attacker.civId, at: target), let ri = unitIndex(recruit.id) {
                 units[ri].health = 50; units[ri].movementLeft = 0
@@ -237,8 +251,8 @@ extension GameState {
     func recruitFromEncampment(civId: Int, at c: HexCoord) -> Double {
         var gold = 0.0
         for u in civUniques(civId) where u.pattern == "When conquering an encampment, earn [] Gold and recruit a Barbarian unit" {
-            // Unciv MapUnit.kt:1083 `civ.getMatchingUniques(UniqueType.GainFromEncampment)` — kosullar (ve `<with []% chance>`)
-            // Conditionals.ConditionalChance uzerinden degerlendirilir; kendi zarimizi atmiyoruz.
+            // Unciv MapUnit.kt:1083 `civ.getMatchingUniques(UniqueType.GainFromEncampment)` - the conditions (and `<with []% chance>`)
+            // are evaluated through Conditionals.ConditionalChance; we do not roll our own dice.
             guard conditionalsHold(u, UniqueContext(civId: civId)) else { continue }
             gold += u.double(0)
             // Unciv MapUnit: BarbarianManager.spawnBarbarian(tile, civ)
@@ -282,13 +296,15 @@ extension GameState {
     /// Run from the end of updateExploration (Unciv updateViewableTiles). `newlyViewedNaturalWonders` is a fresh
     /// HashSet<Tile> filled while walking viewableTiles, so two wonders come into view together in that set's walk -
     /// not in a (q, r) sort.
-    func discoverNaturalWonders(civId: Int) {
+    /// `tiles` (Unciv 4.22.2, #15615 `discoverNaturalWonders(tiles: Iterable<Tile> = civInfo.viewableTiles)`): the whole
+    /// map in tileList order when "Reveals the entire map" fires; nil is the civ's viewable tiles.
+    func discoverNaturalWonders(civId: Int, tiles: [HexCoord]? = nil) {
         guard let ci = civIndex(civId), civs[ci].isMajor || civs[ci].isCityState else { return }
         let known = civs[ci].seenNaturalWonders
         // nothing new in sight: the ordered walk below would find nothing either
-        guard visibleTiles(for: civId).contains(where: { c in map[c]?.naturalWonder.map { !known.contains($0) } ?? false }) else { return }
+        if tiles == nil { guard visibleTiles(for: civId).contains(where: { c in map[c]?.naturalWonder.map { !known.contains($0) } ?? false }) else { return } }
         var newlyViewed: [HexCoord] = []
-        for c in civViewableTilesUncivOrder(civId) {
+        for c in tiles ?? civViewableTilesUncivOrder(civId) {
             if let nw = map[c]?.naturalWonder, !known.contains(nw) { newlyViewed.append(c) }
         }
         for c in JavaHash1Set.iterationOrder(newlyViewed) {
@@ -298,7 +314,7 @@ extension GameState {
             // otherwise!"), then the notification, then the stats and the triggers - so a triggered unique
             // that reads happiness already counts this wonder, and ours did not. The block ends in
             // `civInfo.updateStatsForNextTurn()`, which we were not doing at all.
-            civs[idx].seenNaturalWonders.insert(nw)
+            civs[idx].seenNaturalWonders.append(nw)
             notify(civId, "We have discovered [\(nw)]!", category: .General, icons: ["StatIcons/Happiness"], coord: c)
             onNaturalWonderDiscovered(civId: civId, wonder: nw, at: c)
             updateStatsForNextTurn(civId)
@@ -316,9 +332,11 @@ extension GameState {
         if first { for u in def.uniqueObjects where u.pattern == "Grants [] to the first civilization to discover it" { if let st = Unique.parseStats(u.param(0)) { gained = gained + st } } }
         if !gained.isEmpty {
             applyStats(civId: civId, gained)
-            // Unciv: `addNotification("We have received [${statsGained}] for discovering [${naturalWonder}]", General,
-            // statsGained.toString())` - the stats string with its stat characters, and that same string as the icon
-            notify(civId, "We have received [\(gained.uncivTextWithIcons)] for discovering [\(wonder)]", category: .General, icons: [gained.uncivTextWithIcons])
+            // Unciv 4.22.18 (15aa902e7): `addNotification("We have received [${statsGained.toStringForNotifications()}] for
+            // discovering [${naturalWonder}]", General, statsGained.toString())` - the text holds the stats in English with no
+            // stat characters ("+100 Gold", stringify(showIcon = false, translate = false)), translated when shown as a
+            // stats parameter; the icon is still toString(), translated and with the stat characters
+            notify(civId, "We have received [\(gained.uncivText)] for discovering [\(wonder)]", category: .General, icons: [gained.uncivTextWithIcons])
         }
         _ = ci
         // Unciv CivInfoTransientCache: `civInfo.forEachTriggeredUnique(TriggerUponDiscoveringNaturalWonder,
@@ -501,7 +519,10 @@ extension GameState {
         guard baktun != previous else { return }
         // Unciv GreatPersonManager.triggerMayanGreatPerson
         guard !civs[ci].isSpectator else { return }
-        if civs[ci].longCountGPPool.isEmpty { civs[ci].longCountGPPool = greatPeopleUnits(civId).map { $0.name } }
+        if civs[ci].longCountGPPool.isEmpty {
+            civs[ci].longCountGPPool = greatPeopleUnits(civId).map { $0.name }
+            civs[ci].longCountGPPoolTable = kotlinToHashSetTableLength(civs[ci].longCountGPPool.count)   // `.toHashSet()`
+        }
         civs[ci].freeGreatPeople += 1
         civs[ci].mayaLimitedFreeGP += 1
         // Unciv: `addNotification(notification, MayaLongCountAction(), NotificationCategory.General, MayaCalendar.notificationIcon)`
@@ -514,8 +535,11 @@ extension GameState {
         // Unciv GreatPersonManager.getGreatPeople: every great person mapped to the civ's equivalent unit, minus those hidden by settings
         // `ruleset.units.values` in ruleset order, then `.toHashSet()`: BaseUnit has no hashCode of its own, so under
         // the reference's -XX:hashCode=2 the set walks in insertion order (see JavaHash1Set) - not alphabetically.
-        let mapped = rs.unitOrder.compactMap { rs.units[$0] }.filter { $0.isGreatPerson && $0.uniqueTo == nil && $0.name != "Spy" }.map { equivalentUnit(civId, $0) }
-            .filter { !($0.canFoundReligion && !religionEnabled) }
+        // Every great person - a unique unit too, which getEquivalentUnit turns into this civ's equivalent of the unit it
+        // replaces, so it enters the set where it stands in the ruleset (DeCiv's Commonwealth "Ranger" puts the Great
+        // General first) - then BaseUnit.isUnavailableBySettings ("Only available <when religion is enabled>")
+        let mapped = rs.unitOrder.compactMap { rs.units[$0] }.filter { $0.isGreatPerson }.map { equivalentUnit(civId, $0) }
+            .filter { !isUnavailableBySettings(unit: $0) }
         let byName = Dictionary(mapped.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
         return JavaHash1Set.iterationOrder(mapped.map { $0.name }).compactMap { byName[$0] }
     }
@@ -534,7 +558,7 @@ extension GameState {
         guard let ci = civIndex(civId), let choice = freeGreatPersonOptions(civId).first(where: { $0.name == name }) else { return nil }
         let useMayaLongCount = civs[ci].mayaLimitedFreeGP > 0
         let cap = capital(of: civId)
-        if ProcessInfo.processInfo.environment["DUMP_GPCITY"] != nil {
+        if ProcEnv["DUMP_GPCITY"] != nil {
             print("GPFREEE t=\(turn) \(civ(civId)?.nation ?? "?") gp=\(name) capital=\(cap?.name ?? "-") free=\(civs[ci].freeGreatPeople)")
         }
         guard let unit = unitManagerAddUnit(civId: civId, choice, city: cap) else { return nil }

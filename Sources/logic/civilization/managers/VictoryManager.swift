@@ -33,6 +33,19 @@ extension GameState {
         return results
     }
 
+    /// The civs voted for, each at its first vote in Unciv's walk of votesCast (`for ((voter, votedFor) in votesCast)`):
+    /// the voters' names through java.util.HashMap's bucket order, in the order they were put (votesCastOrder)
+    func votedForInWalkOrder() -> [Int] {
+        let voters = javaInsertionKeys(votesCastOrder, diplomaticVictoryVotesCast.keys)
+        let byName = Dictionary(voters.compactMap { v in civ(v).map { ($0.nation, v) } }, uniquingKeysWith: { a, _ in a })
+        var out: [Int] = []
+        for name in javaHashMapOrder(voters.compactMap { civ($0)?.nation }) {
+            guard let voter = byName[name], let votedFor = diplomaticVictoryVotesCast[voter], votedFor >= 0, !out.contains(votedFor) else { continue }
+            out.append(votedFor)
+        }
+        return out
+    }
+
     func hasEnoughVotesForDiplomaticVictory(_ civId: Int) -> Bool {
         let results = calculateDiplomaticVotingResults()
         guard let best = results.max(by: { $0.value < $1.value }) else { return false }
@@ -45,7 +58,9 @@ extension GameState {
     func diplomaticVictoryVoteBreakdown(viewer: Int) -> (results: [Int: Int], winnerText: String) {
         let results = calculateDiplomaticVotingResults()
         guard let topCount = results.values.max() else { return (results, L("No valid votes were cast.")) }
-        let winners = results.filter { $0.value == topCount }.map { $0.key }.sorted()
+        // Unciv groupBy over the results Counter (a LinkedHashMap): the tied civs in the order they first got a vote, as
+        // calculateDiplomaticVotingResults walks votesCast (a HashMap keyed by civ name)
+        let winners = votedForInWalkOrder().filter { results[$0] == topCount }
         var lines: [String] = []
         let minVotes = votesNeededForDiplomaticVictory()
         if topCount < minVotes { lines.append(L("Minimum votes for electing a world leader: [\(minVotes)]")) }
@@ -101,7 +116,8 @@ extension GameState {
     /// Unciv TurnManager.handleDiplomaticVictoryFlags, run for each civ after its flags counted down.
     func handleDiplomaticVictoryFlags(civIndex i: Int) {
         if civs[i].civFlags["ShouldResetDiplomaticVotes"] == 0 {
-            diplomaticVictoryVotesCast.removeAll()   // Unciv: diplomaticVictoryVotesProcessed is never cleared again
+            diplomaticVictoryVotesCast.removeAll()
+            diplomaticVictoryVotesProcessed = false   // Unciv 4.22.17 (a60f84f47, #15918): reset together with the votes
             civs[i].civFlags["ShowDiplomaticVotingResults"] = nil; civs[i].civFlags["ShouldResetDiplomaticVotes"] = nil
         }
         if civs[i].civFlags["ShowDiplomaticVotingResults"] == 0 {

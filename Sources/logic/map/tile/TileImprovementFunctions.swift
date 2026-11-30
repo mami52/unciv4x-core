@@ -18,8 +18,8 @@ enum ImprovementBuildingProblem: Equatable {
 /// improvement-changing half of `Tile.kt`: removeImprovement, setRoadStatus, setPillaged, setRepaired,
 /// doWorkerTurn and the improvement queue).
 ///
-/// Our tile carries Unciv's two-entry use of `improvementQueue` as `improvementInProgress` + `queuedImprovement`,
-/// and the CreatesOneImprovement marker as the claiming city's `reservedImprovementTile`.
+/// Our tile carries Unciv's two-entry use of `improvementQueue` as `improvementInProgress` + `queuedImprovement`;
+/// the CreatesOneImprovement marker is Unciv's too: the queue's only entry, at -1 turns.
 extension GameState {
     // MARK: - the improvement queue
 
@@ -38,40 +38,51 @@ extension GameState {
         t.queuedImprovementTurns = q.count > 1 ? q[1].turns : 0
     }
 
-    /// Unciv Tile.isMarkedForCreatesOneImprovement(): a "Creates a [] improvement on a specific tile" construction claimed it.
+    /// Unciv Tile.isMarkedForCreatesOneImprovement() / (improvement) (Tile.kt:810-815): `turnsToImprovement < 0 &&
+    /// improvementInProgress != null` (`== improvement`) - a "Creates a [] improvement on a specific tile" construction
+    /// claimed it. Ours kept one claim per city (City.reservedImprovementTile); Unciv's marker is on the tile, so a city
+    /// holds as many as its queue has such buildings.
     func isMarkedForCreatesOneImprovement(_ c: HexCoord, _ improvement: String? = nil) -> Bool {
-        cities.contains { $0.reservedImprovementTile == c && (improvement == nil || $0.reservedImprovement == improvement) }
+        guard let t = map[c], t.improvementTurnsLeft < 0, let inProgress = t.improvementInProgress else { return false }
+        return improvement == nil || inProgress == improvement
+    }
+
+    /// Unciv TileImprovementFunctions.markForCreatesOneImprovement (TileImprovementFunctions.kt:362-365):
+    /// `improvementQueue.clear(); queueImprovement(improvement, -1)`
+    func markForCreatesOneImprovement(at c: HexCoord, _ improvement: String) {
+        guard var t = map[c] else { return }
+        GameState.setImprovementQueue(&t, [(improvement, -1)])
+        map[c] = t
     }
 
     // MARK: - canBuildImprovement
 
-    /// Unciv TileImprovementFunctions.canBuildImprovement → ImprovementFunctions.getImprovementBuildingProblems.none()
+    /// Unciv TileImprovementFunctions.canBuildImprovement: `ImprovementBuildingProblem.entries.none { it.isRelevant(...) }`
     func canBuildImprovement(_ improvement: ImprovementDef, on tile: Tile, civId: Int, unit: Unit? = nil) -> Bool {
         improvementBuildingProblems(improvement, civId: civId, tile: tile, unit: unit).isEmpty
     }
 
-    /// Unciv ImprovementFunctions.getImprovementBuildingProblems, every problem in its order (Unciv yields them lazily;
-    /// the callers only ask `none()` / `any { permanent }`, which the full list answers the same).
+    /// Unciv ImprovementBuildingProblem.entries filtered by isRelevant (4.22.18, 623976c4f): every problem once, in the
+    /// enum's order - Replaced, WrongCiv, MissingTech, Unbuildable, ConditionallyUnbuildable, (NotJustOutsideBorders,
+    /// never), OutsideBorders, UnmetConditional, Obsolete, MissingResources, Other. 4.22.16 yielded them in its own order
+    /// (WrongCiv first, OutsideBorders after the resources) and could yield ConditionallyUnbuildable and
+    /// MissingResources twice. The callers ask `none()` / `any { permanent }` / the reportable ones.
     func improvementBuildingProblems(_ improvement: ImprovementDef, civId: Int?, tile: Tile? = nil, unit: Unit? = nil) -> [ImprovementBuildingProblem] {
-        guard let civId, let civ = civ(civId) else { return [.wrongCiv] }
+        guard let civId, let civ = civ(civId) else { return [.wrongCiv] }   // without a civ only WrongCiv applies
         var out: [ImprovementBuildingProblem] = []
         let ctx = UniqueContext(civId: civId, unit: unit, tile: tile)
-        if let to = improvement.uniqueTo, !(to == civ.nation || civMatches(civ, to, viewer: civId)) { out.append(.wrongCiv) }
-        // Unciv civInfo.cache.uniqueImprovements: this civ's own improvements, which replace the generic ones
+        // Replaced - Unciv civInfo.cache.uniqueImprovements: this civ's own improvements, which replace the generic ones
         if rs.improvementOrder.contains(where: { name in
             guard let d = rs.improvements[name], let to = d.uniqueTo, to == civ.nation || civMatches(civ, to, viewer: civId) else { return false }
             return d.replaces == improvement.name
         }) { out.append(.replaced) }
+        if let to = improvement.uniqueTo, !(to == civ.nation || civMatches(civ, to, viewer: civId)) { out.append(.wrongCiv) }
         if let tech = improvement.techRequired, !civ.techs.contains(tech) { out.append(.missingTech) }
         let unbuildable = improvement.uniqueObjects.filter { $0.pattern == "Unbuildable" }
-        if unbuildable.contains(where: { $0.conditionals.isEmpty }) { out.append(.unbuildable) }
-        else if unbuildable.contains(where: { conditionalsHold($0, ctx) }) { out.append(.conditionallyUnbuildable) }
-        if improvement.uniqueObjects.contains(where: { $0.pattern == "Unavailable" && conditionalsHold($0, ctx) }) { out.append(.conditionallyUnbuildable) }
-        if improvement.uniqueObjects.contains(where: { $0.pattern == "Only available" && !conditionalsHold($0, ctx) }) { out.append(.unmetConditional) }
-        if improvement.uniqueObjects.contains(where: { $0.pattern == "Obsolete with []" && conditionalsHold($0, ctx) && civ.techs.contains($0.param(0)) }) { out.append(.obsolete) }
-        let counts = resourceCounts(civId)
-        if improvement.uniqueObjects.contains(where: { $0.pattern == "Consumes [] []" && conditionalsHold($0, ctx) && (counts[$0.param(1)] ?? 0) < $0.int(0) }) { out.append(.missingResources) }
-        if stockpiledResourceRequirements(improvement.uniqueObjects, ctx: ctx).contains(where: { (counts[$0.key] ?? 0) < $0.value }) { out.append(.missingResources) }
+        let unconditionallyUnbuildable = unbuildable.contains(where: { $0.conditionals.isEmpty })
+        if unconditionallyUnbuildable { out.append(.unbuildable) }
+        if (!unconditionallyUnbuildable && unbuildable.contains(where: { conditionalsHold($0, ctx) }))
+            || improvement.uniqueObjects.contains(where: { $0.pattern == "Unavailable" && conditionalsHold($0, ctx) }) { out.append(.conditionallyUnbuildable) }
         if let tile {
             let outside = improvement.uniqueObjects.contains { $0.pattern == "Can be built outside your borders" && conditionalsHold($0, ctx) }
             let justOutside = improvement.uniqueObjects.contains { $0.pattern == "Can be built just outside your borders" && conditionalsHold($0, ctx) }
@@ -79,6 +90,13 @@ extension GameState {
                 && (!justOutside || !map.neighbors(of: tile.coord).contains(where: { map[$0]?.ownerCivId == civId })) {
                 out.append(.outsideBorders)
             }
+        }
+        if improvement.uniqueObjects.contains(where: { $0.pattern == "Only available" && !conditionalsHold($0, ctx) }) { out.append(.unmetConditional) }
+        if improvement.uniqueObjects.contains(where: { $0.pattern == "Obsolete with []" && conditionalsHold($0, ctx) && civ.techs.contains($0.param(0)) }) { out.append(.obsolete) }
+        let counts = resourceCounts(civId)
+        if improvement.uniqueObjects.contains(where: { $0.pattern == "Consumes [] []" && conditionalsHold($0, ctx) && (counts[$0.param(1)] ?? 0) < $0.int(0) })
+            || stockpiledResourceRequirements(improvement.uniqueObjects, ctx: ctx).contains(where: { (counts[$0.key] ?? 0) < $0.value }) { out.append(.missingResources) }
+        if let tile {
             // knownFeatureRemovals: Unciv ruleset.nonRoadTileRemovals the civ has the technology for - built only
             // when an unbuildable top terrain asks for it (it is the same list whenever it is built)
             if !canImprovementBeBuiltHere(tile, improvement, resourceIsVisible: canSeeResource(tile.resource, civId: civId),
@@ -225,7 +243,7 @@ extension GameState {
             // Update the separately-kept "what a civ sees"
             let visible: Set<Int> = Set(civs.filter { $0.isAlive && $0.isMajor && ($0.id == civId || visibleTiles(for: $0.id).contains(c)) }.map { $0.id })
             for i in civs.indices where visible.contains(civs[i].id) {
-                if let name = improvement?.name { civs[i].lastSeenImprovement[c] = name } else { civs[i].lastSeenImprovement[c] = nil }
+                civs[i].setLastSeenImprovement(c, improvement?.name)   // Unciv TileImprovementFunctions.kt:206
             }
         }
         func updateCity() {
@@ -289,7 +307,7 @@ extension GameState {
     private func triggerImprovementUniques(at c: HexCoord, _ improvement: ImprovementDef, civId: Int, unitId: Int?) {
         let ctx = UniqueContext(civId: civId, unit: unitId.flatMap { unit($0) }, tile: map[c])
         let own = improvement.uniqueObjects.filter { u in
-            !u.conditionals.contains { $0.pattern.hasPrefix("upon ") } && conditionalsHold(u, ctx)
+            !hasTriggerConditional(u) && conditionalsHold(u, ctx)
         }
         if !own.isEmpty { triggerUniques(own, civId: civId, cityId: nil, unitId: unitId) }
         triggerConditionalUniques(civId: civId, unitId: unitId) { cu in cu.pattern == "upon building a [] improvement" && improvement.matchesFilter(cu.param(0)) }

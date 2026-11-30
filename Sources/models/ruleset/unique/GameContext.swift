@@ -33,12 +33,14 @@ extension GameState {
         var sourceTech: String? = nil     // Unciv Unique.sourceObjectType == Tech (ConditionalFirstCivToResearch)
         var sourcePolicy: String? = nil   // Unciv Unique.sourceObjectType == Policy (ConditionalFirstCivToAdopt)
         /// Unciv GameContext.combatAction: "Attack" | "Defend" | "Intercept".
-        /// stateBasedRandom tohumuna girer, bu yuzden saldiri/savunma/onleme akislari ayrisir.
+        /// It goes into the stateBasedRandom seed, so the attack / defence / interception streams differ.
         var combatAction: String? = nil
         /// Unciv GameContext.theirCombatant when it is a CityCombatant: the city on the other side of the fight.
         /// Without it a unit defending against a city's bombard had no opponent at all - "vs [filter]" read nothing
         /// and the context hash put 0 where Unciv puts the city's name and tile.
         var opponentCity: City? = nil
+        /// Unciv `unit.cache.state` rather than a fresh GameContext: its relevantCity is the frozen one (unitStateCity)
+        var unitCacheState = false
 
         /// Unciv `theirCombatant != null`: the context was built from two combatants.
         var hasTheirCombatant: Bool { opponentUnit != nil || opponentCity != nil || opponentIsCity }
@@ -57,4 +59,11 @@ extension GameState {
 
     /// Unciv `gameInfo.turns`. Our `turn` runs one ahead of it except while the barbarians act (see `barbarianPhase`).
     var uncivTurns: Int { turn - (barbarianPhase ? 0 : 1) }
+}
+
+/// See GameState.unitStateCities: the tile and owner a unit's state was built on, and the city it froze at.
+struct UnitStateCity {
+    let coord: HexCoord
+    let civId: Int
+    let cityId: Int?
 }

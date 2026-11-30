@@ -35,6 +35,10 @@ extension GameState {
 
     static let closeEnemyTilesAwayLimit = 5
     static let closeEnemyTurnsAwayLimit = 3.0
+    /// Unciv 5.0.1 (57b6c3678): "Naval units chase farther - ocean engagements are not within 5 tiles."
+    /// CLOSE_ENEMY_TILES_AWAY_LIMIT_NAVAL = 25, CLOSE_ENEMY_TURNS_AWAY_LIMIT_NAVAL = 12f
+    static let closeEnemyTilesAwayLimitNaval = 25
+    static let closeEnemyTurnsAwayLimitNaval = 12.0
 
     func automateUnitMoves(_ unitId: Int) {
         guard let unit = unit(unitId), civ(unit.civId)?.isBarbarian == false else { return }
@@ -100,14 +104,51 @@ extension GameState {
         if civ(unit.civId)?.isCityState == true { wander(unitId, stayInTerritory: true) }
     }
 
+    // MARK: - Unciv 4.22.15 view layer (TileView / MapUnitView) as the unit automation reads it
+
+    /// Unciv TileView.getExploredTilesInDistance: getTilesInDistance, only the tiles [civId] has explored
+    func exploredTilesInDistance(_ c: HexCoord, _ radius: Int, civId: Int) -> [HexCoord] {
+        guard let ci = civIndex(civId) else { return [] }
+        let explored = civs[ci].explored   // (the set alone - not a copy of the civ)
+        return map.tilesWithin(c, radius: radius).filter { explored.contains($0) }
+    }
+    /// Unciv TileView.getExploredTilesAtDistance: getTilesAtDistance, only the explored ones
+    func exploredTilesAtDistance(_ c: HexCoord, _ d: Int, civId: Int) -> [HexCoord] {
+        guard let ci = civIndex(civId) else { return [] }
+        let explored = civs[ci].explored
+        return tilesAtDistanceUncivOrder(c, d).filter { explored.contains($0) }
+    }
+    /// Unciv UnitAutomation.tilesInHexRadius: the tiles within [radius] on an unbounded hex map, the tile included
+    static func tilesInHexRadius(_ radius: Int) -> Int { 1 + 3 * radius * (radius + 1) }
+    /// Unciv TileView.getVisibleUnits() (and its civilianUnit / militaryUnit): a unit counts only when
+    /// MapUnit.isVisibleTo the viewer - our own always, others on a visible tile and, if invisible, detected.
+    func unitIsVisibleTo(_ u: Unit, _ civId: Int) -> Bool { combatantIsVisible(.unit(u.id), to: civId) }
+    /// Unciv `MapUnitView.stateBasedRandom(caller, seed = 31)` (MapUnitView.kt): `Random(hashOf(caller.hashCode(),
+    /// seed, civ().civID.hashCode(), name.hashCode(), position.x, position.y, (17 * currentMovement).hashCode(),
+    /// gameView.getTurn()))` - seeded only from what the unit's owner can read, not from GameContext(unit).
+    func unitViewStateBasedRandom(_ caller: String, unit u: Unit, seed: Int32 = 31) -> SeededRandom {
+        let p = uncivPosition(u.coord)
+        return SeededRandom(kotlinSeed: hashOf(javaStringHash(caller), seed, javaStringHash(civ(u.civId)?.nation ?? ""),
+            javaStringHash(u.name), Int32(truncatingIfNeeded: p.x), Int32(truncatingIfNeeded: p.y),
+            javaFloatHash(17 * Float(u.movementLeft)), Int32(truncatingIfNeeded: uncivTurns)))
+    }
+
     private func isGoodTileToExplore(_ unit: Unit, _ c: HexCoord, visibility: Int) -> Bool {
         guard let t = map[c], let civ = civ(unit.civId) else { return false }
+        // Unciv 4.22.15 isGoodTileToExplore, through the view: the owner, the city-state's own border (explored
+        // neighbours only), terrain damage, and then "fewer explored tiles in range than a full hex holds" - off the
+        // map edge counts as unexplored, so units may hug edges (the reference says as much).
         if let o = t.ownerCivId, self.civ(o)?.isCityState == true { return false }
-        if !map.tilesWithin(c, radius: visibility).contains(where: { !civ.explored.contains($0) }) { return false }
-        if civ.isCityState && !map.neighbors(of: c).contains(where: { map[$0]?.ownerCivId == unit.civId }) { return false }
+        if civ.isCityState && !exploredTilesAtDistance(c, 1, civId: unit.civId).contains(where: { map[$0]?.ownerCivId == unit.civId }) { return false }
         if damageFromTerrain(unit, at: c) > 0 { return false }
+        if exploredTilesInDistance(c, visibility, civId: unit.civId).count >= GameState.tilesInHexRadius(visibility) { return false }
         if distanceToClosestEnemyUnit(c, civId: unit.civId, maxDist: 3) <= 3 { return false }   // Unciv getDistanceToClosestEnemyUnit(tile, 3) > 3
         return canUnitEnter(unit, c) && canReach(unit, c)
+    }
+    /// Unciv TileView.estimateUnexploredTilesAtDistance: `(6 * distance - getExploredTilesAtDistance(distance).count())
+    /// .coerceAtLeast(0)` - overestimates at the true map edge, where tiles beyond it count as unexplored
+    func estimateUnexploredTilesAtDistance(_ c: HexCoord, _ d: Int, civId: Int) -> Int {
+        max(0, 6 * d - exploredTilesAtDistance(c, d, civId: civId).count)
     }
     /// Unciv UnitAutomation.tryExplore
     func tryExplore(_ unitId: Int) -> Bool {
@@ -132,15 +173,16 @@ extension GameState {
         AI.timed("x.this") { thisTurn = reachableTilesInOrder(unit).filter { isGoodTileToExplore(unit, $0, visibility: visibility) } }
         if !thisTurn.isEmpty {
             let best = thisTurn.max { a, b in
-                let sa = blockingHeight(map[a]!) + a.ring(radius: visibility).filter { $0.distance(to: a) == visibility && map.contains(map.normalize($0)) && !civ.explored.contains(map.normalize($0)) }.count
-                let sb = blockingHeight(map[b]!) + b.ring(radius: visibility).filter { $0.distance(to: b) == visibility && map.contains(map.normalize($0)) && !civ.explored.contains(map.normalize($0)) }.count
-                return sa < sb
+                // Unciv 4.22.15 `maxBy { it.tileHeight + it.estimateUnexploredTilesAtDistance(unitVisibilityRange) }`:
+                // the view knows only explored tiles, so the unexplored ring is a full hex ring (6 * d) minus them
+                return blockingHeight(map[a]!) + estimateUnexploredTilesAtDistance(a, visibility, civId: unit.civId)
+                    < blockingHeight(map[b]!) + estimateUnexploredTilesAtDistance(b, visibility, civId: unit.civId)
             }!
             if trace {
                 let u0 = uncivPosition(unit.coord), b = uncivPosition(best)
-                let scored = thisTurn.map { a -> String in let p = uncivPosition(a); let c = a.ring(radius: visibility).filter { $0.distance(to: a) == visibility && map.contains(map.normalize($0)) && !civ.explored.contains(map.normalize($0)) }.count; return "\(p.x),\(p.y)=\(blockingHeight(map[a]!))+\(c)" }
+                let scored = thisTurn.map { a -> String in let p = uncivPosition(a); let c = estimateUnexploredTilesAtDistance(a, visibility, civId: unit.civId); return "\(p.x),\(p.y)=\(blockingHeight(map[a]!))+\(c)" }
                 print("TRACEX t=\(turn) \(unit.name) at \(u0.x),\(u0.y) range=\(visibility) stage1 best=\(b.x),\(b.y) cands=\(scored)")
-                let frame = UncivSave.Frame.forExport(width: map.width, height: map.height)
+                let frame = UncivSave.Frame.forMap(map)
                 for (ux, uy) in [(2, -13), (3, -12), (4, -11), (5, -10)] {
                     let g = frame.ours(x: ux, y: uy)
                     let c = HexCoord.fromOffset(col: g.col, row: g.row)
@@ -157,7 +199,8 @@ extension GameState {
                 return "\(p.x),\(p.y)[\(un)]:d\(distanceToClosestEnemyUnit(c, civId: unit.civId, maxDist: 3))\(damageFromTerrain(unit, at: c) <= 0 ? "" : "D")\(canUnitEnter(unit, c) ? "m" : "M")\(canReach(unit, c) ? "r" : "R")" }.joined(separator: " "))
         }
         var fallback: HexCoord? = nil
-        AI.timed("x.fallback") { fallback = map.tilesWithin(unit.coord, radius: 5).first { isGoodTileToExplore(unit, $0, visibility: visibility) } }
+        // Unciv 4.22.15: `unitView.getTile().getExploredTilesInDistance(5)` - an unexplored tile is no target any more
+        AI.timed("x.fallback") { fallback = exploredTilesInDistance(unit.coord, 5, civId: unit.civId).first { isGoodTileToExplore(unit, $0, visibility: visibility) } }
         if let c = fallback {
             // canReach is our own connectivity shortcut; Unciv's is getShortestPath().any(). When the shortcut
             // says yes and the path search says there is none, the unit is sent to a tile it cannot walk to and
@@ -166,7 +209,7 @@ extension GameState {
             AI.timed("x.move") { _ = moveUnit(unitId, toward: c) }; return true
         }
         if trace { let u0 = uncivPosition(unit.coord); print("TRACEX t=\(turn) \(unit.name) at \(u0.x),\(u0.y) range=\(visibility) none") }
-        if trace, let want = ProcessInfo.processInfo.environment["PROBE_EXPL"] {
+        if trace, let want = ProcEnv["PROBE_EXPL"] {
             let xy = want.split(separator: ",").compactMap { Int($0) }
             if xy.count == 2, let c = map.tilesWithin(unit.coord, radius: 5).first(where: { let p = uncivPosition($0); return p.x == xy[0] && p.y == xy[1] }), let t = map[c] {
                 let unexplored = map.tilesWithin(c, radius: visibility).filter { !civ.explored.contains($0) }.map { let p = uncivPosition($0); return "\(p.x),\(p.y)" }
@@ -200,20 +243,24 @@ extension GameState {
     private func tryFogBust(_ unitId: Int) -> Bool {
         guard let unit = unit(unitId), afraidOfBarbarians(unit.civId) else { return false }
         let vis = visibleTiles(for: unit.civId)
-        if map.tilesWithin(unit.coord, radius: 5).allSatisfy({ vis.contains($0) }) { return false }
-        // Unciv UnitAutomation.kt:184: `unit.cache.state.stateBasedRandom("UnitAutomation.tryFogBust")`
-        var g = stateBasedRandom("UnitAutomation.tryFogBust", unit: unit)
+        // Unciv 4.22.15: `tilesInRange.size == tilesInHexRadius(5) && tilesInRange.all { it.isVisible() }` over the
+        // EXPLORED tiles in range - next to the map edge the hex is never full, so the unit goes on looking
+        let tilesInRange = exploredTilesInDistance(unit.coord, 5, civId: unit.civId)
+        if tilesInRange.count == GameState.tilesInHexRadius(5) && tilesInRange.allSatisfy({ vis.contains($0) }) { return false }
+        // Unciv 4.22.15: `unitView.stateBasedRandom("UnitAutomation.tryFogBust")` (MapUnitView's own seed)
+        var g = unitViewStateBasedRandom("UnitAutomation.tryFogBust", unit: unit)
         // Unciv `getDistanceToTiles().keys.filter { .. }.random(rng)`: the draw indexes the LinkedHashMap's order,
         // the order the movement search found the tiles - ours drew from a (q, r) sort of it.
         let thisTurn = reachableTilesInOrder(unit).filter { isGoodTileForFogBusting(unit, $0) }
         if let pick = g.pick(thisTurn) { moveUnit(unitId, toward: pick); return true }
-        for c in map.tilesWithin(unit.coord, radius: 5) where isGoodTileForFogBusting(unit, c) { moveUnit(unitId, toward: c); return true }
+        for c in tilesInRange where isGoodTileForFogBusting(unit, c) { moveUnit(unitId, toward: c); return true }
         return false
     }
     private func isGoodTileForFogBusting(_ unit: Unit, _ c: HexCoord) -> Bool {
         guard let t = map[c], let civ = civ(unit.civId) else { return false }
-        return canUnitEnter(unit, c) && t.ownerCivId == nil && map.neighbors(of: c).allSatisfy { map[$0]?.ownerCivId == nil } && civ.explored.contains(c)
-            && map.tilesWithin(c, radius: 2).contains { map[$0]?.ownerCivId == unit.civId } && damageFromTerrain(unit, at: c) <= 0 && canReach(unit, c)
+        // Unciv 4.22.15: `tile.getVisibleNeighbors()` (the explored neighbours) and `getExploredTilesInDistance(2)`
+        return canUnitEnter(unit, c) && t.ownerCivId == nil && exploredTilesAtDistance(c, 1, civId: unit.civId).allSatisfy { map[$0]?.ownerCivId == nil } && civ.explored.contains(c)
+            && exploredTilesInDistance(c, 2, civId: unit.civId).contains { map[$0]?.ownerCivId == unit.civId } && damageFromTerrain(unit, at: c) <= 0 && canReach(unit, c)
     }
     /// Unciv UnitAutomation.wander
     func wander(_ unitId: Int, stayInTerritory: Bool = false, tilesToAvoid: Set<HexCoord> = []) {
@@ -222,16 +269,17 @@ extension GameState {
         // not the neighbour order - and the random pick below indexes into exactly this list.
         // Unciv canReachInCurrentTurn: getDistanceToTiles().containsKey(tile) (only its own tile for a unit that cannot move)
         let paths: TurnPaths? = unitCannotMove(unit) ? nil : turnPaths(unit)
-        let reachable = map.tilesInDistanceUncivOrder(unit.coord, radius: 1).filter { $0.distance(to: unit.coord) == 1 }.filter { c in
+        // Unciv 4.22.15: `unitTile.getExploredTilesAtDistance(1)` and `getDistanceToTiles().contains(it)`
+        let reachable = exploredTilesAtDistance(unit.coord, 1, civId: unit.civId).filter { c in
             !tilesToAvoid.contains(c) && canMoveTo(unit, c) && (paths?.contains(c) ?? (c == unit.coord)) && damageFromTerrain(unit, at: c) <= 0
                 && (!stayInTerritory || map[c]?.ownerCivId == unit.civId || map[unit.coord]?.ownerCivId != unit.civId)
         }
-        // Unciv UnitAutomation.kt:225: `unit.cache.state.stateBasedRandom("UnitAutomation.wander")`
+        // Unciv 4.22.15 UnitAutomation.wander: `unitView.stateBasedRandom("UnitAutomation.wander")` (was GameContext(unit))
         if epochsWanderDbg {
             let ctx = UniqueContext(civId: unit.civId, unit: unit, tile: map[unit.coord])
             print("WDBG t=\(uncivTurns) \(civ(unit.civId)?.nation ?? "-") \(unit.name) \(evPos(unit.coord)) mv=\(Float(unit.movementLeft)) rt=\(evPos(unit.coord)) rc=\(relevantCity(ctx)?.name ?? "null") h=\(contextHash(ctx)) reach=\(reachable.map { evPos($0) }.joined(separator: " "))")
         }
-        var g = stateBasedRandom("UnitAutomation.wander", unit: unit)
+        var g = unitViewStateBasedRandom("UnitAutomation.wander", unit: unit)   // Unciv 4.22.15 MapUnitView.stateBasedRandom
         // Unciv `unit.movement.moveToTile(...)`, not headTowards
         if let pick = g.pick(reachable) { moveToTile(unitId, pick) }
     }
@@ -246,12 +294,12 @@ extension GameState {
         // never bought). With no world screen (`?.` gives null, not false) the setting does not stop it.
         if civ(unit.civId)?.isPlayer == true && !UserSettings.automatedUnitsCanUpgrade && !epochsAutoplay && !autoPlayingFullAI { return false }
         let ctx = UniqueContext(civId: unit.civId, unit: unit, tile: map[unit.coord])
-        // Unciv getUnitsToUpgradeTo: `baseUnit.getRulesetUpgradeUnits(state)` - upgradesTo FIRST, then the
-        // "Can upgrade to []" uniques - each as the civ's equivalent unit. `minBy { cost }` keeps the first of
-        // equal costs, so the order is the tie-break (the unit panel's order is the other way round).
-        var names: [String] = []
+        // Unciv 4.22.15 `unitView.getPossibleUpgrades()` = UnitUpgradeManager.getUpgradesOfKind(isSpecial = false):
+        // the "Can upgrade to []" uniques FIRST, then upgradesTo - each as the civ's equivalent unit - filtered to
+        // UpgradeAvailability.Available. `minByOrNull { cost }` keeps the first of equal costs, so the order is the
+        // tie-break (4.22.1's getRulesetUpgradeUnits put upgradesTo first).
+        var names: [String] = unit.def.uniqueObjects.filter { $0.pattern == "Can upgrade to []" && conditionalsHold($0, ctx) }.map { $0.param(0) }
         if let base = unit.def.upgradesTo { names.append(base) }
-        names += unit.def.uniqueObjects.filter { $0.pattern == "Can upgrade to []" && conditionalsHold($0, ctx) }.map { $0.param(0) }
         let barbarian = civ(unit.civId)?.isBarbarian == true   // Unciv: CannotBeBarbarian targets are not offered to barbarians
         let options = names.compactMap { rs.units[$0] }.map { equivalentUnit(unit.civId, $0) }.filter { t in
             !(barbarian && t.neverBarbarian)
@@ -260,7 +308,9 @@ extension GameState {
         guard let target = options.min(by: { $0.cost < $1.cost }) else { return false }
         let current = resourceRequirementsPerTurn(requiredResource: unit.def.requiredResource, uniques: unit.def.uniqueObjects, ctx: ctx)
         let needed = resourceRequirementsPerTurn(requiredResource: target.requiredResource, uniques: target.uniqueObjects, ctx: ctx)
-        if needed.keys.contains(where: { current[$0] == nil }) && !allowSpendingResource(unit.civId, unit: target, building: nil) { return false }
+        // Unciv 4.22.15 `upgrade.newResourceRequirements.any { it.value > 0 }`: needed minus what the unit already
+        // uses, per resource (never negative) - more of a resource it already needs counts too, not only a new one
+        if needed.contains(where: { $0.value - (current[$0.key] ?? 0) > 0 }) && !allowSpendingResource(unit.civId, unit: target, building: nil) { return false }
         return upgradeUnit(unitId, to: target)
     }
     /// Unciv UnitAutomation.tryAttacking – true only if the unit has no movement left.
@@ -422,21 +472,27 @@ extension GameState {
         let target = candidates.max { Float(map[$0]?.defenceBonusWithoutImprovement ?? 0) < Float(map[$1]?.defenceBonusWithoutImprovement ?? 0) }!
         if unit.coord != target { moveToTile(unitId, target) }   // Unciv moveToTile
         guard let u = self.unit(unitId), u.coord == target else { return false }
-        // Unciv `getPillageAction(unit, unit.currentTile)?.action?.invoke(); return true` - true once the unit
-        // stands there, whether or not the action was available (pillage() checks that itself)
-        pillage(unitId: unitId)
-        return true
+        // Unciv 4.22.15 `return unitView.tryInvokeUnitAction(UnitActionType.Pillage)`: true only when the action was
+        // there to invoke - getPillageAction's `improvementName != null && tile.getOwner() != unit.civ` and its
+        // `.takeIf { unit.hasMovement() && canPillage(unit, tile) }` (4.22.1 answered true whatever happened)
+        let invokable = u.hasMovement && canPillage(u, at: nil) && map[u.coord]?.improvementToPillage != nil && map[u.coord]?.ownerCivId != u.civId
+        if invokable { pillage(unitId: unitId) }
+        return invokable
     }
     /// Unciv UnitAutomation.tryAdvanceTowardsCloseEnemy
     private func tryAdvanceTowardsCloseEnemy(_ unitId: Int) -> Bool {
         guard let unit = unit(unitId) else { return false }
-        if !anyEnemyWithin(unit.coord, civId: unit.civId, dist: GameState.closeEnemyTilesAwayLimit + attackRange(unit)) { return false }
+        // Unciv 5.0.1 (57b6c3678): `tileLimit` / `turnLimit` - a water unit (baseUnit.isWaterUnit) looks 25 tiles and
+        // 12 turns of movement away, everyone else 5 tiles and 3 turns as before
+        let tileLimit = unit.def.isWater ? GameState.closeEnemyTilesAwayLimitNaval : GameState.closeEnemyTilesAwayLimit
+        let turnLimit = unit.def.isWater ? GameState.closeEnemyTurnsAwayLimitNaval : GameState.closeEnemyTurnsAwayLimit
+        if !anyEnemyWithin(unit.coord, civId: unit.civId, dist: tileLimit + attackRange(unit)) { return false }
         // Unciv: getMovementToTilesAtPosition with the maximum movement times CLOSE_ENEMY_TURNS_AWAY_LIMIT
         var caches = MoveCaches()
-        let paths = movementToTiles(unit, moveContext(for: unit), at: unit.coord, movement: maxMovement(of: unit) * GameState.closeEnemyTurnsAwayLimit, caches: &caches)
+        let paths = movementToTiles(unit, moveContext(for: unit), at: unit.coord, movement: maxMovement(of: unit) * turnLimit, caches: &caches)
         var reach: [HexCoord: Double] = [:]
         for c in paths.order where c != unit.coord { reach[c] = paths.nodes[c]!.total }
-        let scope = map.tilesWithin(unit.coord, radius: GameState.closeEnemyTilesAwayLimit)
+        let scope = map.tilesWithin(unit.coord, radius: tileLimit)
         // Unciv sorts THIS map's entries (stable, by totalMovement): equal totals keep the order this wider search
         // found them in, which is not always the order of the one-turn search.
         let close = attackableEnemies(unit, distanceToTiles: reach, tilesToCheck: scope, order: paths.order)
@@ -459,12 +515,17 @@ extension GameState {
     /// Unciv UnitAutomation.tryPrepare: move to our city closest to a hostile civ.
     private func tryPrepare(_ unitId: Int) -> Bool {
         guard let unit = unit(unitId), civ(unit.civId) != nil else { return false }
+        // Unciv 4.22.15 (b5c4bccd2): only our own side of the diplomacy is known to us - their Denunciation flag is
+        // read as the opinion modifier it left on ours
         func hasPreparationFlag(_ other: Int) -> Bool {
-            if hasFlag(unit.civId, other, "Denunciation") || hasFlag(other, unit.civId, "Denunciation") { return true }
+            if hasFlag(unit.civId, other, "Denunciation") || hasModifier(unit.civId, other, .Denunciation) { return true }
             if hasFlag(unit.civId, other, "WaryOf") && flag(unit.civId, other, "WaryOf") < 0 { return true }
             return false
         }
-        let hostile = Set(knownCivs(unit.civId).filter { areAtWar(unit.civId, $0.id) || hasPreparationFlag($0.id) }.map { $0.id })
+        // Prepare against the civs we're actually at war with - only if there are none, against the ones we might go to war with
+        let known = knownCivs(unit.civId)
+        var hostile = Set(known.filter { areAtWar(unit.civId, $0.id) }.map { $0.id })
+        if hostile.isEmpty { hostile = Set(known.filter { hasPreparationFlag($0.id) }.map { $0.id }) }
         let closeCities = neighboringCitiesOfOtherCivs(unit.civId).filter { hostile.contains($0.1.civId) }
         if epochsDebug, epochsTraceUnit == "\(civ(unit.civId)?.nation ?? "")/\(unit.name)" {
             print("TRACEP t=\(turn) \(unit.name) hostile=[\(hostile.compactMap { civ($0)?.nation }.sorted().joined(separator: ","))] close=\(closeCities.count) known=\(knownCivs(unit.civId).count) neigh=\(neighboringCitiesOfOtherCivs(unit.civId).count)")
@@ -475,7 +536,8 @@ extension GameState {
             .enumerated().sorted { ($0.element.coord.distance(to: unit.coord), $0.offset) < ($1.element.coord.distance(to: unit.coord), $1.offset) }.map { $0.element }   // Unciv sortedBy, stable
         for city in toDefend {
             if unit.coord.distance(to: city.coord) <= 2 { return true }
-            if let t = map.tilesWithin(city.coord, radius: 2).first(where: { canUnitEnter(unit, $0) && canReach(unit, $0) }) { moveUnit(unitId, toward: t); return true }
+            // Unciv 4.22.15: `city.getCenterTile().getExploredTilesInDistance(2)`
+            if let t = exploredTilesInDistance(city.coord, 2, civId: unit.civId).first(where: { canUnitEnter(unit, $0) && canReach(unit, $0) }) { moveUnit(unitId, toward: t); return true }
         }
         return false
     }
@@ -501,7 +563,8 @@ extension GameState {
         // the run. Measured on `settled` turn 52: Byzantium's Warrior walked to -1,-6 - inside Japan's borders -
         // where Unciv's walked to -2,-7. That tile is one Kyoto was working, and an enemy military unit standing
         // on it blockades it, so Kyoto dropped a citizen to four worked tiles where Unciv kept five.
-        let ringTiles = sieged.flatMap { c in map.tilesInDistanceUncivOrder(c.coord, radius: 2).filter { $0.distance(to: c.coord) == 2 } }
+        // Unciv 4.22.15: `getExploredTilesAtDistance(2)` - only tiles we have explored
+        let ringTiles = sieged.flatMap { c in exploredTilesAtDistance(c.coord, 2, civId: unit.civId) }
         let target = ringTiles.enumerated()
             .sorted { ($0.element.distance(to: unit.coord), $0.offset) < ($1.element.distance(to: unit.coord), $1.offset) }
             .map { $0.element }
@@ -551,9 +614,10 @@ extension GameState {
         guard canBombard(city) else { return false }
         var best: (coord: HexCoord, expected: Int)? = nil
         for c in bombardableTiles(city) {
-            // Unciv `getMapCombatantOfTile(it)!!` then `filterNot { it is MapUnitCombatant && it.isCivilian() }` -
-            // the tile's combatant (city, else military unit - aircraft aside -, else civilian), not its first unit
-            guard let combatant = getMapCombatantOfTile(c) else { continue }
+            // Unciv 4.22.15 `city.getBombardableTiles().mapNotNull { it.getCombatant() }` then `filterNot { it is
+            // MapUnitCombatantView && it.getUnitView().isCivilian() }`: TileView.getCombatant - an explored tile's
+            // city, else its military unit (aircraft aside) if visible to us, else its civilian if visible
+            guard let combatant = viewCombatantOfTile(c, viewer: city.civId) else { continue }
             if combatant.isMapUnitCombatant && cIsCivilian(combatant) { continue }
             // Unciv chooseBombardTarget ranks with `BattleDamage.calculateDamageToDefender(CityCombatant(city), it)`,
             // whose randomnessFactor DEFAULTS to `getRandomness(defender)` - the same state-based draw the real
@@ -566,10 +630,13 @@ extension GameState {
             // Adrianople scored the Warrior on -4,-4 at 35.715 and the Archer on -4,-7 at 35.960 - both 36 to
             // Unciv, which shelled the first of them and killed the Warrior; we shelled the Archer, the Warrior
             // lived, and Japan besieged the city with one more unit than Unciv's for the rest of the game.
-            let expected = calculateDamageToDefender(.city(city.id), combatant)   // BattleDamage.calculateDamageToDefender(CityCombatant(city), it)
+            // Unciv 4.22.18 (7faf501fe) `cityCombatant.calculateDamageToDefender(it)` through CombatantView, whose
+            // defaults are now the DEFENDER's tile and `BattleDamage.getRandomness(defender)` (CombatantView.kt:55;
+            // 4.22.15/16 defaulted to the attacker's tile, the city centre, and a flat 0.5f)
+            let expected = calculateDamageToDefender(.city(city.id), combatant)
             if best == nil || expected > best!.expected { best = (c, expected) }
         }
-        if ProcessInfo.processInfo.environment["BOMBX"] != nil {
+        if ProcEnv["BOMBX"] != nil {
             let lst = bombardableTiles(city).map { c -> String in
                 let p = uncivPosition(c)
                 let u = units(at: c).first(where: { $0.isMilitary }) ?? units(at: c).first
@@ -584,6 +651,15 @@ extension GameState {
         }
         guard let chosen = best else { return false }
         return !cityBombard(cityId: city.id, target: chosen.coord).isEmpty
+    }
+    /// Unciv TileView.getCombatant: nothing on an unexplored tile; a city centre's city; else the military unit
+    /// (TileView.militaryUnit) when it isVisibleTo the viewer, else the civilian when it is
+    func viewCombatantOfTile(_ c: HexCoord, viewer: Int) -> Combatant? {
+        guard civ(viewer)?.explored.contains(c) == true else { return nil }
+        if let city = city(at: c) { return .city(city.id) }
+        if let m = militaryUnitOn(c), unitIsVisibleTo(m, viewer) { return .unit(m.id) }
+        if let v = civilianUnitOn(c), unitIsVisibleTo(v, viewer) { return .unit(v.id) }
+        return nil
     }
     private func tryTakeBackCapturedCity(_ unitId: Int) -> Bool {
         guard let unit = unit(unitId) else { return false }
@@ -607,17 +683,20 @@ extension GameState {
             toTry = without
         } else {
             // Unciv `unit.getTile().getCity()!!` - whichever city the unit stands in, not only one of ours
-            if let here = city(at: unit.coord), isCityThatNeedsDefendingInWartime(here) { return true }
-            let needing = without.filter { isCityThatNeedsDefendingInWartime($0) }
+            if let here = city(at: unit.coord), isCityThatNeedsDefendingInWartime(here, viewer: unit.civId) { return true }
+            let needing = without.filter { isCityThatNeedsDefendingInWartime($0, viewer: unit.civId) }
             toTry = needing.isEmpty ? without : needing
         }
         guard let target = toTry.enumerated().sorted(by: { ($0.element.coord.distance(to: unit.coord), $0.offset) < ($1.element.coord.distance(to: unit.coord), $1.offset) }).map({ $0.element }).first(where: { canReach(unit, $0.coord) }) else { return false }
         moveUnit(unitId, toward: target.coord)
         return true
     }
-    private func isCityThatNeedsDefendingInWartime(_ city: City) -> Bool {
+    private func isCityThatNeedsDefendingInWartime(_ city: City, viewer: Int) -> Bool {
         if city.health < cityMaxHealth(city) { return true }
-        for enemy in civsAtWarWith(city.civId) { for ec in cities(of: enemy.id) where ec.coord.distance(to: city.coord) <= 5 { return true } }
+        // Unciv 4.22.15 `city.owningCiv().getCivsAtWarWith().flatMap { it.cities() }`: ForeignCivView.cities() - only the
+        // cities whose centre the viewer (the civ of the unit that asks) has explored
+        let explored = civ(viewer)?.explored ?? []
+        for enemy in civsAtWarWith(city.civId) { for ec in cities(of: enemy.id) where explored.contains(ec.coord) && ec.coord.distance(to: city.coord) <= 5 { return true } }
         return false
     }
     /// Unciv UnitAutomation.automatedExplore (the player's "Explore" order)

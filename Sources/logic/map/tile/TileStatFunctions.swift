@@ -23,13 +23,38 @@ extension GameState {
     /// Unciv City.forEachMatchingUnique(type, gameContext): the civ's uniques first, then the city's own
     /// (local building uniques and religion), each with its conditionals judged in `ctx`.
     private func cityMatchingUniques(_ city: City, _ pattern: String, _ ctx: UniqueContext) -> [Unique] {
-        // cityUniques(city) holds the same two pools the other way round (local first); Unciv walks the civ's first.
+        cityUniquePools(city, [pattern], ctx).matching(pattern, self, ctx)
+    }
+
+    /// The two pools of City.getMatchingUniques for a few patterns at once, gathered once: a tile's stats ask the same
+    /// city for three patterns and then two more, and the city's religion and local resources are the same for each.
+    /// cityUniques(city) holds the same two pools the other way round (local first); Unciv walks the civ's first.
+    /// Only the uniques of the patterns asked for are gathered, stamped and multiplied: each of those steps is per
+    /// unique and keeps the order, so this is the full pools filtered. The conditionals are judged when a pattern is
+    /// asked for (`matching`), where the single lookups judged them.
+    private struct CityUniquePools {
+        var civ: [String: [Unique]] = [:], local: [String: [Unique]] = [:]
+        func matching(_ pattern: String, _ state: GameState, _ ctx: UniqueContext) -> [Unique] {
+            ((civ[pattern] ?? []) + (local[pattern] ?? [])).filter { state.conditionalsHold($0, ctx) }
+        }
+    }
+    private func cityUniquePools(_ city: City, _ patterns: [String], _ ctx: UniqueContext) -> CityUniquePools {
         var local: [Unique] = []
-        for b in city.buildings { local += (rs.buildings[b]?.uniqueObjects ?? []).filter { $0.isLocalEffect }.from(rs.buildings[b]?.isAnyWonder == true ? .wonder : .building, b) }
-        local += religionUniques(for: city)
-        local = multiplied(local, UniqueContext(civId: city.civId, city: city))
-        let civ = civUniques(city.civId).filter { !$0.isLocalEffect }
-        return (civ + local).filter { $0.pattern == pattern && conditionalsHold($0, ctx) }
+        for b in city.buildings {
+            guard let def = rs.buildings[b] else { continue }
+            let hit = def.uniqueObjects.filter { patterns.contains($0.pattern) && $0.isLocalEffect }
+            if !hit.isEmpty { local += hit.from(def.isAnyWonder ? .wonder : .building, b) }
+        }
+        local += religionUniques(for: city).filter { patterns.contains($0.pattern) }
+        local += cityLocalResourceUniques(city).filter { patterns.contains($0.pattern) }   // Unciv 5.0.1 (1177ce5c7) City.forEachLocalMatchingUnique: the local resources' local uniques
+        var pools = CityUniquePools()
+        // Unciv City.getMatchingUniques(type, gameContext): both pools multiplied in the asking context
+        if !local.isEmpty { pools.local = Dictionary(grouping: multiplied(local, ctx), by: { $0.pattern }) }
+        for p in patterns {
+            let base = civUniquesBase(city.civId, pattern: p)
+            if !base.isEmpty { pools.civ[p] = multiplied(base, ctx) }
+        }
+        return pools
     }
 
     // MARK: Float helpers (Unciv Stats.add / times)
@@ -88,9 +113,10 @@ extension GameState {
                 else if tileMatches(tile, tileType, civId: civId) { list.append(("{\(unique.sourceObjectName ?? "")} ({\(unique.text)})", st.f32)) }
                 else if let road, road.matchesFilter(tileType) { roadStats = GameState.addF(roadStats, st) }
             }
-            for u in cityMatchingUniques(city, "[] from [] tiles []", ctx) where cityMatchesFilter(u.param(2), city: city, viewer: city.civId) { addStats(u) }
-            for u in cityMatchingUniques(city, "[] from every []", ctx) { addStats(u) }
-            for u in cityMatchingUniques(city, "[] from [] tiles without [] []", ctx)
+            let pools = cityUniquePools(city, ["[] from [] tiles []", "[] from every []", "[] from [] tiles without [] []"], ctx)
+            for u in pools.matching("[] from [] tiles []", self, ctx) where cityMatchesFilter(u.param(2), city: city, viewer: city.civId) { addStats(u) }
+            for u in pools.matching("[] from every []", self, ctx) { addStats(u) }
+            for u in pools.matching("[] from [] tiles without [] []", self, ctx)
                 where cityMatchesFilter(u.param(3), city: city, viewer: city.civId) && !tileMatches(tile, u.param(2), civId: -1) { addStats(u) }
         }
 
@@ -126,7 +152,10 @@ extension GameState {
     /// Unciv TileStatFunctions.getSingleTerrainStats: the terrain's own stats, then each of its Stats uniques.
     private func singleTerrainStats(_ terrain: Terrain, _ ctx: UniqueContext) -> [(String, Stats)] {
         var out: [(String, Stats)] = [(terrain.name, terrain.stats.f32)]
-        for u in terrain.uniqueObjects where u.pattern == "[]" && conditionalsHold(u, ctx) {
+        // `terrain.forEachMatchingUnique(UniqueType.Stats, gameContext)`: each one multiplied (getUniqueMultiplier) - Civ6-mod's
+        // Grassland "[+5 Science] <for every adjacent [Bermuda Triangle]>" gives nothing away from that wonder; ours added it
+        // once on every tile (Washington 13 production at turn 1, Unciv 3)
+        for u in multiplied(terrain.uniqueObjects.filter { $0.pattern == "[]" && conditionalsHold($0, ctx) }, ctx) {
             if let st = u.stats { out.append((terrain.name + ": " + u.text, st.f32)) }
         }
         return out
@@ -159,8 +188,9 @@ extension GameState {
         }
         let statPercent: [Unique], allPercent: [Unique]
         if let city {
-            statPercent = cityMatchingUniques(city, "[]% [] from every []", ctx)
-            allPercent = cityMatchingUniques(city, "[]% Yield from every []", ctx)
+            let pools = cityUniquePools(city, ["[]% [] from every []", "[]% Yield from every []"], ctx)
+            statPercent = pools.matching("[]% [] from every []", self, ctx)
+            allPercent = pools.matching("[]% Yield from every []", self, ctx)
         } else if civ(civId) != nil {
             statPercent = civUniques(civId).filter { $0.pattern == "[]% [] from every []" && conditionalsHold($0, ctx) }
             allPercent = civUniques(civId).filter { $0.pattern == "[]% Yield from every []" && conditionalsHold($0, ctx) }
@@ -179,7 +209,8 @@ extension GameState {
             stats = GameState.addF(stats, r.improvementStats)   // resource-specific improvement
         }
         let ctx = UniqueContext(civId: civId, city: city, tile: tile)
-        for u in improvement.uniqueObjects where u.pattern == "[]" && conditionalsHold(u, ctx) {
+        // `improvement.forEachMatchingUnique(UniqueType.Stats, conditionalState)`: multiplied as well
+        for u in multiplied(improvement.uniqueObjects.filter { $0.pattern == "[]" && conditionalsHold($0, ctx) }, ctx) {
             if let st = u.stats { stats = GameState.addF(stats, st) }
         }
         for u in improvement.uniqueObjects where u.pattern == "[] for each adjacent []" && conditionalsHold(u, ctx) {

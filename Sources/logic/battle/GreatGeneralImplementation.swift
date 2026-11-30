@@ -37,7 +37,7 @@ extension GameState {
         return bonus == 0 ? nil : (name, Double(bonus))
     }
 
-    /// Unciv GreatGeneralImplementation.getBestAffectedTroopsTile: the reachable tile where the aura covers
+    /// Unciv SpecificUnitAutomation.getBestAffectedTroopsTile (4.22.15; was GreatGeneralImplementation's): the reachable tile where the aura covers
     /// the most of our troops, pulled toward the enemy city our units are heading for. Aircraft are not a tile's
     /// military unit, so they neither hold a tile nor count for or against one.
     func bestAffectedTroopsTile(_ general: Unit) -> HexCoord? {
@@ -47,15 +47,21 @@ extension GameState {
             return civilian == nil || civilian!.id == general.id
         }
         let closestEnemyCity = enemyCitiesByPriority(general).first { canReach(general, $0.coord) }
-        return militaryTiles.max { a, b in
-            func score(_ t: HexCoord) -> Int {
-                let near = map.tilesWithin(t, radius: 2)
-                var s = 2 * near.filter { militaryUnitOn($0)?.civId == general.civId }.count
-                s -= near.filter { militaryUnitOn($0)?.civId != general.civId }.count   // Unciv: militaryUnit?.civ != general.civ counts empty tiles too
-                if let c = closestEnemyCity { s -= 3 * t.distance(to: c.coord) }
-                return s
-            }
-            return score(a) < score(b)
+        func score(_ t: HexCoord) -> Int {
+            // Unciv 4.22.15: `unitTile.getExploredTilesInDistance(2)`; `it.militaryUnit` is null for a unit we cannot
+            // see, which the `!= civ` count takes as it took an empty tile
+            let near = exploredTilesInDistance(t, 2, civId: general.civId)
+            var s = 2 * near.filter { militaryUnitOn($0)?.civId == general.civId }.count
+            s -= near.filter { militaryUnitOn($0)?.civId != general.civId }.count   // Unciv: militaryUnit?.civ != general.civ counts empty tiles too
+            if let c = closestEnemyCity { s -= 3 * t.distance(to: c.coord) }
+            return s
         }
+        let best = militaryTiles.max { a, b in score(a) < score(b) }
+        // GGDBG=<nation>: the candidates and their scores (Unciv: the GGU line of epochs-tools/esit3/patch)
+        if let g = ProcEnv["GGDBG"], g == civ(general.civId)?.nation {
+            func ps(_ c: HexCoord) -> String { let p = uncivPosition(c); return "\(p.x),\(p.y)" }
+            print("GGE t=\(uncivTurns) \(general.name) at \(ps(general.coord)) mv=\(Float(general.movementLeft)) city=\(closestEnemyCity?.name ?? "null") best=\(best.map(ps) ?? "null") cands=\(militaryTiles.map { ps($0) + "=\(score($0))" }.joined(separator: " ")) reach=\(([general.coord] + reachableTilesInOrder(general)).map(ps).joined(separator: " "))")
+        }
+        return best
     }
 }

@@ -70,6 +70,20 @@ struct TradeOffer: Codable, Identifiable {
     /// own. Our sides are sets, so these name the appended offers for the EV log, in the order they were added.
     @Lenient var evTailGive: [String] = []
     @Lenient var evTailWant: [String] = []
+    /// Unciv TradeOffer.duration of the request's timed offers, as turns taken off the duration they were made with
+    /// (TradeOffer(speed): dealDuration, the Peace Treaty peaceDealDuration), keyed "give:<offer name>" / "want:<offer
+    /// name>". Civilization.clone shares a request's TradeOffer objects with the Next Turn clone (`tradeRequests.addAll`,
+    /// Civilization.kt:342), and the civ that accepts it in the clone's round keeps those very objects in its copy of the
+    /// trade (Trade.set's addAll) and counts them down at its end of turn (`ourOffers.union(theirOffers)`, two equal offers
+    /// counted once - the ourOffers one): when the upload fails, the shown game's request holds them a turn shorter and
+    /// Retry Upload's round signs it at those durations (SharedTradeOffers, applySharedTradeCountdown). Empty for every
+    /// request no failed upload touched.
+    @Lenient var shortened: [String: Int] = [:]
+    /// The duration of the request's `part` ("give" / "want") offer `name`, made at `start`
+    func offerDuration(_ part: String, _ name: String, start: Int) -> Int { start - (shortened["\(part):\(name)"] ?? 0) }
+    /// The request with its offers at their full durations: what an offer of getAvailableOffers is valued at
+    /// (getCounteroffer's candidates, `TradeOffer(ourGold.name, ourGold.type, 1, ourGold.duration)`)
+    var freshOffers: TradeOffer { var c = self; c.shortened = [:]; return c }
 }
 
 extension TradeOffer {
@@ -98,7 +112,7 @@ extension GameState {
     /// friendship) are TradeLogic.getAvailableOffers' business and are NOT asked again here - ours asked them, so a
     /// request that turned stale in between was refused where Unciv signs it.
     func tradeIsValid(_ o: TradeOffer) -> Bool {
-        func sideOK(_ side: TradeSide, owner: Int, other: Int) -> Bool {
+        func sideOK(_ side: TradeSide, otherSide: TradeSide, owner: Int, other: Int) -> Bool {
             guard let c = civ(owner) else { return false }
             // Unciv isOfferValid: going a little negative is okay (amount × 0.9f < gold)
             if side.gold > 0 && !(Float(side.gold) * 0.9 < Float(c.gold)) { return false }
@@ -117,6 +131,9 @@ extension GameState {
             // Unciv Treaty offers: peace needs the war, the research agreement and the pact our own flag's absence
             if side.peace && !areAtWar(owner, other) { return false }
             if side.researchAgreement && hasFlag(owner, other, "ResearchAgreement") { return false }
+            // Unciv 5.0.1 (f715dc140): a research agreement is only valid while the offerer can pay -
+            // `offerer.gold + netGoldReceived >= tradeOffer.amount`; one side can hand the other the gold in the same trade
+            if side.researchAgreement && !(Int(c.gold) + (otherSide.gold - side.gold) >= side.researchAgreementCost) { return false }
             if side.defensivePact && hasFlag(owner, other, "DefensivePact") { return false }
             for w in side.warOns { guard w != owner, civ(owner)?.metCivs.contains(w) == true, canDeclareWar(owner, on: w) else { return false } }   // Unciv isOfferValid: canDeclareWar
             return true
@@ -124,7 +141,7 @@ extension GameState {
         if o.give.researchAgreement != o.want.researchAgreement || o.give.peace != o.want.peace { return false }
         if o.give.friendship != o.want.friendship || o.give.defensivePact != o.want.defensivePact { return false }
         if o.give.friendship && !canDeclareFriendship(o.from, o.to) { return false }   // ours: friendship is not a trade offer in Unciv
-        return sideOK(o.give, owner: o.from, other: o.to) && sideOK(o.want, owner: o.to, other: o.from)
+        return sideOK(o.give, otherSide: o.want, owner: o.from, other: o.to) && sideOK(o.want, otherSide: o.give, owner: o.to, other: o.from)
     }
 
     /// Would the AI civ `evaluator` (one of the two parties) agree to this offer?
@@ -194,8 +211,8 @@ extension GameState {
     /// 4. the embassy modifiers, ours first;
     /// 5. updateCivResources + updateStatsForNextTurn, ours and then theirs.
     @discardableResult
-    func executeTrade(_ o: TradeOffer, applyGifts: Bool = true) -> Bool {
-        guard tradeIsValid(o), civIndex(o.from) != nil, civIndex(o.to) != nil else { return false }
+    func executeTrade(_ o: TradeOffer, applyGifts: Bool = true, checkValid: Bool = true) -> Bool {
+        guard !checkValid || tradeIsValid(o), civIndex(o.from) != nil, civIndex(o.to) != nil else { return false }
         if epochsTradeDbg {
             func side(_ s: TradeSide) -> String { "g\(s.gold)/gpt\(s.goldPerTurn)/res\(s.resources.sorted())/ob\(s.openBorders)/emb\(s.embassy)/ra\(s.researchAgreement)/peace\(s.peace)/fr\(s.friendship)/dp\(s.defensivePact)/ct\(s.cities.count)/war\(s.warOn ?? -1)/intro\(s.introductions)" }
             print("TRADEE t=\(turn) \(civ(o.from)?.nation ?? "?")->\(civ(o.to)?.nation ?? "?") give=\(side(o.give)) want=\(side(o.want))")
@@ -208,6 +225,9 @@ extension GameState {
         // ("[Open Borders] from [..] has ended" before "[Gold per turn] to [..]" when the open borders were offered
         // first). Ours added gold per turn first and the resources by name.
         func addDeals(_ side: TradeSide, other: TradeSide, tail: [String], giver: Int, receiver: Int) {
+            // each offer at the request's own duration (TradeOffer.shortened): `trades.add(currentTrade)` keeps its objects
+            let part = giver == their ? "give" : "want"
+            func dur(_ name: String) -> Int { o.offerDuration(part, name, start: speed.dealDuration) }
             // Unciv TradeOffer.amount: one trade offer per resource carrying the number of copies
             let copies = Dictionary(grouping: side.resources, by: { $0 }).mapValues(\.count)
             var resourcesAdded = Set<String>()   // the Gold resource and a lump sum of gold share a name
@@ -220,19 +240,19 @@ extension GameState {
                 case _ where timed.contains(name) && !timedAdded.insert(name).inserted:
                     break
                 case "Gold per turn" where side.goldPerTurn > 0:
-                    addTradeDeal(.goldPerTurn, from: giver, to: receiver, amount: side.goldPerTurn, duration: speed.dealDuration, tradeId: tradeId)
+                    addTradeDeal(.goldPerTurn, from: giver, to: receiver, amount: side.goldPerTurn, duration: dur("Gold per turn"), tradeId: tradeId)
                 case "Open Borders" where side.openBorders:
-                    addTradeDeal(.openBorders, from: giver, to: receiver, duration: speed.dealDuration, tradeId: tradeId)
+                    addTradeDeal(.openBorders, from: giver, to: receiver, duration: dur("Open Borders"), tradeId: tradeId)
                 // The Research Agreement is a Treaty offer on BOTH sides, its amount the cost
                 case "Research Agreement" where side.researchAgreement:
-                    addTradeDeal(.researchAgreement, from: giver, to: receiver, amount: side.researchAgreementCost, duration: speed.dealDuration, tradeId: tradeId)
+                    addTradeDeal(.researchAgreement, from: giver, to: receiver, amount: side.researchAgreementCost, duration: dur("Research Agreement"), tradeId: tradeId)
                 // The Defensive Pact too is a Treaty offer on both sides with the deal's duration: Unciv keeps it in both
                 // trade lists, counts each copy down and announces its end ("will end in [3] turns", "has ended"). Ours
                 // only set the pact's flags, so none of those notifications came and the EV trade ended at once.
                 case "Defensive Pact" where side.defensivePact:
-                    addTradeDeal(.defensivePact, from: giver, to: receiver, duration: speed.dealDuration, tradeId: tradeId)
+                    addTradeDeal(.defensivePact, from: giver, to: receiver, duration: dur("Defensive Pact"), tradeId: tradeId)
                 default:
-                    if let n = copies[name], resourcesAdded.insert(name).inserted { addTradeDeal(.resource, from: giver, to: receiver, resource: name, amount: n, duration: speed.dealDuration, tradeId: tradeId) }
+                    if let n = copies[name], resourcesAdded.insert(name).inserted { addTradeDeal(.resource, from: giver, to: receiver, resource: name, amount: n, duration: dur(name), tradeId: tradeId) }
                 }
             }
         }
@@ -267,7 +287,9 @@ extension GameState {
         func transfer(_ side: TradeSide, from giver: Int, to receiver: Int) {
             if side.embassy, let gi = civIndex(giver), let ri = civIndex(receiver) {
                 civs[ri].embassiesWith.insert(giver)
-                civs[ri].explored.formUnion(cities(of: giver).filter { $0.isCapital }.flatMap { map.tilesWithin($0.coord, radius: 2) })
+                let revealed = cities(of: giver).filter { $0.isCapital }.flatMap { map.tilesWithin($0.coord, radius: 2) }
+                noteExplored(receiver, revealed)
+                civs[ri].explored.formUnion(revealed)
                 // `getCapital().getCenterTile().forEachTileInDistance(2) { it.setExplored(to, true) }`: ring by ring
                 if let capital = cities(of: giver).first(where: { $0.isCapital }) { checkExploredRegion(ri, map.tilesInDistanceUncivOrder(capital.coord, radius: 2), explorer: nil) }
                 _ = gi
@@ -307,10 +329,20 @@ extension GameState {
         transfer(o.give, from: their, to: our)
         transfer(o.want, from: our, to: their)
         // Transfer of treaties should only be done from one side to avoid double signing and notifying
-        if o.give.peace { makePeace(our, their, recordTrade: false) }   // `to.getDiplomacyManager(from).makePeace()` - the trade is recorded already
-        // Unciv `to.addGold(-offer.amount); from.addGold(-offer.amount)`: the cost the offer was made at
-        if o.give.researchAgreement { signResearchAgreement(receiver: our, giver: their, cost: Double(o.give.researchAgreementCost), duration: speed.dealDuration) }
-        if o.give.defensivePact { signDefensivePact(our, their, duration: speed.dealDuration) }
+        if o.give.peace {
+            makePeace(our, their, recordTrade: false)   // `to.getDiplomacyManager(from).makePeace()` - the trade is recorded already
+            // a request a failed upload's round counted down (TradeOffer.shortened): the accepter's copy holds the request's
+            // offers - ourOffers `want`, theirOffers `give` -, the requester's their reverse() copies
+            if !o.shortened.isEmpty {
+                let dw = o.offerDuration("want", "Peace Treaty", start: speed.peaceDealDuration), dg = o.offerDuration("give", "Peace Treaty", start: speed.peaceDealDuration)
+                setPeaceTreatyCopy(our, their, ours: dw, theirs: dg)
+                setPeaceTreatyCopy(their, our, ours: dg, theirs: dw)
+            }
+        }
+        // Unciv `to.addGold(-offer.amount); from.addGold(-offer.amount)`: the cost the offer was made at; the flag and the pact
+        // at theirOffers' duration (`transferTrade(otherCivilization, ourCivilization, offer)` for the treaties)
+        if o.give.researchAgreement { signResearchAgreement(receiver: our, giver: their, cost: Double(o.give.researchAgreementCost), duration: o.offerDuration("give", "Research Agreement", start: speed.dealDuration)) }
+        if o.give.defensivePact { signDefensivePact(our, their, duration: o.offerDuration("give", "Defensive Pact", start: speed.dealDuration)) }
         if o.give.friendship { declareFriendship(our, their) }   // not a trade offer in Unciv; ours comes from the trade table
 
         // 4. Diplomatic modifiers for embassy depend on whether a civ gives its embassy, accepts it or both
@@ -359,30 +391,34 @@ extension GameState {
     /// Unciv TradeOffer.getOfferText for each offer on one side, in the order of Unciv's TradeOffersList - the order
     /// the EV log's evOfferNames measured (how Unciv's AI builds its requests), a counteroffer's additions (`tail`)
     /// last in the order they were added. With a viewer, TradePopup.getOfferText's "Owned by you" line goes under
-    /// each luxury or strategic resource.
-    func offerTexts(_ side: TradeSide, ownedBy viewer: Int? = nil, tail: [String] = []) -> [String] {
+    /// each luxury or strategic resource. `request`/`part` name a pending request's side ("give" / "want"): its timed
+    /// offers show the request's own durations (TradeOffer.shortened).
+    func offerTexts(_ side: TradeSide, ownedBy viewer: Int? = nil, tail: [String] = [], request: TradeOffer? = nil, part: String = "") -> [String] {
         // TradeOffer(speed): an isImmediate type (Embassy, Gold, Stockpiled_Resource, Introduction, WarDeclaration,
         // PeaceProposal, City) has duration -1 and no turns line; the Peace Treaty lasts peaceDealDuration, every other
-        // offer dealDuration - `if (duration > 0) offerText += "\n" + duration + Fonts.turn`
-        let d = "\n\(speed.dealDuration)⏳"
-        let pd = "\n\(speed.peaceDealDuration)⏳"
+        // offer dealDuration - `if (duration > 0) offerText += "\n" + duration + Fonts.turn`, the offer's own duration: a
+        // request a failed upload's round counted down holds its offers a turn shorter (TradeOffer.shortened)
+        func turns(_ name: String, _ start: Int) -> String {
+            let n = request?.offerDuration(part, name, start: start) ?? start
+            return n > 0 ? "\n\(n)⏳" : ""
+        }
         let owned = viewer.map { resourceCounts($0) }
         var texts: [(name: String, text: String)] = []   // (the evOfferNames name, the offer text)
         if side.embassy { texts.append(("Accept Embassy", L("Accept Embassy"))) }   // Constants.acceptEmbassy
-        if side.peace { texts.append(("Peace Treaty", L("Peace Treaty") + pd)) }
-        if side.openBorders { texts.append(("Open Borders", L("Open Borders") + d)) }
+        if side.peace { texts.append(("Peace Treaty", L("Peace Treaty") + turns("Peace Treaty", speed.peaceDealDuration))) }
+        if side.openBorders { texts.append(("Open Borders", L("Open Borders") + turns("Open Borders", speed.dealDuration))) }
         // `else if (name == Constants.researchAgreement) offerText += " (-$amount💰)"` - the amount is the offer's cost
-        if side.researchAgreement { texts.append(("Research Agreement", L("Research Agreement") + " (-\(side.researchAgreementCost)💰)" + d)) }
-        if side.defensivePact { texts.append(("Defensive Pact", L("Defensive Pact") + d)) }
+        if side.researchAgreement { texts.append(("Research Agreement", L("Research Agreement") + " (-\(side.researchAgreementCost)💰)" + turns("Research Agreement", speed.dealDuration))) }
+        if side.defensivePact { texts.append(("Defensive Pact", L("Defensive Pact") + turns("Defensive Pact", speed.dealDuration))) }
         if side.friendship { texts.append(("Declaration of Friendship", L("Declaration of Friendship"))) }   // ours: not a trade offer in Unciv
         var seen = Set<String>()
         for r in side.resources where seen.insert(r).inserted {   // one offer per resource, the copies are its amount
             let n = side.resources.filter { $0 == r }.count
-            texts.append((r, "\(L(r)) (\(n))" + d + (owned.map { "\n" + L("Owned by you: [\($0[r] ?? 0)]") } ?? "")))
+            texts.append((r, "\(L(r)) (\(n))" + turns(r, speed.dealDuration) + (owned.map { "\n" + L("Owned by you: [\($0[r] ?? 0)]") } ?? "")))
         }
         for r in side.stockpiles.filter({ $0.value > 0 }).map(\.key).sorted() { texts.append((r, "\(L(r)) (\(side.stockpiles[r] ?? 0))")) }
         if side.gold > 0 { texts.append(("Gold", "\(L("Gold")) (\(side.gold))")) }
-        if side.goldPerTurn > 0 { texts.append(("Gold per turn", "\(L("Gold per turn")) (\(side.goldPerTurn))" + d)) }
+        if side.goldPerTurn > 0 { texts.append(("Gold per turn", "\(L("Gold per turn")) (\(side.goldPerTurn))" + turns("Gold per turn", speed.dealDuration))) }
         for c in side.cities {
             // `city?.run { "{$name} (${population.population})" } ?: "Non-existent city"`
             if let city = city(c) { texts.append((city.uncivId.isEmpty ? "city\(c)" : city.uncivId, "\(L(city.name)) (\(city.population))")) }
@@ -398,8 +434,8 @@ extension GameState {
 
     /// The offers of one side as one string (TradePopup's column): each offer's text, joined by `separator`; in a
     /// one-line form an offer's own line breaks become spaces.
-    func describe(_ side: TradeSide, ownedBy viewer: Int? = nil, tail: [String] = [], separator: String = ", ") -> String {
-        let parts = offerTexts(side, ownedBy: viewer, tail: tail).map { separator == "\n" ? $0 : $0.replacingOccurrences(of: "\n", with: " ") }
+    func describe(_ side: TradeSide, ownedBy viewer: Int? = nil, tail: [String] = [], separator: String = ", ", request: TradeOffer? = nil, part: String = "") -> String {
+        let parts = offerTexts(side, ownedBy: viewer, tail: tail, request: request, part: part).map { separator == "\n" ? $0 : $0.replacingOccurrences(of: "\n", with: " ") }
         return parts.isEmpty ? "—" : parts.joined(separator: separator)
     }
 
@@ -407,15 +443,19 @@ extension GameState {
         guard let idx = pendingOffers.firstIndex(where: { $0.id == id }) else { return }
         let o = pendingOffers.remove(at: idx)
         if accept {
-            // Unciv TradePopup "Sounds good!": a trade that is no longer valid is refused in the popup, silently.
-            // `requestingCiv.addNotification(..., NotificationCategory.Trade, viewingCiv.civName, NotificationIcon.Trade)`
+            // Unciv TradePopup "Sounds good!" (TradePopup.kt:86-92): `tradeLogic.acceptTrade()` asks nothing of the trade's
+            // validity (the turn start's "no longer relevant" sweep is the only check, TurnManager.kt:85-95), and then
+            // `requestingCiv.addNotification(..., NotificationCategory.Trade, viewingCiv.civName, NotificationIcon.Trade)` -
+            // always. Ours refused a trade gone invalid in between, silently and without the notification. (A city no
+            // longer the giver's is skipped where Unciv's `from.cities.first { it.id == offer.name }` would throw.)
             tradeLogicInit(o.to, o.from)   // `TradeLogic(viewingCiv, requestingCiv)`, then acceptTrade
-            if executeTrade(o) { notify(o.from, "[\(civ(o.to)?.nation ?? "?")] has accepted your trade request", category: .Trade, icons: [civ(o.to)?.nation ?? "?", "Trade"]) }
+            executeTrade(o, checkValid: false)
+            notify(o.from, "[\(civ(o.to)?.nation ?? "?")] has accepted your trade request", category: .Trade, icons: [civ(o.to)?.nation ?? "?", "StatIcons/Acquire"])
         } else {
             // Unciv TradePopup "Not this time.": `tradeRequest.decline(viewingCiv)`, then the requesting civ is told
             declineTradeRequest(o, decliner: o.to)
             let n = civ(o.to)?.nation ?? "?"
-            notify(o.from, "[\(n)] has denied your trade request", category: .Trade, icons: [n, "Trade"])
+            notify(o.from, "[\(n)] has denied your trade request", category: .Trade, icons: [n, "StatIcons/Acquire"])
         }
     }
 }
@@ -456,7 +496,7 @@ extension GameState {
         // Unciv `if (civInfo.cityStateFunctions.canProvideStat(Stat.Faith))` - an Ally bonus of the city-state's type with
         // faith in its stats - then `otherCiv.addStat(Faith, 4)`, which (Civilization.addStat) also counts a positive amount
         // in totalFaithForContests: ours only stored the faith, so a Contest Faith quest started from a total 4 short (SX
-        // dump, a test game, turn 14: Songhai met Vatican City and Unciv's total read 4, ours 0)
+        // dump, scen nations turn 14: Songhai met Vatican City and Unciv's total read 4, ours 0)
         let providesFaith = cs.cityStateType.flatMap { rs.cityStateTypes[$0] }?.allyBonusUniques.contains { (Unique($0).stats?.faith ?? 0) > 0 } ?? false
         if providesFaith {
             notify(other, "[\(cs.nation)] has also given us [+4 Faith]", category: .Diplomacy, icons: ["Faith"])
@@ -464,6 +504,6 @@ extension GameState {
             civs[oi].totalFaithForContests += 4
         }
         civs[oi].gold += gift; goldTrace(civs[oi].id, gift)
-        if let c = capitalCoord { civs[oi].explored.insert(c); checkExploredRegion(oi, [c], explorer: nil) }   // Tile.setExplored(otherCiv, true)
+        if let c = capitalCoord { noteExplored(civs[oi].id, [c]); civs[oi].explored.insert(c); checkExploredRegion(oi, [c], explorer: nil) }   // Tile.setExplored(otherCiv, true)
     }
 }

@@ -15,13 +15,30 @@ struct IdleUnitArrow: View {
     @ObservedObject var controller: GameController
     let previous: Bool
     var body: some View {
-        Button { controller.idleArrow(previous: previous) } label: { Image(systemName: previous ? "chevron.left" : "chevron.right").foregroundStyle(controller.hasIdleUnits ? Theme.gold : Color.gray) }
-            .buttonStyle(.plain).disabled(!controller.hasIdleUnits)
+        Button { controller.idleArrow(previous: previous) } label: {
+            // Unciv IdleUnitButton (IdleUnitButton.kt:22-31): the OtherIcons/BackArrow image, the next one turned 180°,
+            // `add(image).size(25f).pad(10f, 20f)` - ours our own arrow art, Theme.stage; the colours ours (gold, grey disabled)
+            Group {
+                if let img = Art.shared.image("BackArrow", folder: "OtherIcons") {
+                    Image(uiImage: img.withRenderingMode(.alwaysTemplate)).resizable().interpolation(.medium)
+                } else {
+                    Image(systemName: "chevron.left").resizable().scaledToFit()
+                }
+            }
+            .frame(width: Theme.stage(25), height: Theme.stage(25))
+            .rotationEffect(.degrees(previous ? 0 : 180))
+            .foregroundStyle(controller.hasIdleUnits ? Theme.gold : Color.gray)
+            .padding(.vertical, Theme.stage(10)).padding(.horizontal, Theme.stage(20))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.uncivPlain).disabled(!controller.hasIdleUnits)
     }
 }
 
 struct UnitPanel: View {
     @ObservedObject var controller: GameController
+    /// VirtualCanvas's scale: read so the panel is laid out again when a fold resizes the window (buttonsPerPage)
+    @Environment(\.canvasScale) private var canvasScale
     let unit: Unit
 
     // Unciv UnitActionsTable companion object.
@@ -33,22 +50,27 @@ struct UnitPanel: View {
     private static let maxButtonsPerPage = 7
     /// Maximum number of buttons to present without paging, overriding the page preferences.
     private static let maxSinglePageButtons = 5
-    /// Unciv padBetweenButtons.
-    private static let padBetweenButtons: CGFloat = 3
-    /// Height of one action button - the divisor of Unciv's updateButtonsPerPage.
-    private static let actionButtonHeight: CGFloat = 30
-    /// Everything the action column cannot use: the top bar, the unit table under it and both safe areas.
-    /// Unciv measures `techPolicyAndDiplomacy.y - unitActionsTable.y`; on a phone that gap is the screen height
-    /// minus the top bar, minus the unit table the column stands on, minus the notch and the home indicator.
-    private static let reservedHeight: CGFloat = 320
+    /// Unciv padBetweenButtons (UnitActionsTable.kt:46), in stage units.
+    private static let padBetweenButtons: CGFloat = 2
+    /// Unciv's action button - the nextPageButton updateButtonsPerPage measures: an IconTextButton of the default font
+    /// size 18, `pad(10f)` round its icon and label (label line and descent ~22) - in stage units. Our buttons are round
+    /// icons four to a row, so their own height says nothing about how many actions a page holds; Unciv's button on our
+    /// stage does, and keeps Unciv's count (a warrior's Skip on the first page of a landscape phone).
+    private static let uncivButtonHeight: CGFloat = 42
+    /// Everything the action column cannot use, in our points: over it the top bar and the tech / diplomacy buttons
+    /// (Unciv's upperLimit, techPolicyAndDiplomacy.y), under it the unit table it stands on (lowerLimit, its own y) -
+    /// measured on a landscape iPhone SE (375 pt: the column's room runs from 115 to 317, the unit table's top)
+    private static let reservedHeight: CGFloat = 175
     /// Width of the bottom left column. The bottom right corner (zoom + overlay toggles + minimap) needs about
     /// 200pt of an iPhone's 390, so this is a cap the HStack may still squeeze, not a fixed width.
     private static let columnWidth: CGFloat = 200
 
-    /// Unciv UnitActionsTable.updateButtonsPerPage: `(availableHeight / buttonHeight)` clamped to 3…7.
+    /// Unciv UnitActionsTable.updateButtonsPerPage: `(availableHeight / buttonHeight)` clamped to 3…7 - the room in our
+    /// points, Unciv's button and pad in stage units on our stage (Theme.stage)
     private var buttonsPerPage: Int {
-        let available = UIScreen.main.bounds.height - Self.reservedHeight - Self.padBetweenButtons
-        let fits = Int(available / (Self.actionButtonHeight + Self.padBetweenButtons))
+        _ = canvasScale   // a dependency on the window's size
+        let available = Theme.windowSize.height - Self.reservedHeight - Theme.stage(Self.padBetweenButtons)
+        let fits = Int(available / Theme.stage(Self.uncivButtonHeight + Self.padBetweenButtons))
         return min(Self.maxButtonsPerPage, max(Self.minButtonsPerPage, fits))
     }
 
@@ -89,7 +111,7 @@ struct UnitPanel: View {
             var a = a
             let base = a.id.split(separator: "-").first.map(String.init) ?? a.id
             if let name = UnitAction.actionBindings[base], a.enabled, let k = KeyBindings.spec(name).equivalent {
-                if !taken.contains(k.character) { taken.insert(k.character); a.key = k }
+                if !taken.contains(k.character) { taken.insert(k.character); a.key = k; a.keyBinding = name }
             }
             return a
         }
@@ -117,8 +139,7 @@ struct UnitPanel: View {
         // actions of equal frequency keep the order they were produced in.
         let all = Self.actions(s, unit: unit, controller: controller).enumerated()
             .sorted { a, b in
-                let fa = UnitAction.useFrequency[a.element.id.split(separator: "-").first.map(String.init) ?? a.element.id] ?? 0
-                let fb = UnitAction.useFrequency[b.element.id.split(separator: "-").first.map(String.init) ?? b.element.id] ?? 0
+                let fa = UnitAction.frequency(of: a.element), fb = UnitAction.frequency(of: b.element)
                 return fa != fb ? fa > fb : a.offset < b.offset
             }
             .map { $0.element }
@@ -131,24 +152,35 @@ struct UnitPanel: View {
         let keyedActions = keyed(buckets, page: page)
         // Unciv WorldScreen: `unitActionsTable.y = bottomUnitTable.height` - the actions are a vertical list
         // standing on top of the unit table, both in the bottom left corner of the screen.
-        VStack(alignment: .leading, spacing: Self.padBetweenButtons) {
+        VStack(alignment: .leading, spacing: 3) {
             if canChangeState {
                 // Unciv slides its action buttons in rather than having them appear in place (UnitActionsTable
                 // adds a moveBy and an alpha with a per-button delay). The easing is ours; the point is that a
                 // list which changes as you play should be seen to change, not silently swap under the finger.
-                ForEach(keyedActions.visible) { a in
-                    button(a).transition(.move(edge: .leading).combined(with: .opacity))
-                }
-                .animation(.easeOut(duration: 0.16), value: buckets[page].count)
+                // Unciv 4X's own look (20 Oct): round icon buttons, four to a row, where Unciv lists its icon-and-title
+                // buttons down the screen's left; a long press shows an action's title (the Upgrade button keeps its menu)
                 // Unciv: "if (currentPage > 0) add(previousPageButton); if (currentPage < numPages - 1) add(nextPageButton)"
-                if buckets.count > 1 {
-                    HStack(spacing: Self.padBetweenButtons) {
-                        if page > 0 { button(UnitAction(id: "back", title: L("Back"), icon: "arrow.uturn.left", key: KeyBindings.spec("Back").equivalent) { controller.unitActionPage = (page - 1 + buckets.count) % buckets.count }) }
-                        if page < buckets.count - 1 { button(UnitAction(id: "more", title: L("Show more"), icon: "ellipsis", key: KeyBindings.spec("Show more").equivalent) { controller.unitActionPage = (page + 1) % buckets.count }) }
+                let nav: [UnitAction] = buckets.count > 1 ? [
+                    page > 0 ? UnitAction(id: "back", title: L("Back"), icon: "arrow.uturn.left", key: KeyBindings.spec("Back").equivalent, keyBinding: "Back") { controller.unitActionPage = (page - 1 + buckets.count) % buckets.count } : nil,
+                    page < buckets.count - 1 ? UnitAction(id: "more", title: L("Show more"), icon: "ellipsis", key: KeyBindings.spec("Show more").equivalent, keyBinding: "Show more") { controller.unitActionPage = (page + 1) % buckets.count } : nil
+                ].compactMap { $0 } : []
+                // four to a row, as a LazyVGrid laid them out - a plain grid, whose buttons can tell the first game's guide
+                // where they are (a lazy grid's items did not pass their anchors up, FirstGameGuide)
+                let cells = keyedActions.visible + nav
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(Array(stride(from: 0, to: cells.count, by: 4)), id: \.self) { row in
+                        HStack(spacing: 4) {
+                            ForEach(cells[row..<min(row + 4, cells.count)]) { a in
+                                button(a).frame(width: Self.cell).guideTarget("action." + a.id).transition(.scale(scale: 0.6).combined(with: .opacity))
+                            }
+                        }
                     }
                 }
+                .animation(.easeOut(duration: 0.16), value: buckets[page].count)
+                .guideTarget("unitActions")   // FirstGameGuide's moments
             }
             unitInfoTable(s)
+                .padding(.top, 6)   // room for the close button, which stands out of the table's corner, under the last action button
         }
         // Unciv: the enabled actions of the pages not shown still answer to their keys (a Worker's Explore, Disband) -
         // unless a popup or another screen is up (KeyShortcutDispatcherVeto: SkipWithChildren outside the popup)
@@ -156,66 +188,113 @@ struct UnitPanel: View {
             if canChangeState && !controller.worldShortcutsVetoed {
                 Group {
                     ForEach(keyedActions.hidden) { a in
-                        if let k = a.key { Button("") { activate(a, playSound: false) }.keyboardShortcut(k, modifiers: []) }
+                        // the hidden page's key is silent: `keyShortcuts.add(binding) { activateAction(..) }`
+                        Color.clear.modifier(UnitActionKey(action: a) { activate(a, playSound: false) })
                     }
                 }
                 .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
             }
         }
-        .frame(maxWidth: Self.columnWidth, alignment: .leading)
+        // the action column at most columnWidth wide, the whole as wide as it then is - the unit table may stand wider than
+        // the column - and the close button's 6 out of the table's corner: WorldHUDLayout keeps the battle table clear of
+        // all of it (a `.frame(maxWidth:)` gave the column's width, and the battle table covered the unit table's next idle
+        // unit arrow and its close button)
+        .offeringAtMost(Self.columnWidth, overhang: 6)
     }
 
     /// Unciv UnitTable (`bottomUnitTable`): the selected unit's icon, name, stats and promotions.
     private func unitInfoTable(_ s: GameState) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            // Unciv UnitTable.moveBetweenUnitsTable: previous idle unit, the unit's icon and name, next idle unit - one row
-            HStack(spacing: 8) {
-                IdleUnitArrow(controller: controller, previous: true)
-                // Unciv UnitPresenter: unitIconHolder.onClick → the unit's Civilopedia page
-                Button { controller.civilopediaEntry = "Unit/\(unit.name)"; controller.showCivilopedia = true } label: { ArtIcon(name: unit.name, folder: "Units", fallback: "person.fill", size: 30) }.buttonStyle(.plain)
-                // Unciv UnitPresenter.buildNameLabelText: display name (+ religion) and the health in brackets when wounded.
-                Button { if controller.isMyTurn && !s.player.isSpectator { controller.showRenameUnit = true } } label: { Text((unit.customName.map { "\($0) (\(L(unit.name)))" } ?? L(unit.name)) + (unit.religion.map { " (\(L($0)))" } ?? "") + (unit.health < 100 ? " (\(unit.health))" : "")).font(Theme.heading(15)).foregroundStyle(Theme.gold).lineLimit(1) }.buttonStyle(.plain)
-                IdleUnitArrow(controller: controller, previous: false)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                // Unciv descriptionTable: movement, strength, ranged strength + range, intercept range, XP xp/next (tap → promotions), religious strength.
-                HStack(spacing: 8) {
-                    Text("👟" + L(Self.movementString(s, unit))).font(Theme.small).foregroundStyle(Theme.creamDim)
-                    if unit.isMilitary { Text("⚔️" + trNum(unit.def.strength)).font(Theme.small).foregroundStyle(Theme.creamDim) }
-                    if unit.def.rangedStrength != 0 { Text("🏹" + trNum(unit.def.rangedStrength)).font(Theme.small).foregroundStyle(Theme.creamDim) }
-                    if unit.def.isRanged { Text("…" + trNum(s.attackRange(unit))).font(Theme.small).foregroundStyle(Theme.creamDim) }
-                    let interceptionRange = s.interceptionRange(unit)
-                    if interceptionRange > 0 { Text("🛡" + trNum(interceptionRange)).font(Theme.small).foregroundStyle(Theme.creamDim) }
-                    if unit.isMilitary { Button { controller.showPromotions = true } label: { Text(L("XP") + " " + trNum(unit.currentXP) + "/" + trNum(unit.xpForNextPromotion)).font(Theme.small).foregroundStyle(!s.availablePromotions(for: unit).isEmpty ? Theme.gold : Theme.creamDim) }.buttonStyle(.plain) }
-                    if unit.def.religiousStrength > 0 { Text("☮\(max(0, unit.def.religiousStrength - unit.religiousStrengthLost))").font(Theme.small).foregroundStyle(Theme.creamDim) }
-                }.lineLimit(1)
-                // Unciv promotionsTable: promotion portraits plus statuses with their turns left; tap → PromotionPickerScreen.
-                if !unit.promotions.isEmpty || !unit.statuses.isEmpty {
-                    Button { controller.showPromotions = true } label: {
-                        HStack(spacing: 3) {
-                            // Unciv getPromotions(sorted = true): ruleset order once there are several; "Not shown on world screen" skipped
-                            ForEach(Self.stripPromotions(s, unit), id: \.self) { p in ArtIcon(name: p, folder: "PromotionIcons", fallback: "star", size: 18) }
-                            // Unciv statusMap.values: HashMap order
-                            ForEach(javaHashMapOrder(Array(unit.statuses.keys)).filter { s.rs.promotions[$0]?.uniques.contains("Not shown on world screen") != true }.map { ($0, unit.statuses[$0] ?? 0) }, id: \.0) { name, left in ZStack(alignment: .bottomTrailing) { ArtIcon(name: name, folder: "PromotionIcons", fallback: "star", size: 18); Text("\(left)⏳").font(.system(size: 7, weight: .bold)).padding(1).background(Circle().fill(Color.black.opacity(0.8))) } }
-                        }
-                    }.buttonStyle(.plain)
+        // Unciv 4X's own unit card (20 Oct): the portrait in a health ring, the name, one quiet line of numbers and the
+        // promotions, on a dark translucent card - where Unciv's UnitTable has a panelled table with a separator. What each
+        // part does is Unciv's: arrows to the previous / next idle unit, the portrait opening the Civilopedia, the name
+        // renaming, the numbers and promotions opening the promotions, a tap on the card centring the map on the unit.
+        let group = controller.selectedUnits
+        return HStack(alignment: .center, spacing: 8) {
+            IdleUnitArrow(controller: controller, previous: true).scaleEffect(0.75)
+            if group.count > 1 {
+                // Unciv UnitPresenter, multiple selected units: one icon per unit (no Civilopedia link), no name, no
+                // description, no promotions
+                HStack(spacing: 4) {
+                    ForEach(group, id: \.id) { m in
+                        ZStack {
+                            Circle().fill(s.civ(m.civId)?.nationDef.map { Color(uiColor: UIColor(rgb: $0.outerColor)) } ?? .gray)
+                            ArtIcon(name: m.name, folder: "Units", fallback: "person.fill", size: 26 * (m.isCivilian ? 0.55 : 0.68))
+                        }.frame(width: 28, height: 28)
+                    }
                 }
+            } else {
+                unitCard(s)
             }
+            IdleUnitArrow(controller: controller, previous: false).scaleEffect(0.75)
         }
-        .padding(9)
-        .background(RoundedRectangle(cornerRadius: 10).fill(LinearGradient(colors: [Theme.panelLight.opacity(0.95), Theme.panel.opacity(0.95)], startPoint: .top, endPoint: .bottom)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline, lineWidth: 1))
-        .shadow(color: .black.opacity(0.5), radius: 5, y: 3)
+        .padding(.leading, 2).padding(.trailing, 4).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.55)))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
         .foregroundStyle(Theme.cream)
         // Unciv UnitTable: a tap on the table centres the map on the unit (setCenterPosition, selectUnit = false)
         .contentShape(Rectangle())
         .onTapGesture { controller.setCenterPosition(unit.coord, selectUnit: false); controller.refresh(full: false) }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // Unciv UnitTable closeButton (addRoundCloseButton): deselect, in the table's corner
+        // Unciv UnitTable closeButton (addRoundCloseButton): deselect, in the card's corner
         .overlay(alignment: .topTrailing) {
-            Button { controller.selectedUnitId = nil; controller.refresh(full: false) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.gold) }.buttonStyle(.plain)
-                .offset(x: 6, y: -6)
+            Button { controller.selectedUnitId = nil; controller.refresh(full: false) } label: {
+                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.cream.opacity(0.8))
+                    .frame(width: 16, height: 16).background(Circle().fill(Color.black.opacity(0.7)))
+            }.buttonStyle(.uncivPlain)
+                .offset(x: 5, y: -5)
         }
+        // a libGDX Table packs to its content: the card as wide as its row needs - wider than the action column when it must
+        .notNarrowerThanContent()
+    }
+
+    /// The single selected unit's portrait, name, numbers and promotions
+    @ViewBuilder private func unitCard(_ s: GameState) -> some View {
+            // Unciv UnitPresenter: unitIconHolder.onClick → the unit's Civilopedia page
+            Button { controller.civilopediaEntry = "Unit/\(unit.name)"; controller.showCivilopedia = true } label: {
+                ZStack {
+                    Circle().fill(s.civ(unit.civId)?.nationDef.map { Color(uiColor: UIColor(rgb: $0.outerColor)) } ?? .gray)
+                    ArtIcon(name: unit.name, folder: "Units", fallback: "person.fill", size: 34 * (unit.isCivilian ? 0.55 : 0.68))
+                    // the health as a ring round the portrait (Unciv writes it after the name in brackets)
+                    Circle().stroke(Color.black.opacity(0.45), lineWidth: 3)
+                    Circle().trim(from: 0, to: CGFloat(max(0, min(100, unit.health))) / 100)
+                        .stroke(unit.health > 60 ? Theme.good : unit.health > 30 ? Theme.gold : Theme.danger, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }.frame(width: 38, height: 38)
+            }.buttonStyle(.uncivPlain).accessibilityLabel(Text(L("Health") + " \(unit.health)"))
+            VStack(alignment: .leading, spacing: 3) {
+                // Unciv UnitPresenter.buildNameLabelText: display name (+ religion); the health is the ring
+                Button { if controller.isMyTurn && !s.player.isSpectator { controller.showRenameUnit = true } } label: {
+                    Text(verbatim: (unit.customName.map { "\($0) (\(L(unit.name)))" } ?? L(unit.name)) + (unit.religion.map { " (\(L(s.religionDisplayName($0))))" } ?? ""))
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.cream).lineLimit(1)
+                }.buttonStyle(.uncivPlain)
+                HStack(spacing: 9) {
+                    InlineIcons.text("➡" + L(Self.movementString(s, unit)), size: 9).font(.system(size: 10, weight: .medium))
+                    if unit.isMilitary { InlineIcons.text("†" + trNum(unit.def.strength), size: 9).font(.system(size: 10, weight: .medium)) }
+                    if unit.def.rangedStrength != 0 { InlineIcons.text("‡" + trNum(unit.def.rangedStrength), size: 9).font(.system(size: 10, weight: .medium)) }
+                    if unit.def.isRanged { (InlineIcons.art("Range", size: 9) + Text(verbatim: trNum(s.attackRange(unit)))).font(.system(size: 10, weight: .medium)) }
+                    let interceptionRange = s.interceptionRange(unit)
+                    if interceptionRange > 0 { (InlineIcons.art("InterceptRange", size: 9) + Text(verbatim: trNum(interceptionRange))).font(.system(size: 10, weight: .medium)) }
+                    if unit.def.religiousStrength > 0 { (InlineIcons.art("ReligiousStrength", size: 9) + Text(verbatim: trNum(max(0, unit.def.religiousStrength - unit.religiousStrengthLost)))).font(.system(size: 10, weight: .medium)) }
+                    if unit.isMilitary {
+                        // XP xp/next (tap → promotions), gold while a promotion waits
+                        Button { controller.showPromotions = true } label: {
+                            Text(L("XP") + " " + trNum(unit.currentXP) + "/" + trNum(unit.xpForNextPromotion)).font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(!s.availablePromotions(for: unit).isEmpty ? Theme.gold : Theme.creamDim)
+                        }.buttonStyle(.uncivPlain)
+                    }
+                    // Unciv promotionsTable: promotion portraits plus statuses with their turns left; tap → PromotionPickerScreen
+                    if !unit.promotions.isEmpty || !unit.statuses.isEmpty {
+                        Button { controller.showPromotions = true } label: {
+                            HStack(spacing: 2) {
+                                // Unciv getPromotions(sorted = true): ruleset order once there are several; "Not shown on world screen" skipped
+                                ForEach(Self.stripPromotions(s, unit), id: \.self) { p in ArtIcon(name: p, folder: "PromotionIcons", fallback: "star", size: 13) }
+                                // Unciv statusMap.values: HashMap order
+                                ForEach(javaHashMapOrder(Array(unit.statuses.keys)).filter { s.rs.promotions[$0]?.uniques.contains("Not shown on world screen") != true }.map { ($0, unit.statuses[$0] ?? 0) }, id: \.0) { name, left in ZStack(alignment: .bottomTrailing) { ArtIcon(name: name, folder: "PromotionIcons", fallback: "star", size: 13); InlineIcons.text("\(left)⏳", size: 6).font(.system(size: 6, weight: .bold)).padding(1).background(Circle().fill(Color.black.opacity(0.8))) } }
+                            }
+                        }.buttonStyle(.uncivPlain)
+                    }
+                }
+                .foregroundStyle(Theme.creamDim).lineLimit(1)
+            }
     }
 
     /// Unciv MapUnit.getMovementString: DecimalFormat("0.#") of the movement left, "/", the Int maximum
@@ -239,7 +318,14 @@ struct UnitPanel: View {
         var out: [UnitAction] = []
         let canAct = unit.movementLeft > 0
         // --- actionTypeToFunctions order
-        for t in s.transformTargets(unit) { out.append(UnitAction(id: "transform-\(t.name)", title: L("Transform to [\(t.name)]"), icon: "arrow.triangle.2.circlepath", enabled: canAct && !s.isEmbarked(unit)) { controller?.transformSelected(to: t.name) }) }
+        // Unciv getTransformActions: title "Transform to [X] " + getSideEffectString(unit, unique, true), then the new
+        // unit's extra resource requirements on a second line; `takeIf { !unit.isEmbarked() && canActivateSideEffects(unit, unique) }`
+        for u in unit.promotionUniques where u.pattern == "Can transform to []" {
+            guard let t = s.rs.units[u.param(0)] else { continue }
+            let need = UnitUpgradeMenuView.newResourceRequirements(s, unit, to: t).map { "\($0.1) \(L($0.0))" }.joined(separator: ", ")
+            let title = L("Transform to [\(t.name)]") + " " + s.actionSideEffectString(unit, u, defaultAllMovement: true) + (need.isEmpty ? "" : "\n(\(need))")
+            out.append(UnitAction(id: "transform-\(t.name)", title: title, icon: "arrow.triangle.2.circlepath", enabled: !s.isEmbarked(unit) && s.canActivateActionSideEffects(unit, u)) { controller?.transformSelected(to: t.name) })
+        }
         // A tile-picking mode (paradrop, air sweep, connect road, swap) keeps its action's own title and is shown as the current
         // action (UnitAction.isCurrentAction), as Unciv's button does - no "pick tile" title
         // Unciv getParadropActions: offered while a "May Paradrop" unique applies where the unit stands, usable until it moves this turn
@@ -258,7 +344,14 @@ struct UnitPanel: View {
                 out.append(UnitAction(id: "guard", title: L("Guard"), icon: "shield.lefthalf.filled") { controller?.guardSelected() })
             }
         }
-        if unit.def.isSettler && !(tile?.isWater ?? true) && !(tile?.isImpassable ?? true) && !(s.settings.oneCityChallenge && civ.isPlayer && civ.hasEverOwnedOriginalCapital) { out.append(UnitAction(id: "found", title: L("Found city"), icon: "flag.fill", enabled: s.canFoundCity(at: unit.coord, civId: unit.civId) && unit.movementLeft > 0) { controller?.foundCity() }) }   // Unciv getFoundCityAction: no button on water or impassable ground
+        // Unciv getFoundCityAction: the usable founding unique (its conditionals holding here - a Conquistador only on a foreign
+        // continent), no button on water or impassable ground; a human's enabled button carries the side effects of a unique
+        // with action modifiers ("Found city (☠)"), a disabled one the plain title
+        if let foundUnique = s.usableFoundCityUnique(unit), !(tile?.isWater ?? true) && !(tile?.isImpassable ?? true) && !(s.settings.oneCityChallenge && civ.isPlayer && civ.hasEverOwnedOriginalCapital) {
+            let canFound = s.canFoundCity(at: unit.coord, civId: unit.civId) && unit.movementLeft > 0
+            let title = canFound && s.hasActionModifiers(foundUnique) ? s.actionTextWithSideEffects("Found city", foundUnique, unit) : L("Found city")
+            out.append(UnitAction(id: "found", title: title, icon: "flag.fill", enabled: canFound) { controller?.foundCity() })
+        }
         if unit.def.isWorker || !unit.def.improvementFilters.isEmpty, let t = tile {
             // Unciv getBuildingImprovementsActions: always offered to a unit that builds improvements; usable with movement
             // left, off a city centre, when the picker would list something this unit can build here (every problem of it
@@ -266,8 +359,8 @@ struct UnitPanel: View {
             let couldConstruct = unit.hasMovement && !t.isCityCenter && s.rs.improvements.values.contains { imp in
                 s.improvementBuildingProblems(imp, civId: unit.civId, tile: t, unit: unit).allSatisfy { $0.reportable } && s.unitCanBuildImprovement(unit, imp.name, t)
             }
-            let building: String? = { if case .build(let b) = unit.order { return b }; return nil }()
-            out.append(UnitAction(id: "construct", title: building.map { "\(L($0)) \(t.improvementTurnsLeft)t" } ?? L("Construct improvement"), icon: "hammer.fill", enabled: couldConstruct, isCurrent: t.improvementInProgress != nil) { controller?.showImprovementPicker = true })
+            // the title is always the action's (UnitAction.title = type.value): work under way only marks it current
+            out.append(UnitAction(id: "construct", title: L("Construct improvement"), icon: "hammer.fill", enabled: couldConstruct, isCurrent: t.improvementInProgress != nil) { controller?.showImprovementPicker = true })
         // Unciv UnitActionsFromUniques.getRepairAction: a unit whose BuildImprovements filter matches the pillaged
         // improvement (or the terrain) is offered Repair, usable only when couldConstruct - which a Repair already under
         // way and a tile outside our borders both refuse. The action queues the repair behind the work in progress.
@@ -276,17 +369,20 @@ struct UnitPanel: View {
                                   enabled: repair.couldConstruct) { controller?.repairSelected() })
         }
         }
-        if s.canConnectRoad(unit) { out.append(UnitAction(id: "connectroad", title: L("Connect road"), icon: "road.lanes", isCurrent: s.isConnectingRoad(unit) || (controller?.connectRoadMode ?? false)) { controller?.connectRoadMode.toggle(); controller?.refresh(full: false) }) }
+        if s.canConnectRoad(unit) { out.append(UnitAction(id: "connectroad", title: L("Connect road"), icon: "road.lanes", isCurrent: s.isConnectingRoad(unit)) { controller?.connectRoadMode.toggle(); controller?.refresh(full: false) }) }   // UnitActionsFromUniques.kt:394: isCurrentAction = the road being automated, not the picking
         // Unciv UnitActionsGreatPerson: one button per unique the unit has, disabled rather than hidden when it cannot act now
         let hasMove = unit.movementLeft > 0
         let cityHere = s.city(at: unit.coord)
         let centerHere = s.map[unit.coord]?.isCityCenter == true
         let currentBuilding: BuildingDef? = { if case .building(let b)? = cityHere?.currentProduction { return s.rs.buildings[b] }; return nil }()
-        if unit.def.uniques.contains("Can hurry technology research") {
-            let ok = hasMove && civ.currentTech != nil && s.rs.techs[civ.currentTech ?? ""]?.uniques.contains("Cannot be hurried") != true
-            out.append(UnitAction(id: "hurryresearch", title: "\(L("Hurry Research")) (☠)", icon: "sparkles", enabled: ok) { controller?.greatPersonAction(.hurryTech) })
+        // Unciv `unit.getMatchingUniques(type)` (conditionals judged in unit.cache.state: base unit, type, promotions,
+        // statuses) decides whether the button is there; the logic's greatPersonActions - the same takeIf tests the
+        // action carries (movement, a hurriable current tech, a city-state's tile at peace) - whether it is usable
+        let gpActions = Set(s.greatPersonActions(unit).map { $0.1 })
+        if s.unitHasUnique(unit, GameState.hurryResearchUnique) {
+            out.append(UnitAction(id: "hurryresearch", title: "\(L("Hurry Research")) (☠)", icon: "sparkles", enabled: gpActions.contains(.hurryTech)) { controller?.greatPersonAction(.hurryTech) })
         }
-        if unit.def.uniques.contains("Can generate a large amount of culture") { out.append(UnitAction(id: "hurrypolicy", title: "\(L("Hurry Policy")) (☠)", icon: "sparkles", enabled: hasMove) { controller?.greatPersonAction(.hurryPolicy) }) }
+        if s.unitHasUnique(unit, GameState.hurryPolicyUnique) { out.append(UnitAction(id: "hurrypolicy", title: "\(L("Hurry Policy")) (☠)", icon: "sparkles", enabled: gpActions.contains(.hurryPolicy)) { controller?.greatPersonAction(.hurryPolicy) }) }
         if unit.def.uniques.contains("Can speed up the construction of a wonder") {
             // canHurryWonder: a city centre building a wonder that can be hurried
             let canHurryWonder = centerHere && currentBuilding?.isWonder == true && currentBuilding?.uniques.contains("Cannot be hurried") != true
@@ -303,10 +399,8 @@ struct UnitPanel: View {
                 }
             }
         }
-        if unit.def.uniqueObjects.contains(where: { $0.pattern == "Can undertake a trade mission with City-State, giving a large sum of gold and [] Influence" }) {
-            let owner = s.map[unit.coord]?.ownerCivId.flatMap { s.civ($0) }
-            let canConduct = owner?.isCityState == true && owner?.id != unit.civId && owner.map { !s.areAtWar($0.id, unit.civId) } == true
-            out.append(UnitAction(id: "trademission", title: "\(L("Conduct Trade Mission")) (☠)", icon: "sparkles", enabled: hasMove && canConduct) { controller?.greatPersonAction(.tradeMission) })
+        if s.unitHasUnique(unit, GameState.tradeMissionUnique) {
+            out.append(UnitAction(id: "trademission", title: "\(L("Conduct Trade Mission")) (☠)", icon: "sparkles", enabled: gpActions.contains(.tradeMission)) { controller?.greatPersonAction(.tradeMission) })
         }
         // Unciv getFoundReligionActions / getEnhanceReligionActions: shown while the civ may found (enhance) at all, usable here and now
         // "May found (enhance) a religion <by consuming this unit> <if it hasn't used other actions yet>": the unique only
@@ -320,14 +414,16 @@ struct UnitPanel: View {
         // "instantly construct" unique names that this tile could ever take - disabled while it cannot be built now
         if let t = s.map[unit.coord] {
             if let imp = s.waterImprovement(for: unit) {   // getWaterImprovementAction (no movement asked there)
-                out.append(UnitAction(id: "create-\(imp)", title: L("Create [\(imp)]"), icon: "sparkles", enabled: hasMove) { controller?.greatPersonAction(.improvement) })
+                out.append(UnitAction(id: "create-\(imp)", title: L("Create [\(imp)]"), icon: "sparkles", enabled: hasMove, frequency: 82) { controller?.greatPersonAction(.improvement) })   // getUseFrequency(unit, unique, 82f) (UnitActionsFromUniques.kt:316)
             }
             for u in unit.def.uniqueObjects where u.pattern == "Can instantly construct a [] improvement" && s.conditionalsHold(u, GameState.UniqueContext(civId: unit.civId, unit: unit, tile: t)) && (s.actionUsesLeft(unit, u) ?? 1) > 0 {
                 for imp in s.rs.improvements.values.sorted(by: { $0.name < $1.name }) where s.improvementMatches(imp.name, u.param(0)) {
                     let problems = s.improvementBuildingProblems(imp, civId: unit.civId, tile: t, unit: unit)
                     if problems.contains(where: { $0.permanent }) { continue }
                     let ok = s.improvementResourcesAvailable(imp, civId: unit.civId) && hasMove && problems.isEmpty && !s.isMarkedForCreatesOneImprovement(unit.coord)
-                    out.append(UnitAction(id: "create-\(imp.name)", title: L("Create [\(imp.name)]"), icon: "sparkles", enabled: ok) { controller?.greatPersonAction(imp.name == "Citadel" ? .citadel : .improvement) })
+                    // Unciv getImprovementCreationActions: actionTextWithSideEffects("Create [X]", unique, unit) - "(☠)" for a consuming
+                    // unique, the movement it spends ("(1➡)") for one without modifiers
+                    out.append(UnitAction(id: "create-\(imp.name)", title: s.actionTextWithSideEffects("Create [\(imp.name)]", u, unit), icon: "sparkles", enabled: ok) { controller?.greatPersonAction(imp.name == "Citadel" ? .citadel : .improvement, improvement: imp.name) })
                 }
             }
         }
@@ -336,7 +432,7 @@ struct UnitPanel: View {
         // The title is actionTextWithSideEffects("Spread [religion display name]") over the first usable Can Spread
         // Religion unique (getUsableUnitActionUniques: no "additional time(s)" modifier, uses left).
         if s.maySpreadReligionAtAll(unit), let oc = s.owningCity(unit.coord), let spreadUnique = s.firstUsableActionUnique(unit, "Can Spread Religion") {
-            out.append(UnitAction(id: "spread", title: s.actionTextWithSideEffects("Spread [\(s.religionDisplayName(unit.religion ?? ""))]", spreadUnique, unit), icon: "flame", enabled: s.canSpread(unit, at: oc.coord, needMovement: false)) { controller?.spreadReligion() })
+            out.append(UnitAction(id: "spread", title: s.actionTextWithSideEffects("Spread [\(s.religionDisplayName(unit.religion ?? ""))]", spreadUnique, unit), icon: "flame", enabled: s.canSpread(unit, at: oc.coord, needMovement: false) && s.canActivateActionSideEffects(unit, spreadUnique)) { controller?.spreadReligion() })   // `.takeIf { maySpreadReligionNow && canActivateSideEffects }`
         }
         // Unciv getRemoveHeresyActions: offered in our own city's territory while the city holds another religion's
         // pressure; usable only when canActivateSideEffects (a movement point), so with no movement left it is shown disabled.
@@ -348,15 +444,26 @@ struct UnitPanel: View {
         // Unciv getTriggerUniqueActions: a unit unique with an action modifier that triggers something - here the Golden Age
         // The title is getTriggerUniqueActions' for OneTimeEnterGoldenAgeTurns: the placeholder text filled with
         // calculateGoldenAgeLength(params[0]).tr(), through actionTextWithSideEffects
-        if let golden = unit.def.uniqueObjects.first(where: { $0.pattern == "Empire enters a []-turn Golden Age" && (s.actionUsesLeft(unit, $0) ?? 1) > 0 }) { out.append(UnitAction(id: "golden", title: s.actionTextWithSideEffects("Empire enters a [\(s.calculateGoldenAgeLength(unit.civId, golden.int(0)))]-turn Golden Age", golden, unit), icon: "sparkles", enabled: hasMove) { controller?.greatPersonAction(.goldenAge) }) }
-        if s.canAddSpaceshipPart(unit) { out.append(UnitAction(id: "capital", title: L("Add in capital"), icon: "airplane.departure") { controller?.addSpaceshipPart() }) }
-        if let recipient = s.giftRecipient(unit) { out.append(UnitAction(id: "gift", title: "\(L("Gift unit")) → \(L(recipient.nation))", icon: "gift.fill", page: 1, enabled: canAct) { controller?.giftSelected() }) }
+        // goldenAgeActionUnique: the unit's own golden age unique with an action modifier whose conditionals hold and
+        // that has uses left; usable with movement and canActivateSideEffects (the action's takeIf)
+        if let golden = s.goldenAgeActionUnique(unit) {
+            let text = golden.pattern == "Empire enters golden age" ? "Empire enters golden age" : "Empire enters a [\(s.calculateGoldenAgeLength(unit.civId, golden.int(0)))]-turn Golden Age"
+            out.append(UnitAction(id: "golden", title: s.actionTextWithSideEffects(text, golden, unit), icon: "sparkles", enabled: gpActions.contains(.goldenAge)) { controller?.greatPersonAction(.goldenAge) })
+        }
+        // Unciv getAddInCapitalActions: offered to every unit with the AddInCapital unique, "Add to [The Spaceship]", usable only
+        // on our capital's centre
+        if let addUnique = unit.def.uniqueObjects.first(where: { $0.pattern == "Can be added to [] in the Capital" }) {
+            out.append(UnitAction(id: "capital", title: L("Add to [\(addUnique.param(0))]"), icon: "airplane.departure", enabled: s.canAddSpaceshipPart(unit)) { controller?.addSpaceshipPart() })
+        }
+        // Unciv getGiftAction: titled "Gift unit" (the action's own title); with no movement left an inert button, at frequency 1
+        // (`if (!unit.hasMovement()) yield(UnitAction(GiftUnit, 1f, action = null))`, else 5f - UnitActions.kt:336-337, 364)
+        if s.giftRecipient(unit) != nil { out.append(UnitAction(id: "gift", title: L("Gift unit"), icon: "gift.fill", page: 1, enabled: canAct, frequency: canAct ? 5 : 1) { controller?.giftSelected() }) }
         // --- unmapped actions (UnitActions.addUnmappedUnitActions)
         // Unciv MapUnit.isAutomated() is its own `automated` flag: set by Automate and by Connect road
         // (OverlayButtonData.connectRoadToTargetTile: `action = ConnectRoad; automated = true`), never by Explore.
         let automated = unit.isAutomated
         if !automated, unit.def.isWorker || unit.def.uniques.contains("May create improvements on water resources") || !unit.def.improvementFilters.isEmpty {
-            out.append(UnitAction(id: "automate", title: L("Automate"), icon: "gearshape.2.fill", page: unit.def.automationIsPrimaryAction || unit.def.isWorker ? 0 : 1, enabled: unit.hasMovement) { controller?.automateSelected() })
+            out.append(UnitAction(id: "automate", title: L("Automate"), icon: "gearshape.2.fill", page: unit.def.automationIsPrimaryAction || !unit.def.improvementFilters.isEmpty ? 0 : 1, enabled: unit.hasMovement) { controller?.automateSelected() })   // Unciv: `hasUniqueToBuildImprovements || AutomationPrimaryAction ? 0 : 1`
         } else if !automated {
             // Unciv UnitActions.addAutomateActions: any unit not already automated, usable while it has movement
             out.append(UnitAction(id: "automate", title: L("Automate"), icon: "gearshape.2.fill", page: 1, enabled: unit.hasMovement) { controller?.automateSelected() })
@@ -370,14 +477,18 @@ struct UnitPanel: View {
         // promotion (with the civ's cost modifier) or a free one among them, which availablePromotions(for:) is -
         // enabled while it has movement and has not attacked this turn. A promotion-less Guided Missile built with
         // Barracks XP got a Promote button that opened an empty picker.
-        if !s.availablePromotions(for: unit).isEmpty { out.append(UnitAction(id: "promote", title: L("Promote"), icon: "star.fill", enabled: unit.hasMovement && unit.attacksThisTurn == 0) { controller?.showPromotions = true }) }
+        if !s.availablePromotions(for: unit).isEmpty { out.append(UnitAction(id: "promote", title: L("Promote"), icon: "star.fill", enabled: unit.hasMovement && unit.attacksThisTurn == 0) {
+            // Unciv 4.22.15 UiOnlyUnitActions.getPromoteAction (00b2d88ba): with "Units automatically choose promotions"
+            // on, the button promotes through NextTurnAutomation.applyPromotions instead of opening the picker
+            if UserSettings.automaticPromotions == "ForAllUnits" { controller?.autoPromoteSelected() } else { controller?.showPromotions = true }
+        }) }
         // Unciv UnitActionsUpgrade.getUpgradeActions: one action per upgrade the unit may take inside our own
         // borders, listed with ignoreResources so a missing resource leaves a disabled button (whose menu still
         // opens) instead of no button at all. A tap upgrades, a long press opens the UnitUpgradeMenu.
         if s.map[unit.coord]?.ownerCivId == unit.civId {
             for target in UnitUpgradeMenuView.upgradeTargets(s, unit) {
                 let cost = s.upgradeCost(unit, to: target)
-                let need = UnitUpgradeMenuView.newResourceRequirements(s, unit, to: target).sorted { $0.key < $1.key }.map { "\($0.value) \(L($0.key))" }.joined(separator: ", ")
+                let need = UnitUpgradeMenuView.newResourceRequirements(s, unit, to: target).map { "\($0.1) \(L($0.0))" }.joined(separator: ", ")
                 // Unciv puts the new resource requirement in the title beside the gold cost, on a second line:
                 // "Upgrade to [X]\n([cost] gold, [res])" is its own translation key.
                 let title = need.isEmpty ? L("Upgrade to [\(target.name)] ([\(cost)] gold)") : L("Upgrade to [\(target.name)]\n([\(cost)] gold, [\(need)])")
@@ -408,18 +519,24 @@ struct UnitPanel: View {
         // Unciv: `tile.hasImprovementInProgress() && unit.canBuildImprovement(tile.getTileImprovementInProgress())`
         let buildingHere = s.map[unit.coord].map { t in t.improvementInProgress.map { s.unitCanBuildImprovement(unit, $0, t) } ?? false } ?? false
         if !anyFortified && !s.canFortify(unit) && !s.isGuarding(unit) && unit.hasMovement && !buildingHere {
-            out.append(UnitAction(id: sleeping ? "sleepcurrent" : "sleep", title: L("Sleep"), icon: "moon.zzz.fill", page: (sleepingHealed || wounded && !sleeping) ? 1 : 0, enabled: !(sleeping || sleepingHealed) || sleepingHealed, isCurrent: sleeping) { if !sleeping { controller?.order(.sleep) } })
-            if wounded { out.append(UnitAction(id: sleepingHealed ? "sleephealedcurrent" : "sleephealed", title: L("Sleep until healed"), icon: "bed.double.fill", page: sleeping ? 1 : 0, enabled: !sleepingHealed && s.healAmountForCurrentTile(unit) > 0, isCurrent: sleepingHealed) { if !sleepingHealed { controller?.order(.sleepUntilHealed) } }) }
+            out.append(UnitAction(id: sleeping ? "sleepcurrent" : "sleep", title: L("Sleep"), icon: "moon.zzz.fill", page: (sleepingHealed || wounded && !sleeping) ? 1 : 0, enabled: !(sleeping || sleepingHealed) || sleepingHealed, isCurrent: false,
+                                  frequency: (sleeping || sleepingHealed) ? 21 : 29) {   // Unciv addSleepActions gives neither Sleep action isCurrentAction (UnitActions.kt:301-311); `if (!unit.isSleeping()) 29f else 21f` - isSleeping is any "Sleep…" action, until healed too (MapUnit.kt:279)
+            if !sleeping { controller?.order(.sleep) } })
+            if wounded { out.append(UnitAction(id: sleepingHealed ? "sleephealedcurrent" : "sleephealed", title: L("Sleep until healed"), icon: "bed.double.fill", page: sleeping ? 1 : 0, enabled: !sleepingHealed && s.healAmountForCurrentTile(unit) > 0, isCurrent: false) { if !sleepingHealed { controller?.order(.sleepUntilHealed) } }) }
         }
         if !unit.def.isAir && unit.order != .explore { out.append(UnitAction(id: "explore", title: L("Explore"), icon: "binoculars.fill", page: unit.isCivilian ? 1 : 0) { controller?.explore(unit.id) }) }
         out.append(UnitAction(id: "skip", title: L("Skip turn"), icon: "forward.fill", enabled: unit.movementLeft > 0, isCurrent: !unit.due) { controller?.skipUnit() })
         // --- second page by default
         if moving { out.append(UnitAction(id: "dest", title: L("Show unit destination"), icon: "mappin.and.ellipse", page: 1) { controller?.showUnitDestination() }) }
-        if s.canEscort(unit) {
-            if s.isEscorting(unit) { out.append(UnitAction(id: "stopescort", title: L("Stop Escort formation"), icon: "link.badge.plus", page: 1, isCurrent: true) { controller?.stopEscort() }) }
+        // Unciv addEscortAction: with several units selected only a pair of land units on one tile may form up;
+        // addSwapAction: none with several selected
+        let selection = controller?.selectedUnits ?? [unit]
+        let escortSelection = selection.count <= 1 || (selection.count == 2 && selection[0].coord == selection[1].coord && !selection.contains { $0.def.isAir })
+        if escortSelection && s.canEscort(unit) {
+            if s.isEscorting(unit) { out.append(UnitAction(id: "stopescort", title: L("Stop Escort formation"), icon: "link.badge.plus", page: 1) { controller?.stopEscort() }) }   // StopEscortFormation: no isCurrentAction (UnitActions.kt:193-198)
             else { out.append(UnitAction(id: "escort", title: L("Escort formation"), icon: "link", page: 1) { controller?.startEscort() }) }
         }
-        if !s.units.filter({ s.canSwap(unit, with: $0) }).isEmpty { out.append(UnitAction(id: "swap", title: L("Swap units"), icon: "arrow.left.arrow.right", page: 0, isCurrent: controller?.swapMode ?? false) { controller?.swapMode.toggle(); controller?.refresh(full: false) }) }
+        if selection.count <= 1 && !s.units.filter({ s.canSwap(unit, with: $0) }).isEmpty { out.append(UnitAction(id: "swap", title: L("Swap units"), icon: "arrow.left.arrow.right", page: 0, isCurrent: controller?.swapMode ?? false) { controller?.swapMode.toggle(); controller?.refresh(full: false) }) }
         out.append(UnitAction(id: "disband", title: L("Disband unit"), icon: "trash", page: 1, enabled: unit.movementLeft > 0) { controller?.disbandUnit() })
         return out
     }
@@ -455,7 +572,10 @@ struct UnitPanel: View {
         case "Promote": return "promote"
         case "Upgrade", "Transform": return "upgrade"
         case "SetUp": return "setup"
-        case "FoundCity", "GiftUnit", "Skip": return nil
+        // FoundCity: the type is Silent, but a human's action carries `uncivSound = UncivSound.Chimes`, played on the press -
+        // before a "Break promise" question too (UnitActionsFromUniques.kt:85-95; only an AI's action is Silent)
+        case "FoundCity": return "chimes"
+        case "GiftUnit", "Skip": return nil
         case "Repair": return "construction"
         case "CreateImprovement", "HurryResearch", "HurryPolicy", "HurryWonder", "HurryBuilding", "ConductTradeMission", "TriggerUnique", "AddInCapital": return "chimes"
         case "FoundReligion", "SpreadReligion", "EnhanceReligion": return "choir"
@@ -470,21 +590,25 @@ struct UnitPanel: View {
     /// plays the sound - the hidden page's `keyShortcuts.add(binding) { activateAction(..) }` has none.
     private func activate(_ a: UnitAction, playSound: Bool = true) {
         guard a.enabled else { return }
-        // a key passed up from a sheet or cover presented over the world (a tap cannot reach this under one)
-        guard !FunctionKeys.rootIsCovered else { return }
         UnitPanel.activate(a, controller: controller, playSound: playSound)
     }
     /// Unciv UnitActionsTable.activateAction: the action, then the overlay closed and, with Auto Unit Cycle, the next unit
     /// (also `--replay-human`'s press of a button)
     static func activate(_ a: UnitAction, controller: GameController, playSound: Bool = true) {
         let type = UnitPanel.uncivType(a.id)
-        if playSound, let snd = UnitPanel.sound(type) { Audio.shared.play(snd) }
+        if playSound { if let snd = UnitPanel.sound(type) { Audio.shared.play(snd) } else { Audio.shared.dropPendingButtonSound() } }   // UnitAction.kt:214-217: Skip and GiftUnit are Silent
         let unitId = controller.selectedUnitId
         a.action()
-        // removeUnitActionOverlay: the Move here and Paradrop buttons and the unit icons of the last tap
-        controller.pendingMove = nil; controller.paradropOverlay = nil; controller.unitIconsTile = nil
-        controller.afterUnitAction(unitId, skipping: UnitPanel.isSkippingToNextUnit(type))
+        // Unciv 4.22.10 (102cbcf9d) activateAction: an action with a UnitActionConfirmation (Disband, Pillage, Found city
+        // breaking a promise) only opens its ConfirmPopup here - its "yes" runs invokeAction (finishConfirmedUnitAction)
+        if controller.hasOpenUnitActionConfirmation { return }
+        controller.finishUnitAction(unitId, type: type)
     }
+
+    /// The round action buttons' diameter
+    private static let iconButton: CGFloat = 36
+    /// A grid cell: the button with its small title under it
+    private static let cell: CGFloat = 52
 
     private func button(_ a: UnitAction) -> some View {
         // Unciv UnitActionsTable: the Upgrade button is force-enabled even while the upgrade is disabled, so its
@@ -495,26 +619,47 @@ struct UnitPanel: View {
         return Button {
             activate(a)
         } label: {
-            // Unciv IconTextButton: the action icon, then its title, on a single row (two lines where the title
-            // carries Unciv's "\n", as the upgrade needing a new resource does).
-            HStack(spacing: 6) { Image(systemName: a.icon).font(.system(size: 12)).frame(width: 15); Text(a.title).font(.system(size: 10, weight: .semibold)).lineLimit(a.title.contains("\n") ? 2 : 1).minimumScaleFactor(0.6); Spacer(minLength: 0) }
-                .foregroundStyle(a.enabled ? (a.isCurrent ? Theme.panelDark : Theme.cream) : Theme.creamDim)
-                .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity, minHeight: Self.actionButtonHeight, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 7).fill(a.isCurrent ? AnyShapeStyle(Theme.gold) : AnyShapeStyle(Theme.panelDark.opacity(a.enabled ? 0.9 : 0.4))))
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(a.enabled ? Theme.goldDim : Theme.goldDim.opacity(0.3), lineWidth: 1))
+            // Unciv 4X's own: the action's icon alone in a dark disc - gold ring for the current action (Unciv's YELLOW
+            // label), green for an enabled Promote (Unciv's GREEN tint), dimmed while disabled; the title is the
+            // accessibility label and what a long press shows
+            // (20 Oct: the action's title small under the disc again, so Found City and the rest read without a long press)
+            VStack(spacing: 2) {
+                Image(systemName: a.icon).font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(a.enabled ? (a.isCurrent ? Theme.gold : Theme.cream) : Theme.creamDim.opacity(0.6))
+                    .frame(width: Self.iconButton, height: Self.iconButton)
+                    .background(Circle().fill(a.id == "promote" && a.enabled ? Theme.good.opacity(0.55) : Theme.panelDark.opacity(a.enabled ? 0.92 : 0.5)))
+                    .overlay(Circle().stroke(a.isCurrent ? Theme.gold : (a.enabled ? Theme.goldDim.opacity(0.7) : Theme.goldDim.opacity(0.25)), lineWidth: a.isCurrent ? 2 : 1))
+                    .longPressIndicator(a.longPress != nil)   // the Upgrade button's addContextMenu { UnitUpgradeMenu } (its indicator)
+                Text(a.title.replacingOccurrences(of: "\n", with: " "))
+                    .font(.system(size: 8.5, weight: .medium))
+                    .foregroundStyle(a.enabled ? (a.isCurrent ? Theme.gold : Theme.cream) : Theme.creamDim.opacity(0.6))
+                    .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
+                    .shadow(color: .black.opacity(0.9), radius: 1.5)
+                    .frame(width: Self.cell)
+            }
+            .frame(width: Self.cell)
+            .contentShape(Rectangle())
         }.disabled(!a.enabled && !keepTouchable)
-        .modifier(ShortcutIfAny(key: controller.worldShortcutsVetoed ? nil : a.key))   // vetoed under a popup or another screen
-        // Unciv UnitUpgradeMenu opens on a long press (right-click) of the Upgrade button.
-        .highPriorityGesture(LongPressGesture(minimumDuration: UserSettings.longPressSeconds).onEnded { _ in a.longPress?() }, including: a.longPress == nil ? .subviews : .all)
+        .modifier(UnitActionKey(action: controller.worldShortcutsVetoed ? nil : a) { activate(a) })   // vetoed under a popup or another screen
+        .accessibilityLabel(Text(a.title.replacingOccurrences(of: "\n", with: " ")))
+        // Unciv UnitUpgradeMenu opens on a long press (right-click) of the Upgrade button; any other button's long press
+        // shows its title
+        .highPriorityGesture(LongPressGesture(minimumDuration: UserSettings.longPressSeconds).onEnded { _ in
+            if let lp = a.longPress { lp() } else { controller.flash(a.title.replacingOccurrences(of: "\n", with: " ")) }
+        })
     }
 }
 
-/// A keyboard shortcut only where the action has one, so the actions Unciv leaves unbound stay unbound.
-private struct ShortcutIfAny: ViewModifier {
-    let key: KeyEquivalent?
+/// The key an action has (none where Unciv leaves it unbound): its binding's key now, with the binding's priority;
+/// the button's own disabled state turns it off (Unciv Actor.isActive)
+private struct UnitActionKey: ViewModifier {
+    let action: UnitAction?
+    let perform: () -> Void
     func body(content: Content) -> some View {
-        if let key { content.keyboardShortcut(key, modifiers: []) } else { content }
+        let spec = action?.key.map { KeySpec(KeyStroke.name($0)) }
+        let enabled = action?.enabled ?? false
+        if let b = action?.keyBinding, spec == KeyBindings.spec(b) { content.onKey(binding: b, enabled: enabled, perform: perform) }
+        else { content.onKey(spec, enabled: enabled, perform: perform) }
     }
 }
 

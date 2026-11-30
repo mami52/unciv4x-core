@@ -37,7 +37,15 @@ extension GameState {
         guard anyEnemyWithin(unit.coord, civId: unit.civId, dist: reach) else { return !unit.hasMovement }
         let dist = distanceToTiles(unit)
         let selfDestructs = unitHasUnique(unit, "Self-destructs when attacking")
+        // Unciv 5.0.1 (fc2fc048a): "Melee land units are crippled when attacking from water - they should not embark to
+        // attack, and if already embarked they should find a place to disembark instead" - `isMelee() && isLandUnit &&
+        // !hasUnique(CanMoveOnWater) && !hasUnique(AttackAcrossCoast)` ("no penalty for attacking from water"), and
+        // `.filter { !mustAttackFromLand || it.getTileToAttackFrom().isLand }` ahead of the other filters
+        let mustAttackFromLand = unit.def.isMelee && unit.def.isLand && !unitHasUnique(unit, "May travel on Water tiles without embarking")
+            && !unitHasUnique(unit, "Eliminates combat penalty for attacking across a coast")
         let attackable = attackableEnemies(unit, distanceToTiles: dist, stayOnTile: stayOnTile).filter { a in
+            !mustAttackFromLand || map[a.tileToAttackFrom]?.isLand == true
+        }.filter { a in
             selfDestructs || (damageToAttacker(unit, from: unit.coord, target: a.tileToAttack) < unit.health && damageFromTerrain(unit, at: a.tileToAttackFrom) <= 0)
         }
         if epochsDebug, epochsTraceUnit == "\(civ(unit.civId)?.nation ?? "")/\(unit.name)" {
@@ -79,17 +87,25 @@ extension GameState {
         }
         return highest > 30 ? best : nil
     }
+    /// Unciv TileView.militaryUnit / civilianUnit as `viewer` sees the tile: the tile's own unit of that slot, or none
+    /// when the viewer cannot see it (no other unit takes its place)
+    func visibleMilitaryUnitOn(_ c: HexCoord, viewer: Int) -> Unit? { militaryUnitOn(c).flatMap { unitIsVisibleTo($0, viewer) ? $0 : nil } }
+    func visibleCivilianUnitOn(_ c: HexCoord, viewer: Int) -> Unit? { civilianUnitOn(c).flatMap { unitIsVisibleTo($0, viewer) ? $0 : nil } }
     /// Unciv BattleHelper.getCityAttackValue
     func cityAttackValue(_ attacker: Unit, _ city: City) -> Int {
-        let canCapture = attacker.def.isMelee && !unitHasUnique(attacker, "Cannot capture cities")
+        // Unciv `!attacker.hasUnique(UniqueType.CannotCaptureCities)`, whose text is "Unable to capture cities"
+        // (UniqueType.kt:486; BattleHelper.kt getCityAttackValue). Ours asked for "Cannot capture cities", which no unit
+        // has, so a Helicopter Gunship valued a city at 1 HP at 10000 and attacked it for nothing.
+        let canCapture = attacker.def.isMelee && !unitHasUnique(attacker, "Unable to capture cities")
         if city.health == 1 { return canCapture ? 10000 : 0 }
         let dmg = max(1, damageToDefender(attacker, from: attacker.coord, target: city.coord))   // Unciv MapUnitCombatant: the attacker stands where it is
         if canCapture && city.health <= dmg { return 10000 }
         if attacker.def.isMelee {
             let battleDamage = damageToAttacker(attacker, from: attacker.coord, target: city.coord)
             if attacker.health - battleDamage * 2 <= 0 && !unitHasUnique(attacker, "Self-destructs when attacking") {
-                // Unciv `it.militaryUnit?.civ == attacker.civ` within 3 - the tile's military unit, aircraft aside
-                let friendly = map.tilesWithin(city.coord, radius: 3).filter { militaryUnitOn($0)?.civId == attacker.civId }.count
+                // Unciv 4.22.18 (7faf501fe): `getExploredTilesInDistance(3).count { it.militaryUnit?.civ() == attacker.civ() }` -
+                // the tile's military unit, aircraft aside, on the tiles the attacker's civ has explored
+                let friendly = exploredTilesInDistance(city.coord, 3, civId: attacker.civId).filter { visibleMilitaryUnitOn($0, viewer: attacker.civId)?.civId == attacker.civId }.count
                 if friendly < 5 {
                     // Unciv `1.0 + 1.0 / friendlyUnitsAroundCity` - a Double division, so with nobody around it is
                     // infinite and any damage at all says "we'll probably die". Ours floored the count at 1.
@@ -101,8 +117,10 @@ extension GameState {
         var value = 100
         if attacker.def.isProbablySiegeUnit { value += 100 } else if attacker.def.isRanged { value += 10 }
         value -= (city.health - 60) / 2
-        for c in map.tilesWithin(city.coord, radius: 2) {
-            guard let m = militaryUnitOn(c) else { continue }   // Unciv `it.militaryUnit`
+        // Unciv 4.22.18 (7faf501fe): `city.getCenterTile().getExploredTilesInDistance(2)` and the TileView's militaryUnit -
+        // units the attacker's civ cannot see no longer count (4.22.16 counted every military unit within 2)
+        for c in exploredTilesInDistance(city.coord, 2, civId: attacker.civId) {
+            guard let m = visibleMilitaryUnitOn(c, viewer: attacker.civId) else { continue }
             if areAtWar(m.civId, attacker.civId) { value -= 5 }
             if areAtWar(m.civId, city.civId) { value += 15 }
         }
@@ -111,13 +129,16 @@ extension GameState {
     /// Unciv BattleHelper.getUnitAttackValue
     func unitAttackValue(_ attacker: Unit, _ a: AttackableTile) -> Int {
         var value = Int.min
-        // Unciv `attackTile.tileToAttack.militaryUnit` / `.civilianUnit`: the tile's own slots (aircraft aside)
-        if let mil = militaryUnitOn(a.tileToAttack) {
+        // Unciv `tileToAttack.militaryUnit` / `.civilianUnit` of the TileView (4.22.18, 7faf501fe): the tile's own slots
+        // (aircraft aside), each only if the attacker's civ can see its unit
+        if let mil = visibleMilitaryUnitOn(a.tileToAttack, viewer: attacker.civId) {
             value = 200 - mil.health + damageToDefender(attacker, from: attacker.coord, target: a.tileToAttack)
-        } else if let civ = civilianUnitOn(a.tileToAttack) {
+        } else if let civ = visibleCivilianUnitOn(a.tileToAttack, viewer: attacker.civId) {
             value = 50
-            // Unciv `attacker.movement.canReachInCurrentTurn(tileToAttack)`
-            if attacker.def.isMelee || canReachInCurrentTurn(attacker, a.tileToAttack) {
+            // Unciv 4.22.18 (7faf501fe): `attacker.getDistanceToTiles().containsKey(tileToAttack)` - 4.22.16 asked
+            // canReachInCurrentTurn, which an aircraft answered by its range. getDistanceToTiles has no aircraft case
+            // (the plain movement search), so turnPaths, not distanceToTiles, which leaves aircraft out
+            if attacker.def.isMelee || turnPaths(attacker).contains(a.tileToAttack) {
                 if civ.isGreatPerson { value += 150 }
                 // Unciv `hasUnique(UniqueType.FoundCity, GameContext.IgnoreConditionals)`
                 if civ.promotionUniques.contains(where: { $0.pattern == "Founds a new city" }) { value += 60 }

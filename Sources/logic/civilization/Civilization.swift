@@ -11,6 +11,10 @@ extension GameState {
     /// the attacker's Defeated popup.
     func eliminate(civId: Int, by conqueror: Int, at location: HexCoord? = nil) {
         guard let i = civIndex(civId) else { return }
+        // Unciv's isDefeated() is computed and already true here: what the protectors' reaction and the conquest quests
+        // set off (a quest reward that makes the conqueror another city-state's ally, whose enemies' allies then join
+        // the war) must not count the fallen city-state among the known civs (m100 turn 174, Wittenberg).
+        civs[i].isAlive = false
         if civs[i].isCityState { cityStateDestroyed(civId, by: conqueror); questsCityStateConquered(target: civId, attacker: conqueror) }
         destroyCiv(civId, notificationLocation: location)
         if !civs[i].isBarbarian { addAlert(conqueror, .Defeated, "\(civId)") }
@@ -34,12 +38,11 @@ extension GameState {
             // `tile.isVisible(civ) || tile.isExplored(civ) && tile.getShownImprovement(civ) == Constants.cityCenter`:
             // an explored tile out of sight gives the location only where that civ knows of a city there.
             // isVisible reads the civ's STORED viewableTiles: a city-state allied with the conqueror does not see the
-            // city it just took until its own view is updated (a test game, t=117, Yerevan and Greece's Ragusa)
+            // city it just took until its own view is updated (scen deity t=117, Yerevan and Greece's Ragusa)
             let at = notificationLocation.flatMap { c -> HexCoord? in
                 if visibleTiles(for: civs[j].id).contains(c) { return c }   // tile.isVisible(civ)
                 guard civs[j].explored.contains(c) else { return nil }       // tile.isExplored(civ)
                 // Tile.getShownImprovement: an AI or a spectator sees the real improvement, a human its lastSeenImprovement
-                // (ours records one for the AI too, which Unciv's setLastSeenImprovement never does)
                 let shown = (!civs[j].isPlayer || civs[j].isSpectator) ? map[c]?.improvement : civs[j].lastSeenImprovement[c]
                 return shown == "City center" ? c : nil                      // == Constants.cityCenter
             }
@@ -48,8 +51,8 @@ extension GameState {
         for id in units.filter({ $0.civId == civId }).map({ $0.id }) { destroyUnit(id) }   // units.getCivUnits().forEach { it.destroy() }
         clearDealsOf(civId)   // tradeRequests.clear(), both sides' trades, and the requests it had made
         // ...the peace treaty's trade among them: no "[Peace Treaty] from [..] will end / has ended" about a dead civ
-        for j in civs.indices { civs[j].peaceTreatyUntil[civId] = nil; civs[j].peaceTreatySharedOffer.remove(civId); civs[j].peaceTreatyStartDuration[civId] = nil }
-        civs[i].peaceTreatyUntil = [:]; civs[i].peaceTreatySharedOffer = []; civs[i].peaceTreatyStartDuration = [:]
+        for j in civs.indices { civs[j].peaceTreatyUntil[civId] = nil; civs[j].peaceTreatySharedOffer.remove(civId); civs[j].peaceTreatyStartDuration[civId] = nil; civs[j].peaceTreatyTheirsBehind.remove(civId) }
+        civs[i].peaceTreatyUntil = [:]; civs[i].peaceTreatySharedOffer = []; civs[i].peaceTreatyStartDuration = [:]; civs[i].peaceTreatyTheirsBehind = []
         if espionageEnabled { removeAllSpies(civId: civId) }   // espionageManager.removeAllSpies()
     }
 
@@ -81,6 +84,12 @@ extension GameState {
 
     var difficulty: DifficultyDef { rs.difficulty(settings.difficulty) }
     var speed: SpeedDef { rs.speed(settings.speed) }
+    /// Unciv GameInfo.getGlobalUniques = `GlobalUniques.combine(ruleset.globalUniques, speed, difficultyObject)`: the
+    /// ruleset's global uniques, then the game speed's, then the game difficulty's.
+    var combinedGlobalUniques: [Unique] {
+        let s = speed.uniqueObjects, d = difficulty.uniqueObjects
+        return s.isEmpty && d.isEmpty ? rs.globalUniques : rs.globalUniques + s + d
+    }
     var year: Int { speed.year(forTurn: turn + startTurnOffset) }
     /// Unciv GameInfo.getEquivalentTurn: games started in a later era show the year of that era's startPercent.
     var startTurnOffset: Int { speed.lastTurn * (rs.era(named: settings.startingEra)?.startPercent ?? 0) / 100 }
@@ -95,12 +104,20 @@ extension GameState {
 
     // MARK: resources
 
-    /// Unciv Civilization.getEquivalentBuilding: our own version of a building, or the generic one when we have none.
+    /// Unciv Civilization.getEquivalentBuilding (Civilization.kt:764-780): a unique building stands for the building it
+    /// replaces when that one is in the ruleset (followed down the `replaces` chain), then the first of the civ's own
+    /// unique buildings that replaces it - CivInfoTransientCache.uniqueBuildings is ruleset.buildings in order with
+    /// `uniqueTo` read as a civ filter, civInfo.matchesFilter (CivInfoTransientCache.kt:84-87), a HashSet of
+    /// identity-hash-1 objects walked in insertion order. We compared `uniqueTo` with the nation name only.
     func equivalentBuilding(_ civId: Int, _ name: String) -> String {
-        guard let nation = civ(civId)?.nation, let def = rs.buildings[name] else { return name }
-        let root = def.replaces ?? def.name
-        if let mine = rs.buildings.values.first(where: { $0.replaces == root && $0.uniqueTo == nation }) { return mine.name }
-        return def.uniqueTo == nil ? def.name : root   // another nation's unique building becomes the building it replaces
+        guard let def = rs.buildings[name] else { return name }
+        if let r = def.replaces, rs.buildings[r] != nil { return equivalentBuilding(civId, r) }
+        guard let c = civ(civId) else { return name }
+        for n in rs.buildingOrder {
+            guard let b = rs.buildings[n], b.replaces == name, let to = b.uniqueTo, civMatches(c, to, viewer: civId) else { continue }
+            return n
+        }
+        return name
     }
 
     /// Unciv Civilization.getEquivalentUnit by name.
@@ -122,6 +139,21 @@ extension GameState {
             return u
         }
         return base
+    }
+
+    /// Unciv Civilization.getEquivalentTileImprovement (Civilization.kt:781-798): a unique improvement stands for the
+    /// improvement it replaces (followed down the `replaces` chain), then the first of the civ's own unique
+    /// improvements that replaces it - CivInfoTransientCache.uniqueImprovements is ruleset.tileImprovements in order
+    /// with `uniqueTo` read as a civ filter (:90-92), a HashSet of identity-hash-1 objects walked in insertion order.
+    func equivalentTileImprovement(_ civId: Int, _ name: String) -> String {
+        guard let def = rs.improvements[name] else { return name }
+        if let r = def.replaces, rs.improvements[r] != nil { return equivalentTileImprovement(civId, r) }
+        guard let c = civ(civId) else { return name }
+        for n in rs.improvementOrder {
+            guard let u = rs.improvements[n], u.replaces == name, let to = u.uniqueTo, civMatches(c, to, viewer: civId) else { continue }
+            return n
+        }
+        return name
     }
 
     /// Unciv Civilization.capitalCityIndicator: of the buildings (ruleset order) that "Indicates the capital city",
@@ -213,6 +245,14 @@ struct Civilization: Codable, Identifiable {
     var metOrder: [Int] = []
     var notifications: [String] = []
     @Lenient var notificationCountAtStartTurn: Int? = nil   // Unciv: set when the turn starts, highlights the new entries in the overview
+    /// Unciv Civilization.hasMovedAutomatedUnits (Civilization.kt:275): this turn's automated units have moved - at the
+    /// turn's start with "Automated units move on turn start" (TurnManager.kt:79-83, false otherwise), or by the
+    /// "Move automated units" button (CivView.tryMarkMovedAutomatedUnits), which it then hides (NextTurnAction.kt:183).
+    @Lenient var hasMovedAutomatedUnits: Bool = false
+    /// Unciv Civilization.lastTurnProcessedWithVersion (Civilization.kt:146): the version whose TurnManager.endTurn last ran to its
+    /// end for this civ (TurnManager.kt:352, UncivGame.VERSION - a defeated civ or a spectator returns before it), null until
+    /// then; a game read keeps the file's. Only written into the Unciv file (a text the same game in Unciv writes)
+    @Lenient var lastTurnProcessedWithVersion: UncivVersionStamp? = nil
     /// Unciv Civilization.attacksSinceTurnStart: attacks this civ made since the start of its most recent turn that no
     /// living unit tracks in its own MapUnit.attacksSinceTurnStart (movement-arrow overlay only).
     @Lenient var attacksSinceTurnStart: [HistoricalAttackMemory] = []
@@ -251,7 +291,7 @@ struct Civilization: Codable, Identifiable {
     /// Unciv VictoryManager.currentsSpaceshipParts is a Counter (a LinkedHashMap): the order its keys were first added,
     /// which the victory screen's step list walks. Older saves have none; spaceshipPartsInOrder falls back to by name.
     @Lenient var spaceshipPartOrder: [String] = []
-    var seenNaturalWonders: Set<String> = []
+    var seenNaturalWonders: [String] = []   // Unciv Civilization.naturalWonders, an ArrayList in discovery order
     var leaderTitle: String? = nil
     var isBarbarian: Bool = false
     var lastPeaceTurn: [Int: Int] = [:]           // civ id -> turn a peace was made (no war for 10 turns)
@@ -281,6 +321,10 @@ struct Civilization: Codable, Identifiable {
     var pantheonBelief: String? = nil
     var religionName: String? = nil               // founded religion (only founders have this set)
     @Lenient var religionDisplayName: String? = nil   // Unciv Religion.displayName (nil = the religion name)
+    /// Unciv 4.22.12 Religion.foundingTurn (8a4535232): gameInfo.turns (zero-based) when the pantheon was founded - a
+    /// religion founded later keeps its pantheon's, one founded without a pantheon takes the turn it was founded on.
+    /// nil before either; a save from before it reads 0, as Unciv's field default.
+    @Lenient var religionFoundingTurn: Int? = nil
     var religionBeliefs: [String] = []            // founder + follower + enhancer beliefs of the founded religion
     var holyCityId: Int? = nil
     var prophetsEarned: Int = 0
@@ -289,18 +333,30 @@ struct Civilization: Codable, Identifiable {
     /// the beliefs are chosen later - for the AI after all its units moved (NextTurnAutomation.chooseReligiousBeliefs).
     @Lenient var pendingReligion: String? = nil
     @Lenient var foundingCityId: Int? = nil       // Unciv ReligionManager.foundingCityId
+    /// Unciv ReligionManager.shouldChoosePantheonBelief: set when a prophet founds with ReligionState.None, cleared when
+    /// the religion is founded; read from an Unciv file as written. nil (a game from before it was kept): a founding
+    /// civ with no pantheon, which is what it is in a game played on
+    @Lenient var shouldChoosePantheonBelief: Bool? = nil
     var freeBeliefs: Int = 0                      // legacy untyped count, migrated into freeBeliefsByType on load
     @Lenient var freeBeliefsByType: [String: Int] = [:]   // Unciv ReligionManager.freeBeliefs (Counter by BeliefType name)
     // --- espionage
     var spies: [Spy] = []
     var spiesGranted: Set<String> = []            // eras that already granted a spy
+    /// Unciv EspionageManager.erasSpyEarnedFor is a LinkedHashSet (EspionageManager.kt:17): the eras in the order they granted
+    /// their spy, or the file's - the order the Unciv file writes them in; only that file reads it
+    @Lenient var spiesGrantedOrder: [String] = []
     // --- extended diplomacy
-    var opinions: [Int: [String: Double]] = [:] { didSet { Civilization.syncOpinionOrder(&opinionOrder, opinions) } }   // other civ id -> named modifiers
+    var opinions: [Int: [String: Double]] = [:] { didSet { Civilization.syncOpinionOrder(&opinionOrder, opinions); Civilization.growOpinionTables(&opinionTableLength, opinions) } }   // other civ id -> named modifiers
     /// Unciv DiplomacyManager.diplomaticModifiers is a HashMap: walked bucket by bucket, and within a bucket in the order the
     /// keys were put in (a key written again keeps its place, one removed and added again goes last). opinionOfOtherCiv sums
-    /// the Floats in that walk, so two modifiers sharing a bucket sum in their insertion order (a state comparison, a test game turn
+    /// the Floats in that walk, so two modifiers sharing a bucket sum in their insertion order (SX dump, scen4 csmany turn
     /// 88: Babylon>France's BulliedProtectedMinor and OpenBorders, 30.368309 there and 30.368307 alphabetically).
     @Lenient var opinionOrder: [Int: [String]] = [:]
+    /// The length of that HashMap's table: 16 at a meeting, doubled on the put that takes it past three quarters, never
+    /// shrunk by a remove (Java HashMap.removeNode) nor by `diplomaticModifiers.clear()` (a liberated civ's, which keeps
+    /// the table) - so a map that once held 13 modifiers walks 32 buckets until a clone or a load (GameState's decoding,
+    /// the importer) puts its keys in a table sized for what it holds. Kept for that decoding to read.
+    @Lenient var opinionTableLength: [Int: Int] = [:]
     var friendships: [Int: Int] = [:]             // other civ id -> turn declared
     var denouncements: [Int: Int] = [:]           // other civ id -> turn denounced
     var defensivePacts: Set<Int> = []
@@ -312,12 +368,35 @@ struct Civilization: Codable, Identifiable {
     @Lenient var lastRuinRewards: [String] = ["", ""]   // Unciv RuinsManager.lastChosenRewards: the two most recent rewards are not offered again
     @Lenient var unitsToKillForCiv: [Int: Int] = [:]          // Unciv QuestManager war-with-major pseudo-quest (city-states): attacker -> kills wanted
     @Lenient var unitsToKillPutOrder: [Int] = []              // the order unitsToKillForCiv's keys were put in: a Java HashMap bucket keeps its keys so
-    @Lenient var unitsKilledFromCiv: [Int: [Int: Int]] = [:]  // attacker -> (helper -> kills so far)
+    @Lenient var unitsKilledFromCiv: [Int: [Int: Int]] = [:] {  // attacker -> (helper -> kills so far)
+        didSet {
+            unitsKilledOrder = javaInsertionOrder(unitsKilledOrder, old: oldValue, new: unitsKilledFromCiv)
+            unitsKilledInnerOrder = javaInsertionOrders(unitsKilledInnerOrder, old: oldValue, new: unitsKilledFromCiv)
+        }
+    }
+    /// The order QuestManager.unitsKilledFromCiv (a HashMap of HashMaps, QuestManager.kt:63) got its attackers in, and each
+    /// inner map its helpers, for the walk the export writes (javaInsertionOrder)
+    @Lenient var unitsKilledOrder: [Int] = []
+    @Lenient var unitsKilledInnerOrder: [Int: [Int]] = [:]
     @Lenient var scienceFromResearchAgreements: Double = 0   // Unciv TechManager.scienceFromResearchAgreements: paid out (÷3 × 50%) on the next turn
     @Lenient var lastSeenImprovement: [HexCoord: String] = [:]   // Unciv Civilization.lastSeenImprovement: what the fog still shows on tiles we cannot see
+    /// The order lastSeenImprovement (a HashMap, LastSeenImprovement.kt) got its tiles in - setLastSeenImprovement keeps it,
+    /// for the walk the export writes; a tile the order lacks (a game read from a file) goes before the others
+    @Lenient var lastSeenImprovementOrder: [HexCoord] = []
+    /// The most tiles lastSeenImprovement has held since the last GameInfo.clone or load made its HashMap (0: no more than
+    /// it holds now): a tile seen again leaves the map, the table it grew to stays (HashMap.removeNode never shrinks it),
+    /// and the save walks that table (UncivSave.hashMapWalks' `peaks`). adoptCloneTables and a load start it afresh.
+    @Lenient var lastSeenImprovementPeak: Int = 0
     var quests: [Quest] = []
     @Lenient var globalQuestCountdown: Int = -1                 // Unciv QuestManager.globalQuestCountdown (UNSET = -1)
-    @Lenient var individualQuestCountdown: [Int: Int] = [:]      // Unciv QuestManager.individualQuestCountdown per major
+    @Lenient var individualQuestCountdown: [Int: Int] = [:] {    // Unciv QuestManager.individualQuestCountdown per major
+        didSet { individualQuestCountdownOrder = javaInsertionOrder(individualQuestCountdownOrder, old: oldValue, new: individualQuestCountdown) }
+    }
+    /// The order QuestManager.individualQuestCountdown (a HashMap, QuestManager.kt:57) got its majors in - seedIndividualQuestsCountdowns'
+    /// getAliveMajorCivs() walk at the first seeding (QuestManager.kt:211-214), a major seeded later (one liberated after it)
+    /// last, assignNewQuest's `[assignee] = UNSET` (:360) last for one not seeded - which tryStartNewIndividualQuests walks (:257)
+    /// and the Unciv file writes in its walk; a file's own order on import
+    @Lenient var individualQuestCountdownOrder: [Int] = []
     @Lenient var totalCultureForContests: Int = 0                // Unciv Civilization.totalCultureForContests
     @Lenient var totalFaithForContests: Int = 0                  // Unciv Civilization.totalFaithForContests                      // city-state only: quests handed to majors
     @Lenient var allySince: [Int: Int] = [:]      // city-state only: major id -> turn the alliance began
@@ -325,7 +404,11 @@ struct Civilization: Codable, Identifiable {
     @Lenient var boughtWithIncreasingPrice: [String: Int] = [:]   // Unciv boughtItemsWithIncreasingPrice: item name -> times bought
     @Lenient var marriedCityStates: Int = 0
     @Lenient var futureTechs: Int = 0
-    @Lenient var techsInProgress: [String: Int] = [:]   // Unciv TechManager.techsInProgress (science put into each tech)
+    @Lenient var techsInProgress: [String: Int] = [:] {   // Unciv TechManager.techsInProgress (science put into each tech)
+        didSet { techsInProgressOrder = javaInsertionOrder(techsInProgressOrder, old: oldValue, new: techsInProgress) }
+    }
+    /// The order TechManager.techsInProgress (a HashMap, TechManager.kt) got its techs in (javaInsertionOrder)
+    @Lenient var techsInProgressOrder: [String] = []
     @Lenient var overflowScience: Int = 0               // Unciv TechManager.overflowScience
     @Lenient var scienceOfLast8Turns: [Int] = [0, 0, 0, 0, 0, 0, 0, 0]   // Unciv TechManager.scienceOfLast8Turns (Great Scientist)
     @Lenient var peaceTreatyUntil: [Int: Int] = [:]   // other civ -> turn until which war cannot be redeclared
@@ -342,18 +425,46 @@ struct Civilization: Codable, Identifiable {
     /// listed with both offers at 0 until our next end of turn drops it. Absent for a treaty from a save that did not
     /// keep it (read as one ahead from the start). Written with peaceTreatyUntil.
     @Lenient var peaceTreatyStartDuration: [Int: Int] = [:]
+    /// Our copy's theirOffers Peace Treaty a turn BEHIND ourOffers: the requester's copy of a request signed after a failed
+    /// upload's round counted the accepter's ourOffers down (TradeOffer.shortened) - ourOffers at d, theirOffers at d-1, two
+    /// unequal offers counted down together from then on. Written with peaceTreatyUntil.
+    @Lenient var peaceTreatyTheirsBehind: Set<Int> = []
     @Lenient var techQueue: [String] = []             // research order chosen by the player
     @Lenient var aiOfferTurn: [Int: Int] = [:]        // AI: last turn we proposed a trade to each human
     @Lenient var notificationLog: [NotificationLogEntry] = []   // Unciv notificationsLog: past turns, per turn
     @Lenient var startingLocation: HexCoord? = nil    // Unciv TileMap.startingLocations: where this civilization began
     @Lenient var gpPointsRequired: Int = 100          // Unciv: doubles after every great person from the shared pool
     @Lenient var gpGeneralRequired: Int = 200
-    @Lenient var pointsForNextGreatPersonCounter: [String: Int] = [:]   // Unciv GreatPersonManager: per GP pool key ("" = no pool), base points before speed
-    @Lenient var pointsForNextGreatGeneralCounter: [String: Int] = [:]  // Unciv: per combat great person, 200 then +50
+    @Lenient var pointsForNextGreatPersonCounter: [String: Int] = [:] {   // Unciv GreatPersonManager: per GP pool key ("" = no pool), base points before speed
+        didSet { pointsForNextGreatPersonOrder = javaInsertionOrder(pointsForNextGreatPersonOrder, old: oldValue, new: pointsForNextGreatPersonCounter) }
+    }
+    @Lenient var pointsForNextGreatGeneralCounter: [String: Int] = [:] {  // Unciv: per combat great person, 200 then +50
+        didSet { pointsForNextGreatGeneralOrder = javaInsertionOrder(pointsForNextGreatGeneralOrder, old: oldValue, new: pointsForNextGreatGeneralCounter) }
+    }
+    /// GreatPersonManager's two Counters (LinkedHashMaps, GreatPersonManager.kt:25-27) in the order their keys first went in -
+    /// a pool's on getPointsRequiredForGreatPerson's first `[key] = 100` (:61-62), "Great General" from migrateGreatGeneralPools
+    /// (BackwardCompatibility.kt:60-66), another combat great person's on getNewGreatPerson's `[unit] = 200` (:69-70); the order
+    /// the Unciv file writes them in, a file's own on import
+    @Lenient var pointsForNextGreatPersonOrder: [String] = []
+    @Lenient var pointsForNextGreatGeneralOrder: [String] = []
+    /// Unciv GreatPersonManager.pointsForNextGreatGeneral (GreatPersonManager.kt:26): the old single pool, which every load's
+    /// migrateGreatGeneralPools sets to the counter's "Great General" (or the counter to it) - read by nothing else since; only
+    /// the Unciv file writes it (200, its default, left out)
+    @Lenient var pointsForNextGreatGeneral: Int = 200
     @Lenient var greatGeneralPoints: [String: Int] = [:]                // Unciv greatGeneralPointsCounter
     @Lenient var greatGeneralOrder: [String] = []                       // Unciv Counter is a LinkedHashMap: first-added order
     @Lenient var greatPersonOrder: [String] = []
-    @Lenient var diploFlags: [Int: [String: Int]] = [:]     // Unciv DiplomacyFlags per other civ -> turns left
+    @Lenient var diploFlags: [Int: [String: Int]] = [:] {   // Unciv DiplomacyFlags per other civ -> turns left
+        didSet {
+            diploFlagsOrder = javaInsertionOrders(diploFlagsOrder, old: oldValue, new: diploFlags)
+            for (other, flags) in diploFlags where flags.count > (diploFlagsPeak[other] ?? 0) { diploFlagsPeak[other] = flags.count }
+        }
+    }
+    /// The most flags each DiplomacyManager.flagsCountdown has held since the last GameInfo.clone or load made its HashMap,
+    /// as lastSeenImprovementPeak: a flag that runs out leaves the map, the table it grew to stays (UncivSave.hashMapWalks' `peaks`)
+    @Lenient var diploFlagsPeak: [Int: Int] = [:]
+    /// The order each DiplomacyManager.flagsCountdown (a HashMap) got its flags in (javaInsertionOrder)
+    @Lenient var diploFlagsOrder: [Int: [String]] = [:]
     @Lenient var smoothedOpinion: [Int: Double] = [:]      // Unciv EMA of opinion, used for denouncements
     /// Unciv DiplomacyManager.hasOpenBorders: a CACHE, per other civ, of "our units may enter their land",
     /// refreshed only by updateHasOpenBorders (acceptTrade, each side's own nextTurn, onWarDeclared, load).
@@ -364,20 +475,51 @@ struct Civilization: Codable, Identifiable {
     @Lenient var freeGreatPeople: Int = 0                  // Unciv GreatPersonManager.freeGreatPeople (picked on the GreatPersonPickerScreen)
     @Lenient var mayaLimitedFreeGP: Int = 0                // Maya Long Count grants limited to the once-only pool
     @Lenient var longCountGPPool: [String] = []
+    /// The table of Unciv's longCountGPPool HashSet (GreatPersonManager.kt:36): `greatPeople.map { it.name }.toHashSet()` sizes
+    /// it by Kotlin's mapCapacity (:99), the clone's toHashSet by what is left (:48), a load's new HashSet() is 16. Its walk is
+    /// what the Unciv file writes; only that file reads it
+    @Lenient var longCountGPPoolTable: Int = 16
     @Lenient var lastBaktun: Int = -1
-    @Lenient var everEarnedUnits: Set<String> = []        // unit names this civ has ever produced/earned (Carthage: first Great General)
+    /// Unciv Civilization.passableImpassables (Civilization.kt:233, "For Carthage-like uniques"): the impassable terrains
+    /// this civ's land units may cross, each added when a unit the unique names is placed (UnitManager.kt:132-136) and kept
+    /// for good - saved with the game, so a load keeps Carthage's mountain crossing. Unciv's passThroughImpassableUnlocked is
+    /// a transient `isNotEmpty()` of it (Civilization.kt:997).
+    @Lenient var passableImpassables: Set<String> = []
+    /// Legacy: the units and filters a civ had gained, which our saves kept in place of passableImpassables - read once on
+    /// load into passableImpassables (GameState.init(from:)), never written to again.
+    @Lenient var everEarnedUnits: Set<String> = []
     @Lenient var builtItemsWithIncreasingCost: [String: Int] = [:]   // Unciv CivConstructions.builtItemsWithIncreasingCost ("Cost increases by [] when built")
-    @Lenient var freeBuildingsOfCities: [Int: [String]] = [:]         // Unciv CivConstructions.freeBuildings: city id -> buildings the civ gave it (never cleared)
-    @Lenient var freeStatBuildingsProvided: [String: [Int]] = [:]     // Unciv CivConstructions.freeStatBuildingsProvided: stat -> city ids served
-    @Lenient var freeSpecificBuildingsProvided: [String: [Int]] = [:] // Unciv CivConstructions.freeSpecificBuildingsProvided: building -> city ids served
+    /// The two Counters' (LinkedHashMap) key order - the order each item was first counted, or the file's: what Unciv writes
+    /// them in (Counter.kt:19-21, 82-87). Only the Unciv file reads it
+    @Lenient var builtItemsOrder: [String] = []
+    @Lenient var boughtItemsOrder: [String] = []
+    @Lenient var freeBuildingsOfCities: [Int: [String]] = [:] {       // Unciv CivConstructions.freeBuildings: city id -> buildings the civ gave it (never cleared)
+        didSet { freeBuildingsOrder = javaInsertionOrder(freeBuildingsOrder, old: oldValue, new: freeBuildingsOfCities) }
+    }
+    @Lenient var freeStatBuildingsProvided: [String: [Int]] = [:] {   // Unciv CivConstructions.freeStatBuildingsProvided: stat -> city ids served
+        didSet { freeStatBuildingsOrder = javaInsertionOrder(freeStatBuildingsOrder, old: oldValue, new: freeStatBuildingsProvided) }
+    }
+    @Lenient var freeSpecificBuildingsProvided: [String: [Int]] = [:] { // Unciv CivConstructions.freeSpecificBuildingsProvided: building -> city ids served
+        didSet { freeSpecificBuildingsOrder = javaInsertionOrder(freeSpecificBuildingsOrder, old: oldValue, new: freeSpecificBuildingsProvided) }
+    }
+    /// The order CivConstructions' three free building HashMaps got their keys in (javaInsertionOrder)
+    @Lenient var freeBuildingsOrder: [Int] = []
+    @Lenient var freeStatBuildingsOrder: [String] = []
+    @Lenient var freeSpecificBuildingsOrder: [String] = []
     /// Unciv CivInfoTransientCache.citiesConnectedToCapitalToMediums (its keys): written only by
     /// updateCitiesConnectedToCapital; nil until the first update.
     @Lenient var citiesConnectedToCapital: [Int]? = nil
     @Lenient var citiesConnectedByRailroad: [Int]? = nil   // ...of those, the ones reached by a railroad medium
     @Lenient var citiesConnectedByRoad: [Int]? = nil       // ...of those, the ones holding a medium whose roadType is not None (the capital only once a route from another city reaches it back)
-    @Lenient var proximityTo: [Int: Int] = [:]   // Unciv Civilization.proximity: other civ id -> Proximity (stored, see updateProximity)
+    @Lenient var proximityTo: [Int: Int] = [:] {   // Unciv Civilization.proximity: other civ id -> Proximity (stored, see updateProximity)
+        didSet { proximityOrder = javaInsertionOrder(proximityOrder, old: oldValue, new: proximityTo) }
+    }
+    /// The order Civilization.proximity (a HashMap, Civilization.kt:177) got its civs in: every updateProximity's put
+    /// (CivInfoTransientCache.kt:416, 420, 479) - a founder's own walk over the living majors, then the city-states, and its
+    /// name put into theirs (CityFounder.kt:75-86) - so a civ that founded its first city late comes later than the civ list has it
+    @Lenient var proximityOrder: [Int] = []
     @Lenient var resourceStockpiles: [String: Int] = [:]              // Unciv Civilization.resourceStockpiles ("Stockpiled" resources)
-    @Lenient var goldPercentConvertedToScience: Double = 0.6          // Unciv TechManager.goldPercentConvertedToScience (ModOptions "Can convert gold to science with sliders")
+    @Lenient var goldPercentConvertedToScience: Double = Double(Float(0.6))   // Unciv TechManager.goldPercentConvertedToScience = 0.6f (TechManager.kt:75; ModOptions "Can convert gold to science with sliders"): always a Float's value
     @Lenient var cultureOfLast8Turns: [Int] = []   // Unciv PolicyManager.cultureOfLast8Turns (Great Writer "Hurry Policy")
     @Lenient var popupAlerts: [PopupAlert] = []            // Unciv PopupAlert queue (humans)
     @Lenient var shouldOpenPolicyPicker: Bool = false      // Unciv PolicyManager.shouldOpenPolicyPicker
@@ -388,9 +530,22 @@ struct Civilization: Codable, Identifiable {
     /// (`setTransients`), then appended one by one. `techs` and `policies` are Sets, whose order changes with every
     /// launch, so the insertion order is kept here and maintained by their `didSet`.
     @Lenient var techUniqueOrder: [String] = []
+    /// The barbarians' techsResearched walk once BarbarianManager.updateBarbarianTech has replaced the set
+    /// (`allResearchedTechs.toHashSet()`, BarbarianManager.kt:237: the ruleset's order into a HashSet(mapCapacity(n)), whose
+    /// table can be smaller than 16) - what the Unciv file writes; nil while the set is as loaded. Only that file reads it
+    @Lenient var barbarianTechsWalk: [String]? = nil
     @Lenient var policyUniqueOrder: [String] = []
-    @Lenient var disabledCivConstructions: Set<String> = [] // Unciv "Disable in all cities"
-    @Lenient var civFlags: [String: Int] = [:]            // Unciv CivFlags countdowns (TurnsTillCallForBarbHelp, …)
+    @Lenient var disabledCivConstructions: Set<String> = [] { // Unciv "Disable in all cities"
+        didSet { disabledCivConstructionsOrder = javaInsertionOrder(disabledCivConstructionsOrder, old: oldValue, new: disabledCivConstructions) }
+    }
+    /// The order disabledCivConstructions (Unciv Civilization.disabledCityConstructions, a HashSet, Civilization.kt:220) got
+    /// its names in (javaInsertionOrder)
+    @Lenient var disabledCivConstructionsOrder: [String] = []
+    @Lenient var civFlags: [String: Int] = [:] {          // Unciv CivFlags countdowns (TurnsTillCallForBarbHelp, …)
+        didSet { civFlagsOrder = javaInsertionOrder(civFlagsOrder, old: oldValue, new: civFlags) }
+    }
+    /// The order Civilization.flagsCountdown (a HashMap) got its flags in (javaInsertionOrder)
+    @Lenient var civFlagsOrder: [String] = []
     @Lenient var statsHistory: [Int: [String: Int]] = [:]  // Unciv CivRankingHistory: turn -> ranking type -> value
     @Lenient var cityStatePersonality: String = "Neutral"   // Unciv CityStatePersonality: Friendly / Neutral / Hostile / Irrational         // Unciv: +50 after every combat-earned great person
     var questRewards: [Int: Double] = [:]         // (unused placeholder for future)
@@ -432,6 +587,38 @@ struct Civilization: Codable, Identifiable {
             order[other] = o
         }
         if order.count > opinions.count { for other in Array(order.keys) where opinions[other] == nil { order[other] = nil } }
+    }
+    /// opinionTableLength kept with `opinions`: doubled while the map holds more than three quarters of it, never shrunk
+    static func growOpinionTables(_ tableLength: inout [Int: Int], _ opinions: [Int: [String: Double]]) {
+        for (other, mods) in opinions {
+            let current = tableLength[other] ?? 16
+            var t = current
+            while mods.count > t * 3 / 4 { t <<= 1 }   // HashMap.resize on the put past three quarters
+            if t != current { tableLength[other] = t }
+        }
+    }
+    /// Unciv `diplomaticModifiers` walked as the HashMap walks it: bucket by bucket in its table, each bucket in insertion order.
+    func opinionWalk(_ other: Int) -> [String] {
+        guard let mods = opinions[other], !mods.isEmpty else { return [] }
+        return javaHashMapOrder(Civilization.ordered(opinionOrder[other] ?? [], Set(mods.keys)), tableLength: opinionTableLength[other] ?? 16)
+    }
+    /// A clone or a load of the HashMap (DiplomacyManager.clone's `diplomaticModifiers.putAll`, libGDX reading the save
+    /// written in the walk): the keys go into a new table in the old walk's order, the table sized for what it holds -
+    /// on the reference's JDK 19 tableSizeFor(ceil(n / 0.75)) (javaPutAllTableLength: 8 for four modifiers, where puts one
+    /// by one would have made 16), so a clone can walk its keys in an order neither the original nor a load has.
+    mutating func reputOpinions() {
+        for other in Array(opinionTableLength.keys) + opinions.keys.filter({ opinionTableLength[$0] == nil }) {
+            let walk = opinionWalk(other)
+            if opinions[other] != nil { opinionOrder[other] = walk }
+            opinionTableLength[other] = javaPutAllTableLength(walk.count)
+        }
+    }
+    /// A load of the save (SaveManager.load): reputOpinions' walk put again key by key into a fresh HashMap - libGDX's Json
+    /// reading the map (`new HashMap()`, then put after put): a table of 16, doubled while it holds more than three quarters
+    mutating func tableOpinionsAsLoaded() {
+        for other in Array(opinionTableLength.keys) { opinionTableLength[other] = javaHashTableLength(opinions[other]?.count ?? 0) }
+        lastSeenImprovementPeak = 0   // LastSeenImprovement.read's put by put: a table for what the file holds
+        diploFlagsPeak = [:]
     }
     static func syncOrder(_ order: inout [String], from old: Set<String>, to new: Set<String>) {
         if new.count < old.count || !old.isSubset(of: new) { order.removeAll { !new.contains($0) } }
@@ -481,6 +668,17 @@ struct Civilization: Codable, Identifiable {
             return NotificationItem(index: i, text: t, meta: meta)
         }
     }
+    /// Unciv Civilization.setLastSeenImprovement (Civilization.kt:1323-1329): `if (isAI() || isSpectator()) return` -
+    /// an AI (playerType AI) or a spectator keeps nothing; a null improvement removes the entry.
+    mutating func setLastSeenImprovement(_ position: HexCoord, _ improvement: String?) {
+        if !isPlayer || isSpectator { return }
+        let had = lastSeenImprovement[position] != nil
+        lastSeenImprovement[position] = improvement
+        // HashMap.remove / put: a tile seen anew goes to the end of its bucket (lastSeenImprovementOrder)
+        if improvement == nil { if had { lastSeenImprovementOrder.removeAll { $0 == position } } } else if !had { lastSeenImprovementOrder.append(position) }
+        if !had && improvement != nil { lastSeenImprovementPeak = max(lastSeenImprovementPeak, lastSeenImprovement.count) }
+    }
+
     mutating func clearNotifications() { notifications.removeAll(); notificationCoords.removeAll(); notificationMeta.removeAll(); notificationCountAtStartTurn = nil }
 
 }

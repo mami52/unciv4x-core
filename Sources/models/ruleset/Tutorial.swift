@@ -19,11 +19,11 @@ struct TutorialTip: Identifiable {
 enum Tutorial {
     static var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "epochs.tips") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "epochs.tips") }
+        set { SettingsStore.set(newValue, forKey: "epochs.tips") }
     }
     static var seen: Set<String> {
         get { Set(UserDefaults.standard.stringArray(forKey: "epochs.tipsSeen") ?? []) }
-        set { UserDefaults.standard.set(Array(newValue), forKey: "epochs.tipsSeen") }
+        set { SettingsStore.set(Array(newValue), forKey: "epochs.tipsSeen") }
     }
     static func reset() { seen = [] }
 
@@ -42,7 +42,7 @@ enum Tutorial {
     }
     static var tasksDone: Set<String> {
         get { Set(UserDefaults.standard.stringArray(forKey: "epochs.tasksDone") ?? []) }
-        set { UserDefaults.standard.set(Array(newValue), forKey: "epochs.tasksDone") }
+        set { SettingsStore.set(Array(newValue), forKey: "epochs.tasksDone") }
     }
     /// The detection code speaks in short ids ("move"); the ruleset and its conditionals speak in names
     /// ("Move unit"). Everything is recorded under the ruleset's name, as Unciv records it.
@@ -108,11 +108,20 @@ enum Tutorial {
                 let me = s.player
                 return s.cities.contains { c in c.civId != me.id && me.isAtWar(with: c.civId) && c.health <= 1 && s.units(of: me.id).contains { $0.coord.distance(to: c.coord) <= 2 } }
             },
-            tip("AfterConquering", "After Conquering") { s in s.cities(of: s.playerId).contains { $0.acquiredTurn == s.turn - 1 && $0.originalOwner != s.playerId && $0.originalOwner >= 0 } },
+            // Unciv `viewingCiv.cities.any { it.hasJustBeenConquered }`: Battle.conquerCity sets the flag while the city is still
+            // its old owner's and every way of taking it goes through moveToCiv, which clears it - never true for our own cities
+            tip("AfterConquering", "After Conquering") { s in s.cities(of: s.playerId).contains { $0.hasJustBeenConquered } },
             tip("InjuredUnits", "Injured Units") { s in s.units(of: s.playerId).contains { $0.health < 100 } },
             tip("Workers", "Workers") { s in s.units(of: s.playerId).contains { $0.def.isWorker && $0.isCivilian && !$0.isGreatPerson } },
+            // Unciv StatusTable: the city button of a blockaded city - mapHolder.updateTiles, after displayTutorialsOnUpdate
+            // and before techPolicyAndDiplomacy.update in WorldScreen.update (WorldScreen.kt:394, 426, 432)
+            tip("CityBlockade", "City Blockade") { s in s.cities(of: s.playerId).contains { s.isCityBlockaded($0) } },
             // Unciv WorldScreen.update: TechPolicyDiplomacyButtons.update shows the diplomacy button
-            tip("OtherCivEncountered", "OtherCivEncountered") { s in !s.player.isSpectator && s.player.metCivs.contains { s.civ($0)?.isMajor == true } },
+            // (hasMetAnyMajorCiv = getKnownCivs().any { it != civ && !it.isBarbarian }, city-states included)
+            tip("OtherCivEncountered", "OtherCivEncountered") { s in
+                let me = s.player
+                return me.isAlive && !me.isSpectator && s.civs.contains { $0.id != me.id && !$0.isBarbarian && $0.isAlive && !$0.isSpectator && me.metCivs.contains($0.id) }
+            },
             // Unciv WorldScreen.showTutorialsOnNextTurn
             tip("SlowStart", "Slow Start") { _ in true },
             tip("CityExpansion", "City Expansion") { s in s.cities(of: s.playerId).contains { c in c.tiles.contains { $0 != c.coord && $0.distance(to: c.coord) > 1 } } },   // CityExpansionManager.tilesClaimed() > 0
@@ -131,8 +140,6 @@ enum Tutorial {
             tip("Embarking", "Embarking") { s in s.civUniques(s.playerId).contains { $0.pattern == "Enables embarkation for land units" } },
             tip("NaturalWonders", "Natural Wonders") { s in s.player.explored.contains { s.map[$0]?.naturalWonder != nil } },
             tip("WeLoveTheKingDay", "We Love The King Day") { s in s.cities(of: s.playerId).contains { !$0.demandedResource.isEmpty } },
-            // Unciv StatusTable: the city button of a blockaded city
-            tip("CityBlockade", "City Blockade") { s in s.cities(of: s.playerId).contains { s.isCityBlockaded($0) } },
             // Shown when their screen opens: PolicyPickerScreen, PromotionPickerScreen, CityScreen (a blockaded tile)
             tip("CultureAndPolicies", "Culture and Policies", shownByItsScreen),
             tip("Experience", "Experience", shownByItsScreen),

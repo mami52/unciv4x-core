@@ -119,9 +119,10 @@ extension GameState {
         var motivationSoFar: Float = 0
         for m in modifiers { motivationSoFar += m.1 }   // List<Float>.sum(): a Float accumulator, in list order
 
-        if let want = ProcessInfo.processInfo.environment["MOTTRACE"], want == "\(civ.nation)>\(target.nation)" {
+        if let want = ProcEnv["MOTTRACE"], want == "\(civ.nation)>\(target.nation)" {
             let parts: [String] = modifiers.map { "\($0.0)=\($0.1)" }
-            print("MOTE t=\(turn) \(civ.nation)->\(target.nation) ours=\(ourCombatStrength) theirs=\(theirCombatStrength) deficit=\(unitSupplyDeficit(civId))/\(unitSupplyDeficit(targetCiv)) sum=\(motivationSoFar) atLeast=\(atLeast) " + parts.joined(separator: " "))
+            print("MOTE t=\(turn) \(civ.nation)->\(target.nation) ours=\(ourCombatStrength) theirs=\(theirCombatStrength) deficit=\(unitSupplyDeficit(civId))/\(unitSupplyDeficit(targetCiv)) sum=\(motivationSoFar) atLeast=\(atLeast) " + parts.joined(separator: " ")
+                  + " | op=\(Float(opinion(of: civId, toward: targetCiv))) " + (civ.opinions[targetCiv] ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key):\(Float($0.value))" }.joined(separator: ","))
         }
         if epochsDebug && turn % 50 == 0 { print("AIDBG t\(turn) \(civ.nation) -> \(target.nation) " + modifiers.map { "\($0.0)=\(Int($0.1))" }.joined(separator: " ")) }
 

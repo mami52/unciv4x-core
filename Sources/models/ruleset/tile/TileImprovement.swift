@@ -34,7 +34,9 @@ struct ImprovementDef: Decodable, Identifiable {
         uniqueObjects = uniques.map(Unique.init)
     }
     /// Only ordinary worker improvements: buildable in a number of turns, with a real terrain list.
-    var isWorkerBuildable: Bool { turnsToBuild > 0 && (!terrainsCanBeBuiltOn.isEmpty || name.hasPrefix("Remove ") || uniques.contains("Can only be built to improve a resource")) && !uniques.contains("Unbuildable") }   // Unciv ImprovementPickerScreen lists everything with turnsToBuild != -1, removals included
+    /// Unciv MapUnit.canBuildImprovement (MapUnit.kt:716): only `turnsToBuild == -1` keeps a worker off it - a 0 (RekMOD's
+    /// Railroad, its "Remove ... Trade Route"s) is built, and getTurnsToBuild's coerceAtLeast(1) makes it one turn.
+    var isWorkerBuildable: Bool { turnsToBuild != -1 && (!terrainsCanBeBuiltOn.isEmpty || name.hasPrefix("Remove ") || uniques.contains("Can only be built to improve a resource")) && !uniques.contains("Unbuildable") }   // Unciv ImprovementPickerScreen lists everything with turnsToBuild != -1, removals included
     /// Parsed once at load, as Unciv's IHasUniques does - canImprovementBeBuiltHere asks for these for every
     /// improvement on every tile a worker looks at.
     private(set) var uniqueObjects: [Unique] = []

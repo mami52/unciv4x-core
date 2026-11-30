@@ -19,21 +19,32 @@ extension GameState {
         return best?.1 ?? TileHistoryEntry()
     }
 
+    /// Unciv TileHistoryState(tile) (TileHistory.kt:38-45): the owner's civID; "N" unless the tile is a city centre,
+    /// "C" when that city is the capital (City.isCapital: it holds the capital indicator), otherwise "R".
     private func currentHistoryEntry(_ t: Tile) -> TileHistoryEntry {
         var center = "N"
         if let cid = t.cityId, let c = city(cid) { center = c.isCapital ? "C" : "R" }
         return TileHistoryEntry(owner: t.ownerCivId, center: center)
     }
 
-    /// Unciv records ownership at the moment it changes (recordTakeOwnership / recordRelinquishOwnership); we compare every tile
-    /// against its last entry at the end of the turn, which yields the same turn numbers.
-    func recordTileHistoryChanges() {
-        for i in map.tiles.indices {
-            let t = map.tiles[i]
-            let cur = currentHistoryEntry(t)
-            let last = t.history.max { $0.key < $1.key }?.value
-            if last == nil ? (cur.owner != nil || cur.center != "N") : last! != cur { map.tiles[i].history[turn] = cur }
-        }
+    /// Unciv TileHistory.recordTakeOwnership (TileHistory.kt:49-52): `history[tile.tileMap.gameInfo.turns] = TileHistoryState(tile)`,
+    /// at the moment ownership changes - CityExpansionManager.takeOwnership (CityExpansionManager.kt:210, so also a
+    /// city's founding through expansion.reset, before the palace is added: a new capital's centre is "R"), and every
+    /// tile of a city that changes hands (CityConquestFunctions.moveToCiv, CityConquestFunctions.kt:368-371).
+    /// Our history is keyed one above Unciv's `turns` (the save writes key - 1).
+    func recordTakeOwnership(_ c: HexCoord) {
+        guard let t = map[c] else { return }
+        map[c]?.history[uncivTurns + 1] = currentHistoryEntry(t)
+    }
+
+    /// Unciv TileHistory.recordRelinquishOwnership (TileHistory.kt:54-57): `history[turns] = TileHistoryState()`, an
+    /// unowned [null, "N"] entry - CityExpansionManager.relinquishOwnership (CityExpansionManager.kt:172), which also
+    /// runs for every tile of a destroyed city (City.destroyCity), whether or not the tile had been the city's -
+    /// UseGoldAutomation's revert relinquishes every tile of the path it could not finish buying, so a tile nobody ever
+    /// owned gets one entry per such turn.
+    func recordRelinquishOwnership(_ c: HexCoord) {
+        guard map[c] != nil else { return }
+        map[c]?.history[uncivTurns + 1] = TileHistoryEntry()
     }
 
     /// Owner of a tile at `turn` for the replay (Unciv MinimapTile.getOwningCivFromHistory).

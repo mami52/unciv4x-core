@@ -42,7 +42,7 @@ enum HolidayDates {
             case .Friday13th:
                 let fridays = (1...12).map { date($0, 13) }.filter { cal.component(.weekday, from: $0) == 6 }
                 guard !fridays.isEmpty else { return nil }
-                // Unciv HolidayDates.kt:105: `.randomOrNull(Random(year))` — Random(Int), `seed == 0 -> 42` kestirmesi yok.
+                // Unciv HolidayDates.kt:105: `.randomOrNull(Random(year))` - Random(Int), without the `seed == 0 -> 42` shortcut.
                 var rng = SeededRandom(kotlinSeed: Int32(truncatingIfNeeded: year))
                 return span(fridays[Int(rng.nextInt(until: Int32(fridays.count)))], 1)
             case .StarWarsDay: return span(date(5, 4), 1)
@@ -69,7 +69,7 @@ enum HolidayDates {
         let day = calendar.startOfDay(for: date)
         let year = calendar.component(.year, from: day)
         // Unciv HolidayDates.kt:156: `val rng = Random(date.hashCode())` — java.time.LocalDate.hashCode(),
-        // ve :160 `rng.nextFloat() <= it.chance` (nextDouble degil).
+        // and :160 `rng.nextFloat() <= it.chance` (not nextDouble).
         var rng = SeededRandom(kotlinSeed: javaLocalDateHash(year: year,
                                                              month: calendar.component(.month, from: day),
                                                              day: calendar.component(.day, from: day)))

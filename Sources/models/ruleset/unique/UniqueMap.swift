@@ -63,7 +63,7 @@ extension GameState {
         out += uniqueMapAllUniques(policyUniquesInOrder(civ))
         out += uniqueMapAllUniques(techUniquesInOrder(civ))
         out += uniqueMapAllUniques((rs.era(named: civ.eraName)?.uniques ?? []).map { Unique($0).from(.era, civ.eraName) })
-        out += uniqueMapAllUniques(rs.globalUniques.from(.globalUniques, "Global Uniques"))
+        out += uniqueMapAllUniques(combinedGlobalUniques.from(.globalUniques, "Global Uniques"))
         return out
     }
 
@@ -74,7 +74,7 @@ extension GameState {
         var out: [Unique] = []
         if let nation = civ.nationDef { out += nation.uniqueObjects.from(.nation, nation.name) }
         out += policyUniquesInOrder(civ)
-        out += rs.globalUniques.from(.globalUniques, "Global Uniques")
+        out += combinedGlobalUniques.from(.globalUniques, "Global Uniques")
         return out
     }
 
@@ -96,12 +96,14 @@ extension GameState {
         out += (rs.era(named: civ.eraName)?.uniques ?? []).map { Unique($0).from(.era, civ.eraName) }
         if !civ.isCityState { out += cityStateBonusUniques(for: civId) }   // Unciv getUniquesProvidedByCityStates
         out += founderUniques(for: civId)
-        out += rs.globalUniques.from(.globalUniques, "Global Uniques")
+        out += combinedGlobalUniques.from(.globalUniques, "Global Uniques")
         // Unciv UniqueMap drops a unique carrying "<for [n] turns>" from every static lookup: it is not a standing
         // unique at all but a triggerable, fired on adoption and stored as a temporary copy with the timing
         // stripped. Reading it here applied Autocracy Complete's +25% for ever, and doubled it for the first 50
         // turns, on top of the temporary copy that was already doing the job.
-        return multiplied(out.filter { $0.timedTurns == nil }, UniqueContext(civId: civId))
+        // Unique.getMultiplied runs at each lookup with the lookup's context: `civUniques` multiplies this pool in the
+        // civ's, a city in its own (cityContextCivUniques)
+        return out.filter { $0.timedTurns == nil }
     }
 
     func multiplied(_ uniques: [Unique], _ ctx: UniqueContext) -> [Unique] {
@@ -151,7 +153,20 @@ extension GameState {
     /// order, LocalUniqueCache.forCityGetMatchingUniques (local first). The order matters where the uniques are
     /// multiplied in Float one after the other; there the reader must use the pool its Unciv caller uses.
     func cityUniquesCivFirst(_ city: City) -> [Unique] {
-        civUniques(city.civId).filter { !$0.isLocalEffect } + cityLocalUniques(city)
+        cityContextCivUniques(city.civId, UniqueContext(civId: city.civId, city: city)) + cityLocalUniques(city)
+    }
+
+    /// cityUniques(city) for a few patterns: the same pools in the same order, the patterns picked before the
+    /// multiplication (per unique, in order) - late in a game the civ's pool is hundreds of uniques long.
+    func cityUniques(_ city: City, only: Set<String>) -> [Unique] {
+        var out: [Unique] = []
+        out += builtBuildingUniques(city).filter { only.contains($0.pattern) && $0.isLocalEffect }
+        out += religionUniques(for: city).filter { only.contains($0.pattern) }
+        out += cityLocalResourceUniques(city).filter { only.contains($0.pattern) }
+        let cityCtx = UniqueContext(civId: city.civId, city: city)
+        out = multiplied(out, cityCtx)
+        out += multiplied(civUniquesBase(city.civId, only: only), cityCtx)
+        return out
     }
 
     /// Uniques that act inside a city: its own buildings plus the empire-wide ones whose scope includes it.
@@ -160,18 +175,42 @@ extension GameState {
         // Unciv Unique.isLocalEffect: only the `in this city` uniques are local; the rest arrive through civUniques below.
         out += builtBuildingUniques(city).filter { $0.isLocalEffect }
         out += religionUniques(for: city)
-        out = multiplied(out, UniqueContext(civId: city.civId, city: city))   // civ uniques below are already multiplied
-        out += civUniques(city.civId).filter { !$0.isLocalEffect }
+        out += cityLocalResourceUniques(city)   // Unciv 5.0.1 (1177ce5c7) City.getLocalMatchingUniques: the local resources' local uniques last
+        let cityCtx = UniqueContext(civId: city.civId, city: city)
+        out = multiplied(out, cityCtx)
+        out += cityContextCivUniques(city.civId, cityCtx)   // Unciv City.getMatchingUniques: multiplied in the city's state too
         return out
     }
 
     /// Unciv CivInfoTransientCache.updateCivResources: a resource the civ holds contributes its own uniques.
     /// It cannot live in cityUniques, because counting the resources reads that pool - so the places that need
     /// it ask for it directly. Marble's wonder bonus is the only one the shipped ruleset uses.
-    func heldResourceUniques(_ civId: Int) -> [Unique] {
+    /// `only`: the patterns the caller wants - none of them on any resource, and the resources are not counted at all.
+    func heldResourceUniques(_ civId: Int, only: Set<String>? = nil) -> [Unique] {
+        if let only, only.isDisjoint(with: rs.resourceEmpireUniquePatterns) { return [] }
         var out: [Unique] = []
         for (name, amount) in resourceCounts(civId).sorted(by: { $0.key < $1.key }) where amount > 0 {
-            out += (rs.resources[name]?.uniqueObjects ?? []).from(.resource, name)
+            // Unciv 5.0.1 (1177ce5c7): `newResourceUniqueMap.addUniques(resource.resource.uniqueObjects.filterNot { it.isLocalEffect })`
+            // - Marble's "[+15]% Production when constructing [All] wonders [in this city]" stays with the city that owns
+            // the deposit (cityLocalResourceUniques) instead of reaching every city of a civ that holds a copy.
+            out += (rs.resources[name]?.uniqueObjects ?? []).filter { !$0.isLocalEffect }.from(.resource, name)
+        }
+        return out
+    }
+
+    /// Unciv 5.0.1 (1177ce5c7) City.getLocalResources, as getLocalMatchingUniques / forEachLocalMatchingUnique read it:
+    /// `getTiles().filter { it.providesResources(civ) }.map { it.tileResource!! }.distinct()`, each resource's local-effect
+    /// uniques. Local effects depend on owned, extractable deposits, even when all copies are exported - and not on
+    /// getResourcesGeneratedByCity, since resource generation itself queries city uniques. Not multiplied: the callers do.
+    func cityLocalResourceUniques(_ city: City) -> [Unique] {
+        let local = rs.resourcesWithLocalUniques
+        guard !local.isEmpty, city.tiles.contains(where: { c in map[c]?.resource.map { local.contains($0) } ?? false }),
+              let civ = civ(city.civId) else { return [] }
+        var seen = Set<String>()
+        var out: [Unique] = []
+        for c in uncivTileWalk(city) {
+            guard let t = map[c], let res = t.resource, tileProvidesResources(t, civ: civ), seen.insert(res).inserted else { continue }
+            out += (rs.resources[res]?.uniqueObjects ?? []).filter { $0.isLocalEffect }.from(.resource, res)
         }
         return out
     }

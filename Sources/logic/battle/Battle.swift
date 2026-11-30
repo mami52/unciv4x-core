@@ -49,10 +49,10 @@ extension GameState {
         let noReturnFire = (cIsRanged(a) && !cIsAirUnit(a)) || civilianDefender
         let toAttackerRatio = getHealthDependantDamageRatio(defender), toDefenderRatio = getHealthDependantDamageRatio(a)
         func toDefender(_ r: Float) -> Int {
-            civilianDefender ? BattleConstants.damageToCivilianUnit : Stats.roundToInt(Double(uncivDamageModifier(aStr / dStr, damageToAttacker: false, randomnessFactor: r) * toDefenderRatio))
+            civilianDefender ? BattleConstants.damageToCivilianUnit : Stats.floatRoundToInt(uncivDamageModifier(aStr / dStr, damageToAttacker: false, randomnessFactor: r) * toDefenderRatio)
         }
         func toAttacker(_ r: Float) -> Int {
-            noReturnFire ? 0 : Stats.roundToInt(Double(uncivDamageModifier(aStr / dStr, damageToAttacker: true, randomnessFactor: r) * toAttackerRatio))
+            noReturnFire ? 0 : Stats.floatRoundToInt(uncivDamageModifier(aStr / dStr, damageToAttacker: true, randomnessFactor: r) * toAttackerRatio)
         }
         var p = CombatPreview(attackerStrength: Double(aStr), defenderStrength: Double(dStr),
                               damageToDefender: toDefender(getRandomness(defender)),
@@ -147,6 +147,8 @@ extension GameState {
     func attack(_ attacker: Combatant, _ defender: Combatant) -> DamageDealt {
         if epochsBtlDbg { print("BTL t=\(uncivTurns) ATTACK \(btlC(attacker)) -> \(btlC(defender))") }
         battleGraveyard = [:]
+        supersededUnitIds = []
+        defer { supersededUnitIds = [] }
         let attackedTile = cCoord(defender)
         // Unciv Battle.attack: the attack is remembered for the movement-arrow overlay first thing - a unit's in its own
         // attacksSinceTurnStart, anything else's (a city's) in its civ's, as HistoricalAttackMemory(null, from, to)
@@ -155,7 +157,7 @@ extension GameState {
         } else if let ci = civIndex(cCivId(attacker)) {
             civs[ci].attacksSinceTurnStart.append(HistoricalAttackMemory(attackingUnit: nil, source: cCoord(attacker), target: attackedTile))
         }
-        if ProcessInfo.processInfo.environment["ATKLOG"] != nil {
+        if ProcEnv["ATKLOG"] != nil {
             let a = uncivPosition(cCoord(attacker)), d = uncivPosition(attackedTile)
             print("ATKE t=\(uncivTurns) \(civ(cCivId(attacker))?.nation ?? "-") \(cName(attacker))@\(a.x),\(a.y):hp\(cHealth(attacker)):mv\(cUnit(attacker).map { "\(Float($0.movementLeft))" } ?? "nil") -> \(civ(cCivId(defender))?.nation ?? "-") \(cName(defender))@\(d.x),\(d.y):hp\(cHealth(defender))")
         }
@@ -482,7 +484,7 @@ extension GameState {
             let plunderedAmount = Int(value)
             if plunderedAmount == 0 { continue }
             addGameResource(civId, stat, plunderedAmount)
-            notify(civId, "\(cNotificationDisplay(plunderingUnit, "your ")) plundered [\(plunderedAmount)] [\(stat)] from [\(plunderedName)]",
+            notify(civId, "\(cNotificationDisplay(plunderingUnit, "Your ")) plundered [\(plunderedAmount)] [\(stat)] from [\(plunderedName)]",
                    category: .War, icons: [pu.name, "War", "StatIcons/" + stat, plunderedIcon], coord: cCoord(plunderedUnit))
         }
     }
@@ -500,7 +502,7 @@ extension GameState {
         else { (battleActionIcon, battleActionString) = ("Death", "has destroyed") }
         let attackerString = attacker.isCity ? "Enemy city [\(cName(attacker))]" : "An enemy [\(cName(attacker))]"
         let defenderString: String
-        if defender.isCity { defenderString = cIsDefeated(defender) && cIsRanged(attacker) ? " the defence of [\(cName(defender))]" : " [\(cName(defender))]" }
+        if defender.isCity { defenderString = cIsDefeated(defender) && cIsRanged(attacker) ? "the defence of [\(cName(defender))]" : "[\(cName(defender))]" }   // 4.22.14 (d61c99de5): no leading space
         else { defenderString = cNotificationDisplay(defender, "our ") }
         let attackerHurtString = damageDealt.map { $0.defenderDealt != 0 ? " ([-\($0.defenderDealt)] HP)" : "" } ?? ""
         let defenderHurtString = damageDealt.map { " ([-\($0.attackerDealt)] HP)" } ?? ""
@@ -556,7 +558,7 @@ extension GameState {
         if otherIsBarbarian && u.totalXpProduced >= rs.constants.maxXPfromBarbarians { return }
         // Unciv asks the unit itself, alive or not: a barbarian removed by its raid (Battle.handleCityDefeated's unit.destroy(),
         // health untouched) still earns its XP and is told it can be promoted
-        let unitCouldAlreadyPromote = promotionsAvailable(u) > 0 && !availablePromotions(for: u).isEmpty
+        let unitCouldAlreadyPromote = canBePromoted(u)
         // GameContext(civInfo = civ, ourCombatant = thisCombatant, theirCombatant = otherCombatant)
         var ctx = combatContext(thisCombatant, otherCombatant, attackedTile: nil, action: nil)
         ctx.tile = nil
@@ -590,7 +592,7 @@ extension GameState {
 
         // MapUnitCombatant.isDefeated is health <= 0, so a unit taken off the map with its health left (the raider) counts
         if !cIsDefeated(thisCombatant), !unitCouldAlreadyPromote, let v = (unitIndex(id).map { units[$0] } ?? battleGraveyard[id]),
-           promotionsAvailable(v) > 0, !availablePromotions(for: v).isEmpty {
+           canBePromoted(v), UserSettings.automaticPromotions != "ForAllUnits" {   // Unciv 4.22.16 Battle.addXp (e3f6bd43e): no notice when every unit chooses its own promotions - TurnManager promotes them
             notify(v.civId, "[\(uncivDisplayName(v))] can be promoted!", category: .Units, icons: [v.name], actions: [.unit(v.coord, v.id), .promoteUnit(v.customName ?? v.name, v.coord, v.id)])
         }
     }

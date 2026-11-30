@@ -48,14 +48,16 @@ extension Tile {
 }
 
 extension GameMap {
-    /// Strategic tiles placed without an amount (map editor, custom maps, spread fallback) get one as in Unciv setTileResource(majorDeposit = null).
-    mutating func assignMissingDepositAmounts(_ rs: Ruleset, setting: String, seed: UInt64) {
-        var rng = SeededRandom(seed: seed ^ 0xDE9051)
+    /// Unciv Tile.setTerrainTransients (Tile.kt:855-859), run by every TileMap.setTransients - a map file's at the game's
+    /// start, a save's on load: "Resource amounts missing - Old save or bad mapgen? Let's assume it's a small deposit" -
+    /// `setTileResource(tileResource, majorDeposit = false)` for a strategic resource whose amount is 0, by the map's
+    /// own mapResources. Nothing else is touched. Ours drew major or minor with a random of its own and zeroed every
+    /// other tile's amount; the draws that do decide it belong to the map generator (MapGenerator.setTileResource).
+    mutating func assignMissingDepositAmounts(_ rs: Ruleset) {
+        let setting = mapParameters.mapResources
         for i in tiles.indices {
-            guard let name = tiles[i].resource, let r = rs.resources[name], r.resourceType == "Strategic" else { tiles[i].resourceAmount = 0; continue }
-            if tiles[i].resourceAmount > 0 { continue }
-            let major = rng.double() < tiles[i].approximateMajorDepositDistribution(rs)
-            tiles[i].resourceAmount = Tile.depositAmount(r, on: tiles[i], major: major, setting: setting)
+            guard tiles[i].resourceAmount == 0, let name = tiles[i].resource, let r = rs.resources[name], r.resourceType == "Strategic" else { continue }
+            tiles[i].resourceAmount = Tile.depositAmount(r, on: tiles[i], major: false, setting: setting)
         }
     }
 }

@@ -3,21 +3,33 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import SwiftUI
+import SpriteKit
+import GameController
 
 /// Unciv ConfirmPopup for purchases: prompt text plus the action to run on "Purchase".
 struct PurchasePrompt: Identifiable { let id = UUID(); let text: String; let action: () -> Void }
 
 struct CityScreen: View {
+    /// VirtualCanvas's scale for this window, read again when a fold resizes it
+    @Environment(\.canvasScale) private var canvasScale
     @ObservedObject var controller: GameController
     let cityId: Int
     @State private var sellCandidate: String? = nil
     @State private var purchasePrompt: PurchasePrompt? = nil
     @State private var selectedConstruction: Production? = nil   // Unciv CityScreen.selectedConstruction
+    /// Unciv CityScreen.selectedConstruction when it is a PerpetualConstruction (a stat conversion or Idle's "Nothing"):
+    /// selected by a tap, queued by a second tap or its + button; never together with selectedConstruction
+    @State private var selectedPerpetual: String? = nil
     @State private var constructionMenu: Production? = nil   // Unciv CityScreenConstructionMenu (long press on a construction)
     @State private var perpetualMenu: String? = nil   // the same menu for a PerpetualConstruction (convertProductionTo)
     @State private var selectedQueueEntry = -1   // Unciv CityConstructionsTable.selectedQueueEntry (index in the combined queue, -1 none)
+    /// Unciv CityConstructionsTable.queueExpander: "Construction queue", startsOutOpened = false and no persistenceID - every
+    /// CityScreen (another city, Move to city) starts with it closed; within one screen it stays as the player left it
+    @State private var queueOpen = false
     @State private var noSpaceText: String? = nil   // Unciv purchaseConstruction failure popup
     @State private var modelBox = CityScreenModel.Box()
+    /// Unciv ExpanderTab persistenceIDs of the stats table's expanders (open states kept while the app runs)
+    @State private var expanderOpen: [String: Bool] = ExpanderTabMemory.open
 
     var body: some View {
         let umT = UIMeasure.start()
@@ -35,6 +47,7 @@ struct CityScreen: View {
         let m = CityScreenModel(state: controller.state, city: city, viewerId: controller.viewCivId)
         modelBox.key = key; modelBox.model = m
         CityScreenModel.shown = m
+        _ = m.greatPeople   // CityStatsTable.update builds the great person rows whatever is shown, their pool write with them
         return m
     }
     /// The constructions table's stacks: lazy, so a row - and the turns and prices under its name - is only built when it
@@ -52,23 +65,35 @@ struct CityScreen: View {
             // top right, the selected construction or tile bottom right, the annex/raze button top centre and the city
             // picker with the "Exit city" button bottom centre - all floating over the map.
             GeometryReader { geo in
-                let sideWidth = min(geo.size.width * 0.32, 340)
+                // the side tables narrow enough to leave the city's tiles most of the screen
+                let sideWidth = min(geo.size.width * 0.29, 300)
                 ZStack {
                     Theme.bg.ignoresSafeArea().bleedIntoCutout()
                     ScrollView([.horizontal, .vertical], showsIndicators: false) {
-                        CityMapView(controller: controller, model: m, scale: 1.25 * Theme.uiScale,
-                                    targetTile: selectedConstruction.flatMap { s.improvementToCreate($0) != nil ? city.reservedImprovementTile : nil },
+                        CityMapView(controller: controller, model: m, scale: 1.25 * canvasScale,
+                                    targetTile: selectedConstruction.flatMap { s.improvementToCreate($0, civId: city.civId).flatMap { s.tileForImprovement(city, $0) } },
                                     selectedTile: controller.cityTile, pickTile: controller.cityPickTile,
                                     onPickTile: { tile in pickedTile(tile, city: city) })
                             .equatable()
+                            // Unciv CityScreen.init: `fireworks = if (isWLTKday) ParticleEffectMapFireworks.create(...)`, over
+                            // the centre tile (setActorBounds) - only with continuous rendering on (ParticleEffectAnimation.isEnabled)
+                            .overlay {
+                                if city.isCelebrating && UserSettings.continuousRendering {
+                                    let scale = 1.25 * canvasScale
+                                    CityFireworks().frame(width: 120 * scale, height: 120 * scale)
+                                        .offset(y: (Art.shared.p25 ? 12 * scale : 0) - 18 * scale)
+                                        .id(city.id)   // a new CityScreen for the next city starts its own
+                                }
+                            }
                             .frame(minWidth: geo.size.width, minHeight: geo.size.height)
                     }
                     .defaultScrollAnchor(.center)
                     HStack(alignment: .top, spacing: 0) {
-                        // Unciv CityScreen.isSpying: a foreign city's constructions table is hidden
-                        if city.civId == s.playerId {
+                        // Unciv CityScreen.updateSync: `constructionsTable.isVisible = !isSpying` - a spectator sees it
+                        if !m.isSpying {
                             ScrollView(showsIndicators: false) { lazyStack(alignment: .leading, spacing: 8) { constructionsSection(m) }.padding(8) }
                                 .frame(width: sideWidth)
+                                .guideTarget("city.constructions")   // FirstGameGuide
                                 .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panelDark.opacity(0.92)))
                         }
                         Spacer(minLength: 8)
@@ -92,7 +117,10 @@ struct CityScreen: View {
                             Spacer()
                             Group {
                                 if let t = controller.cityTile { CityTileTable(controller: controller, model: m, coord: t) }
-                                else if let sel = selectedConstruction, city.civId == s.playerId { selectedPanel(sel, m: m, canChange: canCityBeChanged(city)) }
+                                // Unciv ConstructionInfoTable: shown for a spied city too - a building picked in the
+                                // buildings list, its Sell button disabled (canChangeState)
+                                else if let sel = selectedConstruction { selectedPanel(sel, m: m, canChange: canCityBeChanged(city)) }
+                                else if let name = selectedPerpetual, !m.isSpying { perpetualPanel(name, m: m) }
                             }
                             .frame(maxWidth: sideWidth)
                         }
@@ -101,10 +129,10 @@ struct CityScreen: View {
                     VStack(spacing: 6) {
                         Spacer()
                         CityPickerRow(controller: controller, city: city)
-                        Button(L("Exit city")) { controller.exitCityScreen() }.buttonStyle(ThemedButtonStyle(compact: true))
+                        Button(L("Exit city")) { controller.exitCityScreen() }.buttonStyle(ThemedButtonStyle(compact: true)).guideTarget("city.exit")
                     }
                     .padding(.bottom, 8)
-                    CityKeyboardShortcuts(controller: controller)
+                    CityKeyboardShortcuts(controller: controller, popupOpen: !cityKeysLive)
                 }
                 .foregroundStyle(Theme.cream)
             }
@@ -120,20 +148,31 @@ struct CityScreen: View {
             // Unciv CityScreen.page / "Move to city" / the city picker build a new CityScreen(city) without initSelectedConstruction
             // or initSelectedTile: the other city opens with nothing selected (selectedQueueEntry -1, no pickTileData)
             .onChange(of: cityId) { _, _ in
-                selectedConstruction = nil; selectedQueueEntry = -1; constructionMenu = nil; perpetualMenu = nil; sellCandidate = nil; purchasePrompt = nil; noSpaceText = nil
+                queueOpen = false
+                selectedConstruction = nil; selectedPerpetual = nil; selectedQueueEntry = -1; constructionMenu = nil; perpetualMenu = nil; sellCandidate = nil; purchasePrompt = nil; noSpaceText = nil
                 controller.cityPickTile = nil; controller.cityTile = nil
             }
             // Unciv CityScreen.selectTile / selectConstruction: one clears the other
-            .onChange(of: controller.cityTile) { _, t in if t != nil { selectedConstruction = nil; selectedQueueEntry = -1; controller.cityPickTile = nil } }
-            // Unciv selectConstruction: anything but a CreatesOneImprovement building drops the tile picking
-            .onChange(of: selectedConstruction) { _, c in if c != nil { controller.cityTile = nil }; if c.flatMap({ s.improvementToCreate($0) }) == nil { controller.cityPickTile = nil } }
+            .onChange(of: controller.cityTile) { _, t in if t != nil { selectedConstruction = nil; selectedPerpetual = nil; selectedQueueEntry = -1; controller.cityPickTile = nil } }
+            // Unciv selectConstruction: anything but a CreatesOneImprovement building drops the tile picking; one
+            // selectedConstruction in Unciv, so picking a construction drops a selected perpetual (selectPerpetual drops the tile)
+            .onChange(of: selectedConstruction) { _, c in if c != nil { controller.cityTile = nil; selectedPerpetual = nil }; if c.flatMap({ s.improvementToCreate($0, civId: city.civId) }) == nil { controller.cityPickTile = nil } }
             .onDisappear { controller.cityPickTile = nil }
             // --city-screen-selftest --dump selects each construction as a tap on its row does, to read its info table
-            .onAppear { if CityScreenSelfTest.request?.dump == true { let b = $selectedConstruction; CityScreenSelfTest.selectConstruction = { b.wrappedValue = $0 } } }
-            .modifier(CityScreenPopups(controller: controller, city: city, sellCandidate: $sellCandidate, onSold: { selectedConstruction = nil; selectedQueueEntry = -1; controller.cityTile = nil }, era: s.rs.era(named: s.player.eraName)))
-            .confirmationDialog(purchasePrompt?.text ?? "", isPresented: Binding(get: { purchasePrompt != nil }, set: { if !$0 { purchasePrompt = nil } }), titleVisibility: .visible) {
-                if let pp = purchasePrompt { Button(L("Purchase")) { pp.action(); purchasePrompt = nil } }
+            .onAppear { if CityScreenSelfTest.request?.dump == true || StoreShots.request?.entry == "buyblocked" { let b = $selectedConstruction; CityScreenSelfTest.selectConstruction = { b.wrappedValue = $0 } } }
+            // StoreShots `city --entry buy`: the purchase ConfirmPopup for the city's current construction with gold, as its
+            // Buy button asks it (BuyButtonFactory.askToBuyConstruction) - its question's [¤] drawn as the gold icon
+            .onAppear {
+                if StoreShots.request?.entry == "buy", let p = city.currentProduction, let cost = s.getStatBuyCost(p, city: city, stat: "Gold") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { purchasePrompt = PurchasePrompt(text: buyPromptText(p, stat: "Gold", cost: cost, city: city), action: {}) }
+                }
+            }
+            // --key-sound-probe's @menu opens the CityScreenConstructionMenu as a long press on a construction does
+            .onAppear { if KeySoundProbe.request != nil { let b = $constructionMenu; KeySoundProbe.openConstructionMenu = { b.wrappedValue = $0 } } }
+            .modifier(CityScreenPopups(controller: controller, city: city, sellCandidate: $sellCandidate, onSold: { selectedConstruction = nil; selectedQueueEntry = -1; controller.cityTile = nil }, era: s.rs.era(named: s.civ(city.civId)?.eraName ?? s.player.eraName)))   // Unciv CityView.getCityAmbienceSound: `city.civ.getEra().citySound`
+            .confirmPopup(purchasePrompt?.text ?? "", isPresented: Binding(get: { purchasePrompt != nil }, set: { if !$0 { purchasePrompt = nil } })) {
                 Button(L("Cancel"), role: .cancel) {}   // Unciv ConfirmPopup's "Cancel" (the system's stays in English)
+                if let pp = purchasePrompt { Button(L("Purchase")) { pp.action(); purchasePrompt = nil } }
             }
             .alert(noSpaceText ?? "", isPresented: Binding(get: { noSpaceText != nil }, set: { if !$0 { noSpaceText = nil } })) { Button(L("Close")) { noSpaceText = nil } }
             .overlay { if let p = constructionMenu { ConstructionMenuView(controller: controller, city: city, production: p, onClose: { constructionMenu = nil }) } }
@@ -149,12 +188,12 @@ struct CityScreen: View {
     @ViewBuilder
     private func annexRazeButton(_ m: CityScreenModel) -> some View {
         let city = m.city, s = controller.state
-        let canChange = controller.isMyTurn && city.civId == s.playerId
-        if city.civId == s.playerId {
-            if city.isPuppet && m.canAnnex { Button(L("Annex city")) { controller.annexSelected() }.buttonStyle(ThemedButtonStyle(filled: true, compact: true)).disabled(!canChange) }
-            else if !city.razing { Button(L("Raze city")) { controller.toggleRaze() }.buttonStyle(ThemedButtonStyle(destructive: true, compact: true)).disabled(!canChange || !m.canRaze || !m.canAnnex) }
-            else { Button(L("Stop razing city")) { controller.toggleRaze() }.buttonStyle(ThemedButtonStyle(compact: true)).disabled(!canChange) }
-        }
+        // Unciv CityScreen.canChangeState (GUI.isAllowedChangeState() && !isSpying): the button is there in a spied or
+        // spectated city as well, disabled
+        let canChange = controller.isMyTurn && city.civId == s.playerId && !s.player.isSpectator
+        if city.isPuppet && m.canAnnex { Button(L("Annex city")) { controller.annexSelected() }.buttonStyle(ThemedButtonStyle(filled: true, compact: true)).disabled(!canChange) }
+        else if !city.razing { Button(L("Raze city")) { controller.toggleRaze() }.buttonStyle(ThemedButtonStyle(destructive: true, compact: true)).disabled(!canChange || !m.canRaze || !m.canAnnex) }
+        else { Button(L("Stop razing city")) { controller.toggleRaze() }.buttonStyle(ThemedButtonStyle(compact: true)).disabled(!canChange) }
     }
 
     /// Unciv CityStatsTable: an expander whose header is the MiniStatsTable, over a scrolling lower table - the Stats
@@ -162,23 +201,24 @@ struct CityScreen: View {
     private func statsPanel(_ m: CityScreenModel) -> some View {
         let city = m.city, s = controller.state, stats = m.stats
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                // Unciv MiniStatsTable walks Stat.entries; each icon is also that stat's focus button
-                yield("⚙️", stats.total.production, stat: "Production", city: city); yield("🍎", stats.foodSurplus, stat: "Food", city: city); yield("💰", stats.total.gold - Double(stats.maintenance), stat: "Gold", city: city)
-                yield("🔬", stats.total.science, stat: "Science", city: city); yield("🎵", stats.total.culture, stat: "Culture", city: city)
-                yield("😊", m.happiness, stat: "Happiness", city: city)
-                if s.religionEnabled { yield("🕊", stats.total.faith, stat: "Faith", city: city) }
+            // Unciv MiniStatsTable walks Stat.entries; each icon is also that stat's focus button. One row; where it does
+            // not fit, a new row after Gold, as Unciv's cramped portrait layout
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) { miniStats(m, 0..<3); miniStats(m, 3..<7) }
+                VStack(alignment: .leading, spacing: 2) { HStack(spacing: 0) { miniStats(m, 0..<3) }; HStack(spacing: 0) { miniStats(m, 3..<7) } }
             }
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 6) {
+                    // Unciv CityStatsTable: `onActivation(binding = KeyboardBinding.ShowStats)`
                     Button(L("Stats")) { controller.showDetailedStats = true }.buttonStyle(ThemedButtonStyle(compact: true))
+                        .onKey(binding: "Show Stats", enabled: cityKeysLive, sound: .click) { controller.showDetailedStats = true }
                     // addText: the unassigned-population label reassigns the citizens when tapped
                     Button { if controller.isMyTurn && city.civId == s.playerId { controller.tryReassignPopulation(city.id); controller.refresh(full: false) } } label: {
                         Text(L("Unassigned population") + ": \(max(0, m.freePopulation))/\(city.population)").font(Theme.caption)
-                    }.buttonStyle(.plain)
-                    Text(m.expansionText).font(Theme.caption)
-                    Text(m.populationText).font(Theme.caption)
-                    if city.resistanceTurns > 0 { Text("✊ " + L("In resistance for another [\(city.resistanceTurns)] turns")).font(Theme.caption) }
+                    }.buttonStyle(.uncivPlain)
+                    InlineIcons.text(m.expansionText, size: 12).font(Theme.caption)
+                    InlineIcons.text(m.populationText, size: 12).font(Theme.caption)
+                    if city.resistanceTurns > 0 { InlineIcons.text("✊ " + L("In resistance for another [\(city.resistanceTurns)] turns"), size: 12).font(Theme.caption) }
                     // addText resourceTable: the city-level resources this city has (supply and stockpile), each opening its Civilopedia page
                     let cityWide = m.cityWideResources
                     if !cityWide.isEmpty {
@@ -186,15 +226,21 @@ struct CityScreen: View {
                             ForEach(cityWide, id: \.0) { r in
                                 Button { controller.civilopediaEntry = "Resource/\(r.0)"; controller.showCivilopedia = true } label: {
                                     HStack(spacing: 4) { ArtIcon(name: r.0, folder: "ResourceIcons", fallback: "cube", size: 18); Text(Translations.shared.numberTr(r.1)).font(Theme.caption) }
-                                }.buttonStyle(.plain)
+                                }.buttonStyle(.uncivPlain)
                             }
                         }
                     }
                     if city.isCelebrating || !city.demandedResource.isEmpty {
-                        Button { controller.civilopediaEntry = "Tutorial/We Love The King Day"; controller.showCivilopedia = true } label: {
-                            if city.isCelebrating { Text("🍎 " + L("We Love The King Day for another [\(city.wltkdTurns)] turns")).font(Theme.caption).foregroundStyle(Color(red: 0.2, green: 0.8, blue: 0.2)) }
-                            else { Text(L("Demanding [\(city.demandedResource)]")).font(Theme.caption).foregroundStyle(Color(red: 1, green: 0.5, blue: 0.31)) }
-                        }.buttonStyle(.plain)
+                        // Unciv addText: the Food icon or the demanded resource's portrait (20), then the label - the label alone opens
+                        // the Civilopedia (CityStatsTable.kt:200-217)
+                        HStack(spacing: 5) {
+                            if city.isCelebrating { ArtIcon(name: "Food", folder: "StatIcons", fallback: "leaf.fill", size: 20) }   // ImageGetter.getStatIcon("Food")
+                            else { ArtIcon(name: city.demandedResource, folder: "ResourceIcons", fallback: "cube", size: 20) }
+                            Button { controller.civilopediaEntry = "Tutorial/We Love The King Day"; controller.showCivilopedia = true } label: {
+                                if city.isCelebrating { Text(L("We Love The King Day for another [\(city.wltkdTurns)] turns")).font(Theme.caption).foregroundStyle(Color(red: 0.2, green: 0.8, blue: 0.2)) }
+                                else { Text(verbatim: L("Demanding [\(city.demandedResource)]")).font(Theme.caption).foregroundStyle(Color(red: 1, green: 0.5, blue: 0.31)) }
+                            }.buttonStyle(.uncivPlain)
+                        }
                     }
                     citizenManagement(city, s: s)
                     greatPeople(m)
@@ -208,9 +254,27 @@ struct CityScreen: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panelDark.opacity(0.92)))
     }
 
+    /// Unciv ExpanderTab(persistenceID = id, startsOutOpened = false): ExpanderTabMemory
+    private func remembered(_ id: String, startsOutOpened: Bool = false) -> Binding<Bool> {
+        Binding(get: { expanderOpen[id] ?? startsOutOpened }, set: { expanderOpen[id] = $0; ExpanderTabMemory.open[id] = $0 })
+    }
+    /// Unciv CityConstructionsTable.updateAvailableConstructions: each category's ExpanderTab toggleKey
+    static let constructionCategoryKeys: [String: String] = ["Units": "Buildable Units", "Buildings": "Buildable Buildings", "Wonders": "Buildable Wonders",
+                                                             "National Wonders": "Buildable National Wonders", "Other": "Other Constructions", "Disabled": "Disabled Constructions"]
+    /// No popup of the city screen's own is open (the sell and purchase ConfirmPopups, the purchase failure popup, the
+    /// construction menus, the controller's city popups): the screen's keys answer
+    private var cityKeysLive: Bool {
+        sellCandidate == nil && purchasePrompt == nil && noSpaceText == nil && constructionMenu == nil && perpetualMenu == nil && !controller.cityPopupOpen
+    }
+    /// Unciv ExpanderTab(toggleKey = binding): `header.keyShortcuts.add(toggleKey)` on `header.onActivation { toggle() }` -
+    /// the key opens or closes the section as a tap on its header does, with the header's click
+    private func toggleKey(_ binding: String, _ open: Binding<Bool>) -> some View {
+        Color.clear.frame(width: 0, height: 0).onKey(binding: binding, enabled: cityKeysLive, sound: .click) { open.wrappedValue.toggle() }
+    }
+
     /// Unciv CitizenManagementTable (an expander that starts closed)
     private func citizenManagement(_ city: City, s: GameState) -> some View {
-        DisclosureGroup {
+        DisclosureGroup(isExpanded: remembered("CityStatsTable.CitizenManagement")) {   // CitizenManagementTable.kt:110-116
             let canManage = controller.isMyTurn && city.civId == s.playerId && !city.isPuppet
             let focuses = GameState.cityFocuses.filter { $0.tableEnabled && ($0.stat != "Faith" || s.religionEnabled) }
             let ownRow: Set<String> = ["NoFocus", "Manual"]
@@ -229,6 +293,7 @@ struct CityScreen: View {
             }
         } label: { Text(L("Citizen Management")).font(Theme.caption.bold()).foregroundStyle(Theme.gold) }
         .tint(Theme.gold)
+        .background(toggleKey("Citizen Management", remembered("CityStatsTable.CitizenManagement")))   // KeyboardBinding.CitizenManagement
     }
 
     /// Unciv CitizenManagementTable focus cell: trySetCityFocus, the current focus highlighted
@@ -242,7 +307,9 @@ struct CityScreen: View {
     private func greatPeople(_ m: CityScreenModel) -> some View {
         let rows = m.greatPeople
         if !rows.isEmpty {
-            Text(L("Great People")).font(Theme.caption.bold()).foregroundStyle(Theme.gold)
+            // addCategory("Great People", ...): an ExpanderTab, persistenceID "CityInfo.Great People", that starts open
+            DisclosureGroup(isExpanded: remembered("CityInfo.Great People", startsOutOpened: true)) {
+            VStack(alignment: .leading, spacing: 6) {
             ForEach(rows, id: \.name) { g in
                 HStack(spacing: 6) {
                     // the info opens this great person's breakdown; the portrait opens all of them
@@ -250,27 +317,31 @@ struct CityScreen: View {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 5) {
                                 ArtIcon(name: g.name, folder: "UnitIcons", fallback: "star.fill", size: 18)
-                                Text(L("{\(g.name)} (+\(Int(g.perTurn.rounded())))")).font(Theme.small)
+                                Text(verbatim: L("{\(g.name)} (+\(Int(g.perTurn.rounded())))")).font(Theme.small)
                             }
                             ZStack {
                                 ProgressView(value: min(1, g.now / g.needed)).tint(.orange)
                                 Text(L("\(Int(g.now))/\(Int(g.needed))")).font(.system(size: 10, weight: .bold))
                             }
                         }
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.uncivPlain)
                     Button { controller.gppBreakdownPerson = nil; controller.showGPPBreakdown = true } label: {
                         ArtIcon(name: g.name, folder: "UnitIcons", fallback: "star.fill", size: 30)
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.uncivPlain)
                 }
             }
+            }
+            } label: { Text(L("Great People")).font(Theme.caption.bold()).foregroundStyle(Theme.gold) }
+            .tint(Theme.gold)
+            .background(toggleKey("Great People Detail", remembered("CityInfo.Great People", startsOutOpened: true)))   // KeyboardBinding.GreatPeopleDetail
         }
     }
 
     /// Unciv CityStatsTable.addBuildingsInfo: "Buildings" with Specialist buildings, Wonders and Other, each sorted by name
     @ViewBuilder
     private func buildingsInfo(_ city: City, s: GameState) -> some View {
-        if !city.buildings.isEmpty {
-            DisclosureGroup {
+        Group {   // (addCategory("Buildings") is added whether or not the city has any, CityStatsTable.kt:257)
+            DisclosureGroup(isExpanded: remembered("CityInfo.Buildings")) {   // addCategory("Buildings", ..., false): "CityInfo.$category"
                 // addBuildingsInfo: wonders, then specialist buildings, then the rest - each alphabetical
                 let isWonder: (String) -> Bool = { s.rs.buildings[$0]?.isAnyWonder == true }
                 let hasSlots: (String) -> Bool = { !(s.rs.buildings[$0]?.specialistSlots.isEmpty ?? true) }
@@ -282,63 +353,81 @@ struct CityScreen: View {
                 let calc = CityStats(city: city, state: s)
                 VStack(alignment: .trailing, spacing: 2) {
                     ForEach(grouped.filter { !$0.1.isEmpty }, id: \.0) { title, list in
+                        // addSeparator above and below each group's title (CityStatsTable.kt:261-282)
+                        Divider2()
                         Text(L(title)).font(Theme.small.bold()).foregroundStyle(Theme.gold).frame(maxWidth: .infinity)
+                        Divider2()
                         ForEach(list, id: \.self) { b in buildingButton(b, city: city, calc: calc, s: s) }
                     }
                 }
             } label: { Text(L("Buildings")).font(Theme.caption.bold()).foregroundStyle(Theme.gold) }
             .tint(Theme.gold)
+            .background(toggleKey("Buildings Detail", remembered("CityInfo.Buildings")))   // KeyboardBinding.BuildingsDetail
         }
     }
 
-    /// addBuildingButton: "{name} ({Free})", the building's stats in this city and its specialist slots (filled ones in
+    /// addBuildingButton: "{name} ({Free})", the building's stats in this city and its specialist slots (all of them in
     /// the specialist's colour), the portrait; a tap selects it (its info panel carries the Sell button)
     private func buildingButton(_ b: String, city: City, calc: CityStats?, s: GameState) -> some View {
         let free = s.hasFreeBuilding(city, b)   // Unciv cityScreen.hasFreeBuilding
         let stats = calc?.buildingStats(b) ?? (s.rs.buildings[b]?.stats ?? Stats())
-        var assigned = city.specialists
-        let slots = (s.rs.buildings[b]?.specialistSlots ?? [:]).sorted { $0.key < $1.key }
+        let slots = s.rs.buildings[b]?.orderedSpecialistSlots ?? []   // the Counter's (the json's) order
         return Button { selectedQueueEntry = -1; selectedConstruction = .building(b) } label: {
             HStack(spacing: 6) {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(free ? L(b) + " (" + L("Free") + ")" : L(b)).font(Theme.caption)
                     HStack(spacing: 4) {
-                        Text(stats.short).font(Theme.small).foregroundStyle(Theme.creamDim)
+                        InlineIcons.text(stats.short, size: 10).font(Theme.small).foregroundStyle(Theme.creamDim)
                         ForEach(Array(slots.enumerated()), id: \.offset) { _, slot in
-                            ForEach(0..<slot.value, id: \.self) { _ in
-                                let filled = (assigned[slot.key] ?? 0) > 0
-                                let _ = { if filled { assigned[slot.key, default: 0] -= 1 } }()
-                                Image(systemName: "person.fill").font(.system(size: 10)).foregroundStyle(filled ? Theme.gold : Color.gray)
+                            // Unciv 4.22.16 CityStatsTable.addBuildingButton (2fc7c794d): every slot the building has, in the
+                            // specialist's colour - the city's assigned specialists are no longer matched against them
+                            ForEach(0..<slot.count, id: \.self) { _ in
+                                Image(systemName: "person.fill").font(.system(size: 10)).foregroundStyle(Theme.gold)
                             }
                         }
                     }
                 }
                 ArtIcon(name: b, folder: "BuildingIcons", fallback: "building.2.fill", size: 28)
             }.frame(maxWidth: .infinity, alignment: .trailing)
-        }.buttonStyle(.plain)
+        }.buttonStyle(.uncivPlain)
     }
 
-    /// Unciv CityStatsTable.MiniStatsTable: ikona dokunmak o statin odagini acar, secili odaga tekrar
-    /// dokunmak NoFocus'a doner; secili odak ikonu daire ile vurgulanir (CityFocus.safeValueOf(stat)).
+    /// The MiniStatsTable entries `range` of Stat.entries (Production, Food, Gold, Science, Culture, Happiness, Faith);
+    /// Faith only where religion is enabled
+    @ViewBuilder
+    private func miniStats(_ m: CityScreenModel, _ range: Range<Int>) -> some View {
+        let city = m.city, stats = m.stats
+        let all: [(String, Double)] = [("Production", stats.total.production), ("Food", stats.foodSurplus), ("Gold", stats.total.gold - Double(stats.maintenance)),
+                                       ("Science", stats.total.science), ("Culture", stats.total.culture), ("Happiness", m.happiness), ("Faith", stats.total.faith)]
+        ForEach(range.filter { all[$0].0 != "Faith" || controller.state.religionEnabled }, id: \.self) { i in
+            yield(all[i].0, all[i].1, stat: all[i].0, city: city)
+        }
+    }
+    /// Unciv CityStatsTable.MiniStatsTable: tapping an icon sets the focus to that stat, tapping the selected focus again
+    /// returns to NoFocus; a filled circle behind the selected focus icon (CityFocus.safeValueOf(stat)).
     private func yield(_ icon: String, _ v: Double, stat: String, city: City) -> some View {
         let s = controller.state
         let focus = GameState.cityFocuses.first { $0.stat == stat }
         let selected = focus != nil && city.cityFocus == focus!.name
         let canManage = controller.isMyTurn && city.civId == s.playerId && !city.isPuppet
-        return VStack(spacing: 0) {
-            Text(icon).font(.system(size: 14))
-                .frame(width: 24, height: 24)
-                .background(Circle().stroke(selected ? Theme.gold : Color.clear, lineWidth: 1.5))
-            Text(fmt(v)).font(Theme.caption.bold())
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { if let f = focus, canManage { controller.setCityFocus(selected ? "NoFocus" : f.name) } }
+        // surroundWithCircle(27, resizeActor = false, color = selected / CLEAR): a filled circle behind the focused stat's
+        // icon (CityStatsTable.kt:420-433); the icon alone takes the tap (icon.onActivation), not its number
+        // add(icon).size(27f).padRight(3f), then the value's label .padRight(5f): icon and number side by side, the
+        // number on one line whatever its sign (Theme.stage)
+        return HStack(spacing: Theme.stage(3)) {
+            ArtIcon(name: icon, folder: "StatIcons", fallback: "circle.fill", size: Theme.stage(20))   // ImageGetter.getStatIcon(stat.name): 20f
+                .frame(width: Theme.stage(27), height: Theme.stage(27))
+                .background(Circle().fill(selected ? Theme.gold.opacity(0.35) : Color.clear))
+                .contentShape(Circle())
+                .onTapGesture { if let f = focus, canManage { controller.setCityFocus(selected ? "NoFocus" : f.name) } }
+            Text(fmt(v)).font(Theme.caption.bold()).lineLimit(1).fixedSize()
+        }.padding(.trailing, Theme.stage(5))
     }
-    /// Unciv MiniStatsTable: her mini stat sayisi roundToInt ile tam sayi yazilir.
+    /// Unciv MiniStatsTable: each mini stat number is written as a whole number with roundToInt.
     private func fmt(_ d: Double) -> String { "\(Int(d.rounded()))" }
 
-    private func icon(for p: Production) -> some View {
-        ArtIcon(name: p.name, folder: p.isUnit ? "UnitIcons" : "BuildingIcons", fallback: p.isUnit ? "person.fill" : "building.2.fill", size: 28)
+    private func icon(for p: Production, size: CGFloat = 28) -> some View {
+        ArtIcon(name: p.name, folder: p.isUnit ? "UnitIcons" : "BuildingIcons", fallback: p.isUnit ? "person.fill" : "building.2.fill", size: size)
     }
 
     /// Unciv BuyButtonFactory.ConfirmBuyPopup: the balance, then the caution about a religious unit bought
@@ -371,11 +460,14 @@ struct CityScreen: View {
     }
     /// Unciv CityConstructionsTable.addConstructionToQueue: a building no longer displayed once queued clears the selection
     private func addToQueueFromList(_ p: Production, city: City) {
-        // cannotAddConstructionToQueue: a full queue, no state change allowed, a puppet, or not buildable - nothing happens
-        guard canCityBeChanged(city), !controller.state.isQueueFull(city), controller.state.canProduce(p, in: city) else { return }
+        // cannotAddConstructionToQueue: no state change allowed, a puppet, or - since 4.22.18 (c4cec5dcc) - not
+        // canAddToQueue on one queue snapshot (a full queue, a building queued already, not buildable counting the whole
+        // queue) where 4.22.16 asked isQueueFull and isBuildable - nothing happens
+        guard canCityBeChanged(city), controller.state.canAddToQueue(p, in: city) else { return }
         // Unciv addConstructionToQueue: a CreatesOneImprovement building is queued only once its tile is picked
-        if let imp = controller.state.improvementToCreate(p) {
+        if let imp = controller.state.improvementToCreate(p, civId: city.civId) {
             controller.cityPickTile = GameController.PickTileForImprovement(building: p, improvement: imp, isBuying: false, stat: "Gold")
+            controller.flash("Please select a tile for this building's [\(imp)]")   // startPickTileForCreatesOneImprovement's ToastPopup (CityScreen.kt:534)
             return
         }
         controller.cityPickTile = nil   // stopPickTileForCreatesOneImprovement
@@ -385,8 +477,11 @@ struct CityScreen: View {
 
     // MARK: - Unciv CityConstructionsTable + ConstructionInfoTable + BuyButtonFactory
 
+    /// Unciv highlightQueueEntry / highlightConstructionButton: a selected entry is marked by its fill alone - no seal,
+    /// no outline - in our own selection colour
+    static let highlightColor = Theme.gold.opacity(0.14)
     /// Unciv CityScreen.canCityBeChanged: our city, our turn, not a puppet
-    private func canCityBeChanged(_ city: City) -> Bool { controller.isMyTurn && city.civId == controller.state.playerId && !city.isPuppet }
+    private func canCityBeChanged(_ city: City) -> Bool { controller.isMyTurn && city.civId == controller.state.playerId && !controller.player.isSpectator && !city.isPuppet }
     /// Unciv City.getStatReserve (gold is the treasury)
     private func reserve(_ stat: String, city: City) -> Double {
         stat == "Gold" ? controller.state.player.gold : controller.state.statPurchaseReserve(stat, in: city)
@@ -402,35 +497,106 @@ struct CityScreen: View {
         Panel(padding: 6) {
             VStack(alignment: .leading, spacing: 4) {
                 if !queue.isEmpty { queueEntry(0, m: m, canChange: canChange) }
-                else if !city.convertProductionTo.isEmpty { perpetualQueueEntry(city, canChange: canChange) }
+                else if !city.convertProductionTo.isEmpty { perpetualQueueEntry(city, index: 0, canChange: canChange) }
                 else { Text(L("Pick a construction")).font(Theme.body).foregroundStyle(Theme.creamDim).padding(.vertical, 6) }
-                if queue.count > 1 {
-                    Divider2()
-                    Text(L("Construction queue")).font(Theme.heading(14)).foregroundStyle(Theme.gold)
-                    ForEach(1..<queue.count, id: \.self) { i in queueEntry(i, m: m, canChange: canChange) }
-                } else {
-                    Text(L("Construction queue")).font(Theme.small).foregroundStyle(Theme.creamDim)
+                // Unciv updateConstructionQueue: the "Construction queue" ExpanderTab is always there (it keeps the lists below in
+                // place), its header icon only with two entries or more; open, it lists entries 1... - the perpetual one a
+                // non-empty queue ends with too; closed, updateQueuePreview
+                let trailingPerpetual = !queue.isEmpty && !city.convertProductionTo.isEmpty
+                let size = queue.count + (city.convertProductionTo.isEmpty ? 0 : 1)   // constructionQueue.size
+                Divider2()
+                Button { queueOpen.toggle() } label: {
+                    HStack(spacing: 6) {
+                        if queueOpen { Text(L("Construction queue")).font(Theme.heading(14)).foregroundStyle(Theme.gold) }
+                        else { queuePreview(m, size: size) }
+                        Spacer(minLength: 0)
+                        if size >= 2 {   // isHeaderIconVisible = queue.size >= 2
+                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.creamDim)
+                                .rotationEffect(.degrees(queueOpen ? 90 : 0))
+                        }
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.uncivPlain)
+                if queueOpen {
+                    if queue.count > 1 { ForEach(1..<queue.count, id: \.self) { i in queueEntry(i, m: m, canChange: canChange) } }
+                    if trailingPerpetual { perpetualQueueEntry(city, index: queue.count, canChange: canChange) }
                 }
             }
         }
+        queueButtons(m, size: size(of: m), canChange: canChange)
         // Unciv updateAvailableConstructions: Units, Buildings, Wonders, National Wonders, Other, Disabled - a puppet has them too
         // (only isSpying hides the table); canCityBeChanged takes away its + buttons and context menus
+        // Unciv addCategory: each an ExpanderTab (persistenceID "CityConstruction.<title>") that starts open - closed only on a
+        // cramped portrait screen, which ours (landscape only) never is - and "Disabled" closed (startsOutOpened = false)
         ForEach(m.sections, id: \.title) { section in
-            SectionTitle(L(section.title))
-            Panel(padding: 6) { lazyStack(alignment: .center, spacing: 0) { ForEach(section.entries, id: \.0) { e in constructionRow(e.0, rejection: e.1, m: m, canChange: canChange) } } }
+            CityExpander(id: "CityConstruction.\(section.title)", toggleKey: Self.constructionCategoryKeys[section.title], keysLive: cityKeysLive) { SectionTitle(L(section.title)) } content: {
+                Panel(padding: 6) { lazyStack(alignment: .center, spacing: 0) { ForEach(section.entries, id: \.0) { e in constructionRow(e.0, rejection: e.1, m: m, canChange: canChange) } } }
+            }
         }
         let otherPerpetuals = m.otherPerpetuals
         if !otherPerpetuals.isEmpty {
-            SectionTitle(L("Other"))
-            Panel(padding: 6) { lazyStack(alignment: .center, spacing: 0) { ForEach(otherPerpetuals, id: \.self) { name in perpetualRow(name, m: m, canChange: canChange) } } }
+            CityExpander(id: "CityConstruction.Other", toggleKey: "Other Constructions", keysLive: cityKeysLive) { SectionTitle(L("Other")) } content: {
+                Panel(padding: 6) { lazyStack(alignment: .center, spacing: 0) { ForEach(otherPerpetuals, id: \.self) { name in perpetualRow(name, m: m, canChange: canChange) } } }
+            }
         }
         let blacklisted = m.blacklisted, disabledPerpetuals = m.disabledPerpetuals
         if !blacklisted.isEmpty || !disabledPerpetuals.isEmpty {
-            SectionTitle(L("Disabled"))
-            Panel(padding: 6) {
-                lazyStack(alignment: .center, spacing: 0) {
-                    ForEach(blacklisted, id: \.0) { e in constructionRow(e.0, rejection: e.1, m: m, canChange: canChange) }
-                    ForEach(disabledPerpetuals, id: \.self) { name in perpetualRow(name, m: m, canChange: canChange) }
+            CityExpander(id: "CityConstruction.Disabled", startsOutOpened: false, toggleKey: "Disabled Constructions", keysLive: cityKeysLive) { SectionTitle(L("Disabled")) } content: {
+                Panel(padding: 6) {
+                    lazyStack(alignment: .center, spacing: 0) {
+                        ForEach(blacklisted, id: \.0) { e in constructionRow(e.0, rejection: e.1, m: m, canChange: canChange) }
+                        ForEach(disabledPerpetuals, id: \.self) { name in perpetualRow(name, m: m, canChange: canChange) }
+                    }
+                }
+            }
+        }
+    }
+
+    /// constructionQueue.size: the queue, with the perpetual construction the city falls back on as its last entry
+    private func size(of m: CityScreenModel) -> Int { m.queue.count + (m.city.convertProductionTo.isEmpty ? 0 : 1) }
+    /// Unciv updateQueuePreview, the closed expander's header: "Queue empty" for 0-1 entries, "Queue" for 2-4, nothing
+    /// beyond; entries 1-3 as portraits (a tap selects that entry - selectConstruction, selectedQueueEntry - without
+    /// toggling the expander), and at entry 4 "(+{n})" for the rest
+    @ViewBuilder private func queuePreview(_ m: CityScreenModel, size: Int) -> some View {
+        let title = size <= 1 ? L("Queue empty") : size <= 4 ? L("Queue") : ""
+        HStack(spacing: 6) {
+            if !title.isEmpty { Text(title).font(Theme.heading(14)).foregroundStyle(Theme.gold) }
+            ForEach(Array(1..<max(1, min(size, 4))), id: \.self) { i in
+                let perpetual = i >= m.queue.count
+                Button {
+                    if perpetual { selectPerpetual(m.city.convertProductionTo, queueEntry: i) }
+                    else { selectedPerpetual = nil; selectedConstruction = m.queue[i]; selectedQueueEntry = i }
+                } label: {
+                    Group {
+                        if perpetual { PerpetualIcon(name: m.city.convertProductionTo, size: 22) } else { icon(for: m.queue[i], size: 22) }
+                    }
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(selectedQueueEntry == i ? Theme.gold.opacity(0.3) : Color.black.opacity(0.25)))
+                    .overlay(Circle().stroke(selectedQueueEntry == i ? Theme.gold : Theme.hairline, lineWidth: 1))
+                }.buttonStyle(.uncivPlain)
+            }
+            if size > 4 { Text("(+\(Translations.shared.numberTr(size - 4)))").font(Theme.body).foregroundStyle(Theme.cream) }
+        }
+    }
+    /// Unciv updateButtons' row under the queue (our buy buttons stand in ConstructionInfoTable): with a queue entry selected
+    /// and two entries or more, raise (not the first; canCityBeChanged) and lower (not the last), and - while the expander is
+    /// closed and the entry is 1-4 - its remove button. Only while the state can change (a puppet without
+    /// MayBuyConstructionsInPuppets has none either).
+    @ViewBuilder private func queueButtons(_ m: CityScreenModel, size: Int, canChange: Bool) -> some View {
+        let sel = selectedQueueEntry
+        if controller.isMyTurn && !controller.player.isSpectator && m.city.civId == controller.state.playerId && !m.city.isPuppet,
+           sel >= 0 && sel < size && size > 1 {
+            let isPerpetual = sel >= m.queue.count   // ours keeps the perpetual entry last: it does not move
+            HStack(spacing: 14) {
+                Spacer(minLength: 0)
+                Button { moveQueueEntry(sel, up: true) } label: { Image(systemName: "arrow.up.circle").font(.system(size: 22)).foregroundStyle(Theme.gold) }
+                    .buttonStyle(.uncivPlain).disabled(!(canChange && sel > 0) || isPerpetual).opacity(canChange && sel > 0 && !isPerpetual ? 1 : 0.35)
+                Button { moveQueueEntry(sel, up: false) } label: { Image(systemName: "arrow.down.circle").font(.system(size: 22)).foregroundStyle(Theme.gold) }
+                    .buttonStyle(.uncivPlain).disabled(!(sel != size - 1 && canChange) || isPerpetual || sel == m.queue.count - 1).opacity(sel != size - 1 && canChange && !isPerpetual && sel != m.queue.count - 1 ? 1 : 0.35)
+                if canChange && !queueOpen && (1...4).contains(sel) {
+                    Button {
+                        if isPerpetual { selectedPerpetual = nil }
+                        removeQueueEntry(sel, city: m.city)
+                    } label: { Image(systemName: "xmark.circle").font(.system(size: 22)).foregroundStyle(.red) }.buttonStyle(.uncivPlain).padding(.leading, 10)
                 }
             }
         }
@@ -442,63 +608,113 @@ struct CityScreen: View {
     private func queueEntry(_ index: Int, m: CityScreenModel, canChange: Bool) -> some View {
         let p = m.queue[index], info = m.queueEntry(index)
         return HStack(spacing: 8) {
+            // getQueueEntry: getProgressBar for the first copy of its kind, an empty cell otherwise - minWidth 5 either way
+            // (CityConstructionsTable.kt:431)
+            Group {
+                if m.queue.firstIndex(of: p) == index, let f = m.progress(p) { VerticalProgressBar(fraction: f) } else { Color.clear }
+            }.frame(width: 5, height: 30)
             icon(for: p)
             VStack(alignment: .leading, spacing: 1) {
-                Text(L(p.name)).font(Theme.body)
-                if let cost = info.costLine { Text(cost).font(Theme.small).foregroundStyle(Theme.creamDim) }
-                ForEach(info.consumes, id: \.self) { line in Text(line).font(Theme.small).foregroundStyle(Theme.cream) }
+                Text(verbatim: L(p.name)).font(Theme.body)
+                if let cost = info.costLine { InlineIcons.text(cost, size: 10).font(Theme.small).foregroundStyle(Theme.creamDim) }
+                ForEach(info.consumes, id: \.self) { line in InlineIcons.text(line, size: 10).font(Theme.small).foregroundStyle(Theme.cream) }
             }
             Spacer()
             if canChange {
-                if index > 0 { Button { moveQueueEntry(index, up: true) } label: { Image(systemName: "arrow.up.circle").foregroundStyle(Theme.gold) }.buttonStyle(.plain) }
-                if index != m.queue.count - 1 { Button { moveQueueEntry(index, up: false) } label: { Image(systemName: "arrow.down.circle").foregroundStyle(Theme.gold) }.buttonStyle(.plain) }
-                Button { removeQueueEntry(index, city: m.city) } label: { Image(systemName: "xmark.circle").foregroundStyle(.red) }.buttonStyle(.plain)
+                // getQueueEntry: the raise / lower buttons only while the queue expander is open; remove always
+                if queueOpen {
+                    if index > 0 { Button { moveQueueEntry(index, up: true) } label: { Image(systemName: "arrow.up.circle").foregroundStyle(Theme.gold) }.buttonStyle(.uncivPlain) }
+                    if index != m.queue.count - 1 { Button { moveQueueEntry(index, up: false) } label: { Image(systemName: "arrow.down.circle").foregroundStyle(Theme.gold) }.buttonStyle(.uncivPlain) }
+                }
+                Button { removeQueueEntry(index, city: m.city) } label: { Image(systemName: "xmark.circle").foregroundStyle(.red) }.buttonStyle(.uncivPlain)
             }
         }
         .padding(4)
-        .background(RoundedRectangle(cornerRadius: 6).fill(selectedQueueEntry == index ? Theme.gold.opacity(0.14) : Color.clear))
+        .background(RoundedRectangle(cornerRadius: 6).fill(selectedQueueEntry == index ? Self.highlightColor : Color.clear))
         .contentShape(Rectangle())
         .onTapGesture { selectedQueueEntry = index; selectedConstruction = p }
         .onLongPressGesture(minimumDuration: UserSettings.longPressSeconds) {
             guard canChange else { return }
             selectedQueueEntry = index; selectedConstruction = p; constructionMenu = p
         }
+        .longPressIndicator(canChange)   // table.addContextMenu once canCityBeChanged (its indicator)
     }
-    /// A perpetual current construction (Science / Gold ... or Idle's "Nothing") is queue entry 0 too: its name and ∞. Its
-    /// remove button is getRemoveFromQueueButton - removeFromQueue(0, false) leaves the emptied queue Idle; a long press
-    /// opens CityScreenConstructionMenu for it while the city can be changed.
-    private func perpetualQueueEntry(_ city: City, canChange: Bool) -> some View {
+    /// A perpetual construction (Science / Gold ... or Idle's "Nothing") in the queue - entry 0 when it is all the city builds,
+    /// the last entry after the others otherwise: its name and ∞. Its remove button is getRemoveFromQueueButton (removing
+    /// entry 0 leaves the emptied queue Idle); a tap selects it (CityConstructionsTable `selectedQueueEntry = constructionQueueIndex`),
+    /// a long press opens CityScreenConstructionMenu for it while the city can be changed.
+    private func perpetualQueueEntry(_ city: City, index: Int, canChange: Bool) -> some View {
         let stat = city.convertProductionTo
         return HStack(spacing: 8) {
-            Text(CityScreenModel.statGlyph[stat] ?? "").font(.system(size: 20)).frame(width: 28)
+            Color.clear.frame(width: 5, height: 30)   // getQueueEntry's progress cell: a perpetual's getProgressBar is empty
+            PerpetualIcon(name: stat, size: 24).frame(width: 28)
             Text(L(stat) + "\n∞").font(Theme.body)
             Spacer()
-            if canChange { Button { controller.clearCurrentProduction(); selectedConstruction = nil; selectedQueueEntry = -1 } label: { Image(systemName: "xmark.circle").foregroundStyle(.red) }.buttonStyle(.plain) }
+            if canChange {
+                Button {
+                    // the trailing entry: removeFromCombinedQueue(index: queue.count); then, as for any entry, the next one (or the
+                    // new last one) is selected (getRemoveFromQueueButton)
+                    selectedPerpetual = nil
+                    removeQueueEntry(index, city: city)
+                } label: { Image(systemName: "xmark.circle").foregroundStyle(.red) }.buttonStyle(.uncivPlain)
+            }
         }
         .padding(4)
+        .background(RoundedRectangle(cornerRadius: 6).fill(selectedQueueEntry == index && selectedPerpetual == stat ? Self.highlightColor : Color.clear))
         .contentShape(Rectangle())
+        .onTapGesture { selectPerpetual(stat, queueEntry: index) }
         .onLongPressGesture(minimumDuration: UserSettings.longPressSeconds) {
             guard canChange else { return }
-            selectedConstruction = nil; selectedQueueEntry = -1; perpetualMenu = stat
+            selectPerpetual(stat, queueEntry: index); perpetualMenu = stat
+        }
+        .longPressIndicator(canChange)   // table.addContextMenu once canCityBeChanged (its indicator)
+    }
+    /// Unciv CityScreen.selectConstruction for a PerpetualConstruction: the one selection there is, the tile and its picking dropped
+    private func selectPerpetual(_ name: String, queueEntry: Int) {
+        selectedConstruction = nil; selectedPerpetual = name; selectedQueueEntry = queueEntry
+        controller.cityTile = nil; controller.cityPickTile = nil
+    }
+    /// Unciv ConstructionInfoTable for a PerpetualConstruction: its name with getProductionTooltip, its description (the
+    /// conversion rate filled in, or Idle's), and no buy buttons (BuyButtonFactory gives a perpetual none)
+    private func perpetualPanel(_ name: String, m: CityScreenModel) -> some View {
+        Panel(padding: Theme.stage(10)) {   // ConstructionInfoTable: pad(10f)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    // ConstructionInfoTable: getConstructionPortrait(construction.name, 50f).pad(5f) (Theme.stage)
+                    PerpetualIcon(name: name, size: Theme.stage(50)).padding(Theme.stage(5))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L(name)).font(Theme.heading(15)).foregroundStyle(Theme.gold)
+                        let detail = m.perpetualDetail(name)
+                        if !detail.isEmpty { InlineIcons.text(detail, size: 12).font(Theme.caption).foregroundStyle(Theme.cream) }
+                    }
+                    Spacer()
+                }
+                InlineIcons.text(m.perpetualDescription(name), size: 12).font(Theme.caption).foregroundStyle(Theme.cream).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
     /// Unciv getConstructionButton for a PerpetualConstruction: "Produce [name]" and getProductionTooltip (the production
     /// over the conversion rate per turn; nothing for Idle), the OtherIcons/New button while cannotAddConstructionToQueue
     /// does not hold (a full queue, or this perpetual already queued); a tap queues it
     private func perpetualRow(_ name: String, m: CityScreenModel, canChange: Bool) -> some View {
-        let city = m.city
         let canQueue = canChange && m.canAddPerpetual(name)
+        // Unciv getConstructionButton: a tap selects the perpetual (its info panel, the highlight), a tap on the selected
+        // one queues it (addConstructionToQueue, while it can be added); the + button selects and queues
         return ThemedRow(title: L("Produce [\(name)]"), detail: m.perpetualDetail(name),
-                         selected: city.currentProduction == nil && city.convertProductionTo == name,
+                         selected: selectedQueueEntry < 0 && selectedPerpetual == name,
                          // addContextMenu once canCityBeChanged: CityScreenConstructionMenu for the perpetual
-                         onLongPress: canChange ? { selectedConstruction = nil; selectedQueueEntry = -1; perpetualMenu = name } : nil,
-                         action: { selectedConstruction = nil; selectedQueueEntry = -1; if canChange { controller.setProductionConversion(name) } }) {
-            Text(CityScreenModel.statGlyph[name] ?? "").font(.system(size: 20))
+                         onLongPress: canChange ? { selectPerpetual(name, queueEntry: -1); perpetualMenu = name } : nil,
+                         selectedTint: Self.highlightColor,
+                         action: {
+                             if selectedPerpetual == name && selectedQueueEntry < 0 { if canQueue { controller.setProductionConversion(name) } } else { selectPerpetual(name, queueEntry: -1) }
+                         }) {
+            PerpetualIcon(name: name, size: 24)
         } trailing: {
             if canQueue {
-                Button { selectedConstruction = nil; selectedQueueEntry = -1; controller.setProductionConversion(name) } label: { Image(systemName: "plus.circle.fill").font(.system(size: 22)).foregroundStyle(Theme.cream) }.buttonStyle(.plain)
+                Button { selectPerpetual(name, queueEntry: -1); controller.setProductionConversion(name) } label: { RoundGlyph(systemName: "plus", size: 24) }.buttonStyle(.uncivPlain)
             }
         }
+        .longPressIndicator(canChange)   // addContextMenu once canCityBeChanged (its indicator)
     }
     /// Unciv getMovePriorityButton: the moved entry becomes the selected one
     private func moveQueueEntry(_ index: Int, up: Bool) {
@@ -523,75 +739,127 @@ struct CityScreen: View {
     /// rejection reason in red, and the OtherIcons/New button when it can be queued. First click selects, the second queues.
     private func constructionRow(_ p: Production, rejection: ConstructionRejection?, m: CityScreenModel, canChange: Bool) -> some View {
         let city = m.city
-        return ThemedRow(title: L(p.name), detail: m.rowDetail(p, rejection: rejection), selected: selectedQueueEntry < 0 && selectedConstruction == p,
+        return ThemedRow(title: m.nameWithStatIcons(p), detail: m.rowDetail(p, rejection: rejection), selected: selectedQueueEntry < 0 && selectedConstruction == p,
                          onLongPress: canChange ? { selectedQueueEntry = -1; selectedConstruction = p; constructionMenu = p } : nil,
                          titleColor: rejection == nil ? nil : .red,   // Unciv: the name in red while a rejection applies
+                         selectedTint: Self.highlightColor,
+                         footer: m.rejectionLine(rejection),
+                         progress: m.progress(p),   // getProgressBar before the portrait (CityConstructionsTable.kt:517)
+                         detailRedLine: m.rowNeedsInRed(p, rejection: rejection),
                          // pickConstructionButton.onClick: the selected construction (a queue entry's too) is queued, another one
                          // selected; the queue selection is dropped either way
                          action: { if selectedConstruction == p { addToQueueFromList(p, city: city) } else { selectedConstruction = p }; selectedQueueEntry = -1 }) {
             icon(for: p).opacity(rejection == nil ? 1 : 0.5)
         } trailing: {
             if m.canAddToQueue(p) && canChange {
-                Button { selectedQueueEntry = -1; selectedConstruction = p; addToQueueFromList(p, city: city) } label: { Image(systemName: "plus.circle.fill").font(.system(size: 22)).foregroundStyle(Theme.cream) }.buttonStyle(.plain)
+                Button { selectedQueueEntry = -1; selectedConstruction = p; addToQueueFromList(p, city: city) } label: { RoundGlyph(systemName: "plus", size: 24) }.buttonStyle(.uncivPlain)
             }
         }
+        .longPressIndicator(canChange)   // pickConstructionButton.addContextMenu once canCityBeChanged (its indicator)
     }
 
     /// Unciv ConstructionInfoTable + BuyButtonFactory.getBuyButtons
     private func selectedPanel(_ sel: Production, m: CityScreenModel, canChange: Bool) -> some View {
-        let city = m.city, s = controller.state, info = m.selected(sel)
-        return Panel(padding: 8) {
+        let city = m.city, s = controller.state, info = FontRulesetIcons.showing { m.selected(sel) }   // ConstructionInfoTable: the description with tr()'s icons
+        // ConstructionInfoTable.updateSelectedConstructionTable: the table's pad(10f), the portrait
+        // getConstructionPortrait(name, 50f).pad(5f) (ConstructionInfoTable.kt:65-74, Theme.stage)
+        return Panel(padding: Theme.stage(10)) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Button { controller.civilopediaEntry = pediaLink(sel); controller.showCivilopedia = true } label: { icon(for: sel) }.buttonStyle(.plain)
+                    Button { controller.civilopediaEntry = pediaLink(sel); controller.showCivilopedia = true } label: { icon(for: sel, size: Theme.stage(50)) }.buttonStyle(.uncivPlain)
+                        .padding(Theme.stage(5))
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(L(sel.name)).font(Theme.heading(15)).foregroundStyle(Theme.gold)
-                        if let cost = info.costLine { Text(cost).font(Theme.caption).foregroundStyle(Theme.cream) }
+                        Text(verbatim: L(sel.name)).font(Theme.heading(15)).foregroundStyle(Theme.gold)
+                        if let cost = info.costLine { InlineIcons.text(cost, size: 12).font(Theme.caption).foregroundStyle(Theme.cream) }
                     }
                     Spacer()
                 }
-                Text(info.description).font(Theme.caption).foregroundStyle(Theme.cream).fixedSize(horizontal: false, vertical: true)
+                InlineIcons.text(info.description, size: 12).font(Theme.caption).foregroundStyle(Theme.cream).fixedSize(horizontal: false, vertical: true)
+                showMissingCitiesButtons(sel, city: city, s: s)
                 if case .building(let b) = sel, city.buildings.contains(b) {
                     // ConstructionInfoTable.showSellButton: "{Sell} N ¤" for a sellable building, enabled when it is not free,
                     // not in a puppet, the city can be changed and nothing was sold this turn (god mode ignores that)
                     if let sell = info.sell {
-                        Button(sell.text) { Audio.shared.play("coin"); sellCandidate = b }
+                        Button { Audio.shared.play("coin"); sellCandidate = b } label: { InlineIcons.text(sell.text, size: 12) }
                             .buttonStyle(ThemedButtonStyle(compact: true)).disabled(!(sell.enabled && canChange))
+                            .frame(maxWidth: .infinity)   // add(sellBuildingButton).colspan(2).center()
                     }
                 }
                 // ConstructionInfoTable: the buy buttons for a puppet too - isConstructionPurchaseAllowed disables them there
                 // ("allow puppets, since isConstructionPurchaseAllowed handles that")
                 else {
-                    HStack(spacing: 8) { ForEach(info.buy, id: \.stat) { b in buyButton(sel, b, city: city, s: s) } }
-                }
-                // BuyButtonFactory: the priced buy buttons' tooltip when isConstructionPurchaseBlockedByUnit
-                if info.blockedByUnit {
-                    Text(L("Move unit out of city first")).font(Theme.small).foregroundStyle(Theme.danger)
+                    // each buy button in a row of its own, centred (add(button).padTop(5).colspan(2).center().row(), Theme.stage)
+                    VStack(spacing: Theme.stage(5)) { ForEach(info.buy, id: \.stat) { b in buyButton(sel, b, city: city, s: s, blockedByUnit: info.blockedByUnit) } }.frame(maxWidth: .infinity)
                 }
                 if case .unit(let un) = sel, info.useDefaultPromotions != nil {
                     Toggle(L("Use default promotions"), isOn: Binding(get: { city.useDefaultPromotions.contains(un) }, set: { controller.setCityUseDefaultPromotions(un, $0) }))
                         .font(Theme.small).tint(Theme.gold).disabled(!canChange)
+                        .fixedSize().frame(maxWidth: .infinity)   // the CheckBox colspan(2).center()
                 }
             }
         }
     }
 
+    /// Unciv 4.22.15 ConstructionInfoTable.tryAddShowMissingCities (beaea33df): for each "Requires a [X] in all [filter]
+    /// cities" rejection, a small button under the description - "Show [city]" opens that city's screen when one city is
+    /// missing it, "Show cities missing requirements" otherwise. Unciv first asks `"require" in description` of the
+    /// translated description, a shortcut that in English only lets a building through (its "[X] required:" line);
+    /// here the building test stands for it, in every language.
+    @ViewBuilder
+    private func showMissingCitiesButtons(_ sel: Production, city: City, s: GameState) -> some View {
+        if case .building(let name) = sel, let def = s.rs.buildings[name] {
+            let rejections = s.buildingRejections(def, city: city).filter { $0.type == "RequiresBuildingInAllCities" && $0.requiredBuilding != nil && !$0.missingCities.isEmpty }
+            ForEach(Array(rejections.enumerated()), id: \.offset) { _, r in
+                let missing = r.missingCities.compactMap { s.city($0) }
+                Group {
+                    if missing.count == 1 {
+                        Button(L("Show [\(missing[0].name)]")) { jumpToCity(missing[0].id) }
+                    } else {
+                        Button(L("Show cities missing requirements")) { notifyMissingCities(missing, required: r.requiredBuilding ?? "", construction: name) }
+                    }
+                }
+                .buttonStyle(ThemedButtonStyle(compact: true))
+                .padding(.top, Theme.stage(5)).frame(maxWidth: .infinity)   // add(button).padTop(5f).colspan(2).center()
+            }
+        }
+    }
+    /// Unciv ConstructionInfoTable.jumpToCity: `game.replaceCurrentScreen { CityScreen(otherCityView) }`
+    private func jumpToCity(_ cityId: Int) {
+        controller.selectedCityId = cityId; controller.cityTile = nil; controller.state.cityScreenOpened(cityId); controller.refresh(full: false)
+    }
+    /// Unciv ConstructionInfoTable.notifyMissingCities: a one-time notification "[n] cities need a [X] to allow construction
+    /// of [Y]" (NotificationIcon.City, a LocationAction over the cities), then GUI.resetToWorldScreen() and the
+    /// notification executed from its first location
+    private func notifyMissingCities(_ missing: [City], required: String, construction: String) {
+        let item = NotificationItem(index: -1, text: "[\(missing.count)] cities need a [\(required)] to allow construction of [\(construction)]",
+                                    meta: NotificationMeta(category: .General, icons: ["OtherIcons/Cities"], actions: missing.map { .location($0.coord) }))
+        controller.reopenAfterPush = nil; controller.overviewReturn = nil
+        controller.showCity = false; controller.selectedCityId = nil; controller.cityTile = nil
+        controller.showOneTimeNotification(item, inList: false)
+    }
+
     /// Unciv BuyButtonFactory.getBuyButton: shown when it can be bought with the stat ("Buy cost glyph"); a lone disabled
     /// "Buy" when nothing can buy it at all; enabled by canChangeState && isConstructionPurchaseAllowed (reserve included).
+    /// BuyButtonFactory.kt:74-76: a priced button whose purchase isConstructionPurchaseBlockedByUnit gets the tooltip "Move unit
+    /// out of city first" with `always = false`, which UncivTooltip.addTooltip (UncivTooltip.kt:253) adds only while a hardware
+    /// keyboard is there (GUI.keyboardAvailable): a hover tooltip on the button, nothing at all on a touch-only device. Ours
+    /// wrote it as a red line under the buttons whatever the device.
     @ViewBuilder
-    private func buyButton(_ p: Production, _ b: CityScreenModel.BuyButton, city: City, s: GameState) -> some View {
+    private func buyButton(_ p: Production, _ b: CityScreenModel.BuyButton, city: City, s: GameState, blockedByUnit: Bool) -> some View {
         if let cost = b.cost {
             let enabled = controller.isMyTurn && city.civId == s.playerId && b.allowed
-            Button("\(L("Buy")) \(cost)\(CityScreenModel.statGlyph[b.stat] ?? "")") {
+            let button = Button {
                 // Unciv BuyButtonFactory.buyButtonOnClick: a CreatesOneImprovement building picked from the list asks for its tile first
-                if let imp = s.improvementToCreate(p), selectedQueueEntry < 0 {
+                if let imp = s.improvementToCreate(p, civId: city.civId), selectedQueueEntry < 0 {
                     controller.cityPickTile = GameController.PickTileForImprovement(building: p, improvement: imp, isBuying: true, stat: b.stat)
+                    controller.flash("Please select a tile for this building's [\(imp)]")   // CityScreen.kt:534
                     return
                 }
                 purchasePrompt = PurchasePrompt(text: buyPromptText(p, stat: b.stat, cost: cost, city: city), action: { purchase(p, stat: b.stat, city: city) })
-            }
+            } label: { InlineIcons.text("\(L("Buy")) \(cost)\(CityScreenModel.statGlyph[b.stat] ?? "")", size: 12) }
             .buttonStyle(ThemedButtonStyle(filled: true, compact: true))
             .disabled(!enabled)
+            if blockedByUnit && GCKeyboard.coalesced != nil { button.help(L("Move unit out of city first")) } else { button }
         } else {
             Button(L("Buy")) {}.buttonStyle(ThemedButtonStyle(compact: true)).disabled(true)
         }
@@ -631,6 +899,19 @@ struct CityScreen: View {
     }
 }
 
+/// Unciv ParticleEffectMapFireworks on the city screen: MapScene.fireworks() bursting in a transparent scene of its own
+private struct CityFireworks: View {
+    @State private var scene: SKScene = {
+        let sc = SKScene(size: CGSize(width: 120, height: 120))
+        sc.backgroundColor = .clear; sc.scaleMode = .aspectFit; sc.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        sc.addChild(MapScene.fireworks())
+        return sc
+    }()
+    var body: some View {
+        SpriteView(scene: scene, options: [.allowsTransparency]).allowsHitTesting(false)
+    }
+}
+
 struct TechScreen: View {
     @ObservedObject var controller: GameController
     @State private var selectedTech: String? = nil   // Unciv TechPickerScreen.selectedTech
@@ -648,29 +929,42 @@ struct TechScreen: View {
         ThemedSheet(freeTechPick ? L("Pick a free tech") : L("Pick a tech"), subtitle: nil, scrolls: false, onClose: { controller.showTech = false }) {
             // Unciv PickerPane: the tree's scrollPane takes the screen and centres on the technology (centerOnTechnology),
             // the bottomTable under it holds the description (at most maxBottomTableHeight, scrolling) and the right-side button
-            TechTreeView(controller: controller, selectedTech: selectedTech, tempTechsToResearch: tempTechsToResearch,
-                         onSelect: { selectTechnology($0, queue: false) }, onQueue: { selectTechnology($0, queue: true) }, onConfirm: { tryExit() })   // Unciv: `techButton.onDoubleClick(UncivSound.Paper) { tryExit() }`, whatever the right-side button says
+            TechTreeView(controller: controller, selectedTech: selectedTech, tempTechsToResearch: tempTechsToResearch, freeTechPick: freeTechPick,
+                         onSelect: { selectTechnology($0, queue: false) }, onQueue: { selectTechnology($0, queue: true) }, onConfirm: { tryExit() })
+                .guideTarget("tech.tree")   // FirstGameGuide   // Unciv: `techButton.onDoubleClick(UncivSound.Paper) { tryExit() }`, whatever the right-side button says
             Spacer(minLength: 0)   // the bottomTable stays at the bottom when the tree is shorter than the room
             Panel(padding: 8) {
                 HStack(alignment: .bottom, spacing: 10) {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 4) {
                             if let name = selectedTech, let t = s.rs.techs[name] {
-                                HStack { ArtIcon(name: t.name, folder: "TechIcons", fallback: "book.fill", size: 28); Text(L(t.name)).font(Theme.heading(15)).foregroundStyle(Theme.gold); Spacer(); Text(L(t.era)).font(Theme.small).foregroundStyle(Theme.creamDim) }
-                                // Unciv TechPickerScreen.descriptionLabel: tech.getDescription(civInfo)
-                                Text(ObjectDescriptions.techDescription(t, civId: civ.id, s: s)).font(Theme.small).fixedSize(horizontal: false, vertical: true)
+                                // Unciv TechPickerScreen.descriptionLabel: tech.getDescription(civInfo) alone, no icon / name / era header
+                                InlineIcons.text(FontRulesetIcons.showing { ObjectDescriptions.techDescription(t, civId: civ.id, s: s) }, size: 10).font(Theme.small).fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        // Unciv TechPickerScreen: `descriptionLabel.onActivation { if (selectedTech != null)
+                        // openCivilopedia(selectedTech!!.makeLink()) }` (KeyboardBinding.Civilopedia too), TechPickerScreen.kt:87-91
+                        .contentShape(Rectangle())
+                        .onTapGesture { openCivilopedia() }
                     }
                     .frame(height: 100)   // Unciv maxBottomTableHeight 150 on its stage, about 7 lines (here 6, on the virtual canvas); one height whatever is selected, so the tree keeps the box it was centred in
-                    Button(buttonText) { tryExit() }.buttonStyle(ThemedButtonStyle(filled: buttonEnabled, compact: true, multiline: true)).disabled(!buttonEnabled)
+                    // rightSideButton.setText(label.tr()): "Research [Pottery]" with the tech's icon (buttonText is tr()'d with them)
+                    Button { tryExit() } label: { InlineIcons.text(buttonText, size: 14) }.buttonStyle(ThemedButtonStyle(filled: buttonEnabled, compact: true, multiline: true)).buttonSound(.paper).disabled(!buttonEnabled)
+                        .guideTarget("tech.research")   // FirstGameGuide
                 }
             }
         }
+        .onChange(of: selectedTech, initial: true) { _, t in controller.guide?.techSelected = t != nil && buttonEnabled }   // FirstGameGuide
+        .onChange(of: buttonEnabled) { _, e in controller.guide?.techSelected = selectedTech != nil && e }
         .onAppear {
             guard !opened else { return }
             opened = true
+            if let r = controller.techPickerRestore {   // back from the Civilopedia: the picker as it was
+                controller.techPickerRestore = nil
+                selectedTech = r.selected; tempTechsToResearch = r.temp; freeTechPick = r.free; buttonText = r.buttonText; buttonEnabled = r.buttonEnabled
+                return
+            }
             freeTechPick = civ.freeTechs > 0
             tempTechsToResearch = (civ.currentTech.map { [$0] } ?? []) + civ.techQueue
             buttonText = freeTechPick ? L("Pick a free tech") : L("Pick a tech")
@@ -719,7 +1013,7 @@ extension TechScreen {
         selectedTech = name
         if freeTechPick {
             if s.researchableTechs(for: civ).contains(where: { $0.name == name }) {
-                buttonText = L("Pick [\(name)] as free tech") + "\n" + techProgressLabel([name], civ: civ); buttonEnabled = true
+                buttonText = FontRulesetIcons.showing { L("Pick [\(name)] as free tech") } + "\n" + techProgressLabel([name], civ: civ); buttonEnabled = controller.isMyTurn   // PickerPane.pick: `if (GUI.isMyTurn()) enable()`
             } else { buttonText = L("Pick a free tech"); buttonEnabled = false }
             return
         }
@@ -733,7 +1027,7 @@ extension TechScreen {
         let pathToTech = s.requiredTechsToDestination(civNow, name)
         for required in pathToTech {
             if let u = s.unavailableUnique(civNow, required) {
-                buttonText = L(u.text); buttonEnabled = false; return
+                buttonText = FontRulesetIcons.showing { L(u.text) }; buttonEnabled = false; return
             }
         }
         if queue {
@@ -742,8 +1036,16 @@ extension TechScreen {
             tempTechsToResearch = pathToTech.map { $0.name }
         }
         if let first = tempTechsToResearch.first {
-            buttonText = L("Research [\(first)]") + "\n" + techProgressLabel(tempTechsToResearch, civ: civNow); buttonEnabled = true
+            buttonText = FontRulesetIcons.showing { L("Research [\(first)]") } + "\n" + techProgressLabel(tempTechsToResearch, civ: civNow); buttonEnabled = true
         } else { buttonText = L("Unavailable"); buttonEnabled = false }
+    }
+    /// The description's link: the Civilopedia pushed over the picker, which comes back as it was
+    func openCivilopedia() {
+        guard let t = selectedTech else { return }
+        let snap = GameController.TechPickerSnapshot(selected: selectedTech, temp: tempTechsToResearch, free: freeTechPick, buttonText: buttonText, buttonEnabled: buttonEnabled)
+        controller.openCivilopediaOverPicker("Technology/\(t)", close: { controller.showTech = false }) { [weak controller] in
+            controller?.techPickerRestore = snap; controller?.showTech = true
+        }
     }
     /// Unciv TechPickerScreen.tryExit. The paper sound belongs to the click that calls it (rightSideButton.onClick and
     /// techButton.onDoubleClick both carry UncivSound.Paper), so it plays even when a free pick is refused.
@@ -758,19 +1060,27 @@ private struct CityScreenPopups: ViewModifier {
     @ObservedObject var controller: GameController
     let city: City
     @Binding var sellCandidate: String?
-    var onSold: () -> Void = {}   // sellBuildingConfirmed: cityScreen.clearSelection()
+    var onSold: () -> Void = {}   // sellBuildingConfirmed: cityScreen.clearSelection(); a rename's OK too (actionOnClose: a new CityScreen, nothing selected)
     let era: EraDef?
+    /// Unciv CityScreen.init: `if (isWLTKday && settings.citySoundsVolume > 0) SoundPlayer.play(UncivSound("WLTK"))`
+    private func playWLTK() { if city.isCelebrating && Audio.shared.citySoundsVolume > 0 { Audio.shared.playBesideButton("WLTK") } }
     func body(content: Content) -> some View {
         let s = controller.state
         return content
-            .overlay { if controller.showRenameCity { RenamePopup(title: L("Please enter a new name for your city"), initial: city.name, onDone: { n in if let n { controller.renameCity(n) }; controller.showRenameCity = false }) } }
-            .sheet(isPresented: $controller.showDetailedStats) { DetailedStatsPopup(controller: controller, cityId: city.id).immersiveSystemUI() }
+            // CityRenamePopup (CityRenamePopup.kt:18-19): the translated name to start with, any text but "" accepted
+            .overlay { if controller.showRenameCity { RenamePopup(title: L("Please enter a new name for your city"), initial: L(city.name), validate: { $0 != "" }, onDone: { n in if let n { controller.renameCity(n); onSold() }; controller.showRenameCity = false }) } }
+            // on the stage like every popup of the city screen: an iPad's full-screen cover on the virtual canvas (stageSheet), so the
+            // popup is drawn at the UI Scale and not at the device's own size
+            .stageSheet(isPresented: $controller.showDetailedStats) { DetailedStatsPopup(controller: controller, cityId: city.id).immersiveSystemUI() }
             .overlay { if controller.showGPPBreakdown { GreatPersonPointsBreakdownPopup(controller: controller, cityId: city.id) } }
-            .onAppear { Audio.shared.startCityAmbience(era: era) }
+            .onAppear { Audio.shared.startCityAmbience(era: era); playWLTK() }
+            .onChange(of: city.id) { _, _ in playWLTK() }   // a new CityScreen for the next city (page, Move to city)
             .onDisappear { Audio.shared.stopCityAmbience() }
-            .confirmationDialog(L("Are you sure you want to sell this [\(sellCandidate ?? "")]?"), isPresented: Binding(get: { sellCandidate != nil }, set: { if !$0 { sellCandidate = nil } }), titleVisibility: .visible) {
-                if let b = sellCandidate { Button(L("Sell") + " \(s.goldForSellingBuilding(b)) 💰", role: .destructive) { controller.sellBuilding(b); sellCandidate = nil; onSold() } }
+            .confirmPopup(FontRulesetIcons.showing { L("Are you sure you want to sell this [\(sellCandidate ?? "")]?") },   // ConfirmPopup's question.toLabel(): tr() with its icons
+                          isPresented: Binding(get: { sellCandidate != nil }, set: { if !$0 { sellCandidate = nil } })) {
                 Button(L("Cancel"), role: .cancel) { sellCandidate = nil }
+                // ConfirmPopup(..., sellText): the confirm button carries the sell button's own "{Sell} N ¤" (ConstructionInfoTable.kt:152-158)
+                if let b = sellCandidate { Button(role: .destructive) { controller.sellBuilding(b); sellCandidate = nil; onSold() } label: { InlineIcons.text(L("Sell") + " \(s.goldForSellingBuilding(b)) 💰", size: 14) } }
             }
     }
 }
@@ -864,6 +1174,9 @@ struct ConstructionMenuView: View {
             }.frame(maxWidth: 380)
             .scaleEffect(shown ? 1 : 0.01).opacity(shown ? 1 : 0)
         }
+        // AnimatedMenuPopup: `keyShortcuts.add(KeyCharAndCode.BACK) { close() }` (AnimatedMenuPopup.kt:84) - the popup's own
+        // action, no activation and no sound
+        .modifier(ActivationKey(key: .escape, sound: .silent) { animatedClose() })
         .onAppear { withAnimation(.easeInOut(duration: 0.33)) { shown = true } }
     }
     private func item(_ title: String, _ action: @escaping () -> Void) -> some View {
@@ -916,6 +1229,7 @@ struct PerpetualConstructionMenuView: View {
                 }.frame(maxWidth: 380)
                 .scaleEffect(shown ? 1 : 0.01).opacity(shown ? 1 : 0)
             }
+            .modifier(ActivationKey(key: .escape, sound: .silent) { animatedClose() })   // AnimatedMenuPopup.kt:84, as above
             .onAppear { withAnimation(.easeInOut(duration: 0.33)) { shown = true } }
         }
     }
@@ -960,4 +1274,12 @@ extension GameState {
     func turnsToConstructionString(_ p: Production, in city: City, useStored: Bool = true) -> String {
         "\n" + turnsToConstructionLines(p, in: city, useStored: useStored).joined(separator: "\n")
     }
+}
+
+/// A perpetual construction's picture: Unciv's getConstructionPortrait gives OtherIcons/Convert<name> (ImageGetter.kt:277-278),
+/// Idle's "ConvertNothing" too - our own drawings of those names (tools/assets/icons.py `convert`)
+struct PerpetualIcon: View {
+    let name: String
+    var size: CGFloat
+    var body: some View { ArtIcon(name: "Convert" + name, folder: "OtherIcons", size: size) }
 }

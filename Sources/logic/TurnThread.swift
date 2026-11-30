@@ -10,8 +10,8 @@ import Foundation
 /// Ours is a thread of its own with the NextTurn thread's 8 MB stack (GameController.endTurn): an async function goes
 /// on after an `await` on a thread of Swift's concurrency pool, whose 512 KB stack the 30 September stack overflow's
 /// walk outgrew (automateUnitMoves → foundCity → addBuilding → triggerUniques on a 512 KB queue, its build configuration
-/// not recorded). In Release a whole turn on six sampled saves took under 256 KB,
-/// so the 8 MB is the NextTurn thread's margin, not a measured need.
+/// not recorded). In Release a whole turn on six sampled saves took under 256 KB (StackProbe,
+/// a measured run), so the 8 MB is the NextTurn thread's margin, not a measured need.
 enum TurnThread {
     static let stackSize = 8 << 20
 

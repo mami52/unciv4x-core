@@ -22,7 +22,7 @@ extension GameState {
         return Double(Stats.roundToInt(cost))
     }
 
-    /// Unciv Automation.rankTileForExpansion: lower is better (distance ×100, resources / wonders / yields / neighbours subtract, non-adjacent +1000).
+    /// Unciv CityExpansionManager.rankTileForExpansion (moved from Automation in 4.22.15, unchanged): lower is better (distance ×100, resources / wonders / yields / neighbours subtract, non-adjacent +1000).
     func rankTileForExpansion(_ c: HexCoord, city: City) -> Int {
         guard let tile = map[c], let civ = civ(city.civId) else { return Int.max }
         let distance = c.distance(to: city.coord)
@@ -126,6 +126,7 @@ extension GameState {
             // hasUniqueToCreateWaterImprovements is woken: `due = true; action = null`
             else if u.civId == civId && isSleeping(u) && (hasUniqueToBuildImprovements(u) || u.def.createsWaterImprovements), let ui = unitIndex(u.id) { units[ui].order = .none; units[ui].due = true }
         }
+        recordTakeOwnership(c)   // Unciv `tile.history.recordTakeOwnership(tile)`, the last step (CityExpansionManager.kt:210)
     }
 
     /// Unciv CityExpansionManager.nextTurn → addNewTileWithCulture.
@@ -151,14 +152,14 @@ extension GameState {
             // `city.tiles.withoutItem(tile.position)` still copies the set: the city's tiles move into the table their
             // size implies, a larger one left by an earlier withoutItem dropped
             cities[ci].tilesWithoutItem(c, walk: uncivTileWalk(cities[ci]))
-            removeCreatesOneImprovementMarker(at: c)
+            removeCreatesOneImprovementMarker(at: c, owningCityId: owningCity(c)?.id)
             updateOurTiles(civId)
             invalidateHappiness(civId)
             updateCityStats(cityId, reason: "CityExpansionManager.relinquishUnowned")
+            recordRelinquishOwnership(c)   // Unciv `tile.history.recordRelinquishOwnership(tile)` (CityExpansionManager.kt:172) has no guard either
             return
         }
         cities[ci].tilesWithoutItem(c, walk: uncivTileWalk(cities[ci]))   // Unciv `city.tiles = city.tiles.withoutItem(tile.position)`
-        cities[ci].lockedTiles.remove(c)
         // Unciv: `for (city in city.civ.cities) if (city.isWorked(tile)) { stopWorkingTile; autoAssignPopulation() }`
         // - any city of this civilization that worked the tile drops it and places the freed citizen again,
         // not only the city that owned it. The tile's owner is cleared only AFTER this loop, so it is still one of
@@ -170,7 +171,7 @@ extension GameState {
             stopWorkingTile(cityId: other.id, c)
             assignWorkers(cityId: other.id, onlyFreePopulation: true, why: "CityExpansionManager:10082")   // Unciv population.autoAssignPopulation()
         }
-        removeCreatesOneImprovementMarker(at: c)   // Unciv tile.improvementFunctions.removeCreatesOneImprovementMarker()
+        removeCreatesOneImprovementMarker(at: c, owningCityId: cityId)   // Unciv tile.improvementFunctions.removeCreatesOneImprovementMarker() - tile.owningCity is still this city
         // Unciv tile.setOwningCity(null): no owner, so Tile.getWorkingCity() is null whoever still lists the tile.
         map[c]?.ownerCivId = nil
         map[c]?.workingCityId = nil
@@ -181,16 +182,19 @@ extension GameState {
         updateOurTiles(civId)   // viewable tiles, then updateCivResources
         invalidateHappiness(civId)
         updateCityStats(cityId, reason: "CityExpansionManager:10665")
+        recordRelinquishOwnership(c)   // Unciv `tile.history.recordRelinquishOwnership(tile)`, the last step (CityExpansionManager.kt:172)
     }
 
-    /// Unciv TileImprovementFunctions.removeCreatesOneImprovementMarker: a tile that a
-    /// "Creates a [] improvement on a specific tile" construction had claimed loses that claim. Our marker is
-    /// the claiming city's `reservedImprovementTile` (Unciv keeps it on the tile as a negative-turn
-    /// improvementQueue entry), and TurnManager re-picks a tile for the construction next turn.
-    func removeCreatesOneImprovementMarker(at c: HexCoord) {
-        for i in cities.indices where cities[i].reservedImprovementTile == c {
-            cities[i].reservedImprovementTile = nil
-            cities[i].reservedImprovement = ""
+    /// Unciv TileImprovementFunctions.removeCreatesOneImprovementMarker (TileImprovementFunctions.kt:369-377): on a marked
+    /// tile the improvement queue is cleared and, with `removeConstruction` (the default), the tile's owning city drops one
+    /// queued building creating that improvement (CityConstructions.removeCreateOneImprovementConstruction). `owningCityId`
+    /// is Unciv's tile.owningCity where ours has already taken the tile out of the city's tiles (relinquishOwnership).
+    func removeCreatesOneImprovementMarker(at c: HexCoord, removeConstruction: Bool = true, owningCityId: Int? = nil) {
+        guard isMarkedForCreatesOneImprovement(c), var t = map[c], let inProgress = t.improvementInProgress else { return }
+        GameState.setImprovementQueue(&t, [])
+        map[c] = t
+        if removeConstruction, let cityId = owningCityId ?? owningCity(c)?.id {
+            removeCreateOneImprovementConstruction(cityId: cityId, inProgress)
         }
     }
 
@@ -214,14 +218,19 @@ extension GameState {
         }
     }
 
-    /// Unciv getRing: every unowned tile the owner has seen within `ring` of the centre - the rings are
-    /// cumulative, and unlike a single purchase this list is not limited to tiles next to our own.
-    func purchasableTiles(_ city: City, inRing ring: Int) -> [HexCoord] {
-        guard !city.isPuppet, !city.razing, city.resistanceTurns == 0 else { return [] }
+    /// Unciv CityScreenTileTable.TileBuyMenu: the explored tiles within `ring` of the centre, nearest first - the rings
+    /// are cumulative
+    private func exploredTilesInRing(_ city: City, _ ring: Int) -> [HexCoord] {
         let seen = civ(city.civId)?.explored ?? []
         return map.tilesWithin(city.coord, radius: ring)
-            .filter { map[$0]?.ownerCivId == nil && seen.contains($0) }
+            .filter { seen.contains($0) }
             .sorted { ($0.distance(to: city.coord), $0.q, $0.r) < ($1.distance(to: city.coord), $1.q, $1.r) }
+    }
+    /// Unciv 4.22.15 TileBuyMenu.getRing (0b0f47789): the explored tiles within `ring` this city can buy now
+    /// (`cityView.canBuyTile`: unowned, in its work range and next to one of its tiles) - 4.22.1 took every unowned one
+    func purchasableTiles(_ city: City, inRing ring: Int) -> [HexCoord] {
+        let buyable = Set(purchasableTiles(city))
+        return exploredTilesInRing(city, ring).filter { buyable.contains($0) }
     }
 
     /// Unciv getRingCost: each further tile in the batch is priced as though the ones before it were already claimed.
@@ -229,10 +238,16 @@ extension GameState {
         purchasableTiles(city, inRing: ring).enumerated().reduce(0) { $0 + tilePurchaseCost(city, tile: $1.element, extraTiles: $1.offset) }
     }
 
+    /// Unciv 4.22.15 TileBuyMenu.buyRing: `for (tileView in getRing(ring)) if (!tryBuyTile(tileView)) break` - getRing is a
+    /// lazy Sequence, so each tile's canBuyTile is asked when the loop reaches it, after the purchases before it: a tile
+    /// that a bought one made adjacent is bought too. The first refusal (here: gold short, where Unciv's buyTile throws)
+    /// ends the batch.
     func buyTilesInRing(cityId: Int, ring: Int) {
         guard let city = self.city(cityId) else { return }
-        // Unciv buyRing: `if (!tryBuyTile(tile)) break` - the first refusal ends the batch.
-        for c in purchasableTiles(city, inRing: ring) { guard buyTile(cityId: cityId, c) else { break } }
+        for c in exploredTilesInRing(city, ring) {
+            guard let now = self.city(cityId), purchasableTiles(now).contains(c) else { continue }
+            guard buyTile(cityId: cityId, c) else { break }
+        }
     }
 
     func buyTile(cityId: Int, _ c: HexCoord) -> Bool {

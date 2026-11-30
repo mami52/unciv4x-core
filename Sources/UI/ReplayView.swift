@@ -7,6 +7,9 @@ import SwiftUI
 /// Unciv VictoryScreenReplay + ReplayMap: the explored world redrawn from the tiles' ownership history, turn by turn.
 struct ReplayView: View {
     @ObservedObject var controller: GameController
+    /// Unciv VictoryScreenReplay.activated → restartTimer() from the slider's current value (VictoryScreenReplay.kt:84-98,
+    /// 125-131): coming back to the page carries on where it was; the slider starts at the first turn once per screen
+    var savedTurn: Binding<Double?> = .constant(nil)
     @State private var turn: Double = 0
     @State private var playing = false
     @State private var timer: Timer? = nil
@@ -18,14 +21,16 @@ struct ReplayView: View {
             HStack(spacing: 12) {
                 // Unciv VictoryScreenReplay.updateReplayTable: "year / turn.tr()" with gameInfo.turns' zero-based count, the top
                 // bar's number - the slider and the replayed map stay in our one-ahead turn
-                Button { turn = Double(first); restart() } label: { Text("\(yearText(s, Int(turn))) / \(Translations.shared.numberTr(Int(turn) - (s.turn - s.uncivTurns)))⏳").font(Theme.caption.bold()).foregroundStyle(Theme.gold) }.buttonStyle(.plain)
-                EpochsSlider(value: Binding(get: { turn }, set: { v in stop(); turn = v }), range: Double(first)...Double(max(first, last)), step: 1).frame(height: 24)
+                Button { turn = Double(first); restart() } label: { InlineIcons.text("\(yearText(s, Int(turn))) / \(Translations.shared.numberTr(Int(turn) - (s.turn - s.uncivTurns)))⏳", size: 12).font(Theme.caption.bold()).foregroundStyle(Theme.gold) }.buttonStyle(.uncivPlain)
+                // UncivSlider(firstTurn, finalTurn, 1f, sound = Silent, tipType = None): its "-" / "+" circles step a turn, and
+                // every change - drag or circle - is sliderChanged: the timer stops, the map shows that turn
+                UncivSliderView(value: Binding(get: { turn }, set: { v in stop(); turn = v }), range: Double(first)...Double(max(first, last)), step: 1, sound: nil)
                 Button { playing ? stop() : restart() } label: { Image(systemName: playing ? "pause.fill" : "forward.fill").font(.system(size: 16, weight: .bold)) }.buttonStyle(ThemedButtonStyle(compact: true))
             }
             ReplayMapView(controller: controller, turn: Int(turn))
         }
-        .onAppear { turn = Double(first); restart() }
-        .onDisappear { stop() }
+        .onAppear { turn = savedTurn.wrappedValue ?? Double(first); restart() }
+        .onDisappear { stop() }   // stop() keeps the turn for the page's next visit
     }
 
     private func yearText(_ s: GameState, _ t: Int) -> String {
@@ -42,7 +47,8 @@ struct ReplayView: View {
             turn += 1
         }
     }
-    private func stop() { timer?.invalidate(); timer = nil; playing = false }
+    /// Unciv resetTimer; the slider's value is what the page comes back to (savedTurn), kept here rather than on every tick
+    private func stop() { timer?.invalidate(); timer = nil; playing = false; savedTurn.wrappedValue = turn }
 }
 
 /// Unciv ReplayMap (IndependentMiniMap): hexes coloured by the historical owner, city circles for city centres, only the explored tiles.
@@ -52,7 +58,7 @@ struct ReplayMapView: View {
 
     var body: some View {
         let s = controller.state
-        let me = s.player
+        let me = controller.selectedCiv   // Unciv VictoryScreenReplay: ReplayMap(..., worldScreen.selectedGameView.civView.getCiv(), ...)
         // Unciv ReplayMap.includeTileFilter = tile.isExplored(viewingCiv), true everywhere only for a spectator: a finished
         // game or a defeated viewer adds no unexplored tile (a defeated single-player human already has the whole map
         // explored by revealMapWhenDefeated). calcTileSize frames the viewer's explored region.

@@ -15,6 +15,20 @@ struct Unique: Hashable, CustomStringConvertible {
     var sourceObjectName: String? = nil
     /// Unciv Unique.sourceObjectType: the kind of object it was declared on.
     var sourceObjectType: UniqueTarget? = nil
+    /// The text before withoutConditionals took the trigger conditional off: Unciv fires the unique itself, so its
+    /// `unique.text.hashCode()` - the seed of UniqueTriggerActivation's state-based random (UniqueTriggerActivation.kt:108),
+    /// an event's choice among them - is the full text. Left out of equality and hashing.
+    var originalText: String? = nil
+    /// The text Unciv's `unique.text` reads for this unique
+    var uncivText: String { originalText ?? text }
+
+    static func == (a: Unique, b: Unique) -> Bool {
+        a.text == b.text && a.pattern == b.pattern && a.params == b.params && a.conditionals == b.conditionals
+            && a.sourceObjectName == b.sourceObjectName && a.sourceObjectType == b.sourceObjectType
+    }
+    func hash(into h: inout Hasher) {
+        h.combine(text); h.combine(pattern); h.combine(params); h.combine(conditionals); h.combine(sourceObjectName); h.combine(sourceObjectType)
+    }
 
     var description: String { text }
 
@@ -32,7 +46,7 @@ struct Unique: Hashable, CustomStringConvertible {
         case nil: return ""
         // Unciv `UniqueTarget.Global -> GlobalUniques.getUniqueSourceDescription(this)`: Global alone - the ruleset's global
         // uniques are UniqueTarget.GlobalUniques (GlobalUniques.getUniqueTarget), which falls to `else -> sourceObjectType.name`
-        // and so reads "GlobalUniques" (the state dump's CTREE, a test game, turn 39: Adrianople's -50% production under
+        // and so reads "GlobalUniques" (SX dump's CTREE, scen3 medieval turn 39: Adrianople's -50% production under
         // "GlobalUniques > Global Uniques", ours under "Global Effect")
         case .global:
             // Unciv GlobalUniques.getUniqueSourceDescription
@@ -108,11 +122,15 @@ struct Unique: Hashable, CustomStringConvertible {
                 i = text.index(after: close)
             } else { out.append(text[i]); i = text.index(after: i) }
         }
-        return Unique(out.replacingOccurrences(of: "  ", with: " ").trimmingCharacters(in: .whitespaces))
+        var stripped = Unique(out.replacingOccurrences(of: "  ", with: " ").trimmingCharacters(in: .whitespaces))
+        stripped.originalText = originalText ?? text
+        return stripped
     }
     func param(_ i: Int) -> String { i < params.count ? params[i] : "" }
-    func int(_ i: Int) -> Int { Int(param(i).replacingOccurrences(of: "+", with: "")) ?? 0 }
-    func double(_ i: Int) -> Double { Double(param(i).replacingOccurrences(of: "+", with: "")) ?? 0 }
+    func int(_ i: Int) -> Int { Int(Unique.withoutPlus(param(i))) ?? 0 }
+    func double(_ i: Int) -> Double { Double(Unique.withoutPlus(param(i))) ?? 0 }
+    /// (the '+' signs taken out - without a Foundation call for the many numbers that carry none)
+    private static func withoutPlus(_ s: String) -> String { s.utf8.contains(UInt8(ascii: "+")) ? s.replacingOccurrences(of: "+", with: "") : s }
 
     /// Stats written as "+3 Culture" or "+1 Food, +2 Gold".
     static func parseStats(_ s: String) -> Stats? {
@@ -134,14 +152,28 @@ struct Unique: Hashable, CustomStringConvertible {
         }
         return any ? stats : nil
     }
-    var stats: Stats? { Unique.parseStats(param(0)) }
+    /// (Unciv's Unique.stats is a lazy val; ours is a value type read from two threads, so the parsed texts are kept
+    /// in one table behind a lock - a tile's stats read this for every matching unique of every tile)
+    var stats: Stats? {
+        let key = param(0)
+        os_unfair_lock_lock(Unique.statsLock); defer { os_unfair_lock_unlock(Unique.statsLock) }
+        if let hit = Unique.statsCache[key] { return hit }
+        let parsed = Unique.parseStats(key)
+        Unique.statsCache[key] = .some(parsed)
+        return parsed
+    }
+    private static let statsLock: os_unfair_lock_t = { let l = os_unfair_lock_t.allocate(capacity: 1); l.initialize(to: os_unfair_lock()); return l }()
+    nonisolated(unsafe) private static var statsCache: [String: Stats?] = [:]
 
     func conditional(_ pattern: String) -> Unique? { conditionals.first { $0.pattern == pattern } }
     func has(_ pattern: String) -> Bool { conditional(pattern) != nil }
 
     /// "[in capital]" / "[in all cities]" / "[in this city]" style scope, usually the last param.
     var scope: String {
-        params.last { $0.hasPrefix("in ") } ?? ""
+        // Unciv CityStats.updateFinalStatList (CityStats.kt:563-572) reads only params[0] of NullifiesStat - the
+        // cityFilter is never checked, so "Nullifies [Culture] [in capital]" takes the stat from every city.
+        if pattern == "Nullifies [] []" { return "" }
+        return params.last { $0.hasPrefix("in ") } ?? ""
     }
 }
 

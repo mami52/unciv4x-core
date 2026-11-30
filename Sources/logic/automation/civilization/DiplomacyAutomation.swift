@@ -9,19 +9,13 @@ import Foundation
 // and the parts of logic/trade/TradeEvaluation.kt the AI needs.
 
 extension GameState {
-    // MARK: - random per (civ, other, context, turn) like Unciv getRandom
-    /// Unciv `DiplomacyAutomation.getRandom`:
-    ///   `Random(hashOf(context.hashCode(), civInfo.civID.hashCode(), otherCiv.civID.hashCode(), gameInfo.turns))`
-    /// and the caller then takes `(1..10).random(rng)`, which is Kotlin's `nextInt(from, until)`.
-    /// This was a hash of our own invention, seeded from our integer civ ids - so every diplomatic roll came out
-    /// somewhere else than Unciv's, and whole decisions (an embassy offered, a pact proposed) simply never fired.
-    /// `civID` is the civ's name string; `turns` is Unciv's counter, one behind ours, as in `contextHash`.
-    func diplomacyRoll(_ civId: Int, _ other: Int, _ context: String, _ range: ClosedRange<Int>) -> Int {
-        let seed = hashOf(javaStringHash(context),
-                          civ(civId).map { javaStringHash($0.nation) } ?? 0,
-                          civ(other).map { javaStringHash($0.nation) } ?? 0,
-                          Int32(truncatingIfNeeded: turn - 1))
-        var rng = SeededRandom(kotlinSeed: seed)
+    // MARK: - the offers' dice
+    /// Unciv 4.22.15 `(1..10).random(rng)` with `rng = civInfo.getDiplomacyManager(otherCiv)!!.state
+    /// .stateBasedRandom("DiplomacyAutomation.offer...")` - DiplomacyManager.state is `GameContext(civInfo, otherCiv)`.
+    /// A fresh stream per other civ, one draw: Kotlin's `nextInt(from, until)`. Up to 4.22.1 the roll came from
+    /// `DiplomacyAutomation.getRandom` (`Random(hashOf(context, civID, otherCiv.civID, turns))`), which 4.22.15 dropped.
+    func diplomacyRoll(_ civId: Int, _ other: Int, _ caller: String, _ range: ClosedRange<Int>) -> Int {
+        var rng = stateBasedRandom(caller, civId: civId, otherCivId: other)
         return range.lowerBound + rng.nextInt(below: range.count)
     }
 
@@ -36,6 +30,10 @@ extension GameState {
             else { let t = evTradeRequestText(offer); let c = t.firstIndex(of: ":")!; ev(offer.to, "TREQ", String(t[..<c]), String(t[t.index(after: c)...])) }
         }
         if civ(offer.to)?.isPlayer == true { addAlert(offer.to, .TradeRequest, "\(offer.id)") }   // Unciv WorldScreen: one TradePopup per pending request
+        // A Declaration of Friendship to an AI is Unciv's `otherCiv.popupAlerts.add(PopupAlert(AlertType.DeclarationOfFriendship,
+        // civInfo.civID))` (DiplomacyAutomation.kt:46, MajorCivDiplomacyTable.kt:155): in its queue with its other alerts, in
+        // the order they came - the pending offer is what respondToPopupAlerts answers, the alert what the file writes
+        else if offer.isFriendshipRequest { addAlert(offer.to, .DeclarationOfFriendship, "\(offer.from)") }
     }
 
     /// Kotlin `Float.toInt()`: truncation, saturating, NaN -> 0.
@@ -209,11 +207,11 @@ extension GameState {
             canDeclareFriendship(civId, $0.id) && !hasFlag(civId, $0.id, "DeclinedDeclarationOfFriendship")
         }) { relationshipLevel($0.id, civId) }
         for other in civsThatWeCanDeclareFriendshipWith {
-            if ProcessInfo.processInfo.environment["DOFTRACE"] != nil {
-                print("DOFO t=\(turn) \(civ(civId)?.nation ?? "?")->\(other.nation) roll=\(diplomacyRoll(civId, other.id, "declaration of friendship", 1...10)) limit=\(2 * Float(p.scaledFocus(.diplomacy)))")
+            if ProcEnv["DOFTRACE"] != nil {
+                print("DOFO t=\(turn) \(civ(civId)?.nation ?? "?")->\(other.nation) roll=\(diplomacyRoll(civId, other.id, "DiplomacyAutomation.offerDeclarationOfFriendship", 1...10)) limit=\(2 * Float(p.scaledFocus(.diplomacy)))")
             }
             // Default setting is 2, this will be changed according to different civ.
-            if Float(diplomacyRoll(civId, other.id, "declaration of friendship", 1...10)) <= 2 * Float(p.scaledFocus(.diplomacy)) && wantsToSignDeclarationOfFriendship(civId, other.id) {
+            if Float(diplomacyRoll(civId, other.id, "DiplomacyAutomation.offerDeclarationOfFriendship", 1...10)) <= 2 * Float(p.scaledFocus(.diplomacy)) && wantsToSignDeclarationOfFriendship(civId, other.id) {
                 queueDeclarationOfFriendship(from: civId, to: other.id)
             }
         }
@@ -274,7 +272,7 @@ extension GameState {
         if !neighboringCivilizations(civId).contains(where: { $0 != other && (self.civ($0)?.isMajor ?? false) && relationshipLevel(civId, $0) < .favorable }) { motivation -= 20 }
         let beforeAttack = motivation
         motivation -= motivationToAttack(civId, other, atLeast: motivation / 2) * 2
-        if ProcessInfo.processInfo.environment["DOFTRACE"] != nil {
+        if ProcEnv["DOFTRACE"] != nil {
             print("DOFE t=\(turn) \(civ.nation)->\(o.nation) opinion=\(opinion(of: civId, toward: other)) threat=\(threatAssessment(civId, other)) friends=\(numOfFriends)/\(otherCivNumberOfFriends) known=\(knownCivs) all=\(allCivs) dead=\(deadCivs) wars=\(wars) neigh=\(neighboringCivilizations(civId).compactMap { self.civ($0)?.nation }) beforeAttack=\(beforeAttack) final=\(motivation)")
         }
         return motivation > 0
@@ -287,10 +285,10 @@ extension GameState {
         }) { relationshipLevel($0.id, civId) }
         for other in civsThatWeCanEstablishEmbassyWith {
             if epochsTradeDbg {
-                print("EMBE t=\(turn) \(civ(civId)?.nation ?? "?")->\(other.nation) roll=\(diplomacyRoll(civId, other.id, "embassy", 1...10)) wants=\(wantsToAcceptEmbassy(civId, other.id)) mutual=\(canEstablishEmbassy(other.id, with: civId)) gold=\(Int(civ(civId)?.gold ?? 0)) gpt=\(Int(netGoldPerTurn(civId)))")
+                print("EMBE t=\(turn) \(civ(civId)?.nation ?? "?")->\(other.nation) roll=\(diplomacyRoll(civId, other.id, "DiplomacyAutomation.offerToEstablishEmbassy", 1...10)) wants=\(wantsToAcceptEmbassy(civId, other.id)) mutual=\(canEstablishEmbassy(other.id, with: civId)) gold=\(Int(civ(civId)?.gold ?? 0)) gpt=\(Int(netGoldPerTurn(civId)))")
             }
             // Default setting is 3
-            if diplomacyRoll(civId, other.id, "embassy", 1...10) < 7 { continue }
+            if diplomacyRoll(civId, other.id, "DiplomacyAutomation.offerToEstablishEmbassy", 1...10) < 7 { continue }
             if wantsToAcceptEmbassy(civId, other.id) {
                 tradeLogicInit(civId, other.id)   // Unciv `TradeLogic(civInfo, otherCiv)`
                 var offer = TradeOffer(id: newId(), from: civId, to: other.id, turnCreated: turn)
@@ -334,14 +332,14 @@ extension GameState {
     }
     /// Unciv `civInfo.hasUnique(UniqueType.EnablesOpenBorders)` as the trade code reads it (from the techs).
     private func enablesOpenBorders(_ civId: Int) -> Bool {
-        civ(civId)?.techs.contains(where: { rs.techs[$0]?.uniqueObjects.contains(where: { $0.pattern == "Enables Open Borders agreements" }) == true }) ?? false
+        civEnablesOpenBorders(civId)   // Unciv DiplomacyAutomation.kt:173,183 hasUnique(EnablesOpenBorders)
     }
     /// Unciv DiplomacyAutomation.offerOpenBorders
     func offerOpenBorders(_ civId: Int) {
         if !enablesOpenBorders(civId) { return }
-        if ProcessInfo.processInfo.environment["OBTRACE"] != nil {
+        if ProcEnv["OBTRACE"] != nil {
             for o in knownCivs(civId) where o.isMajor {
-                print("OBO t=\(turn) \(civ(civId)?.nation ?? "?")->\(o.nation) war=\(areAtWar(civId, o.id)) can=\(canOpenBorders(civId, o.id))/\(canOpenBorders(o.id, civId)) open=\(hasOpenBorders(civId, in: o.id))/\(hasOpenBorders(o.id, in: civId)) declined=\(hasFlag(civId, o.id, "DeclinedOpenBorders")) roll=\(diplomacyRoll(civId, o.id, "open borders", 1...10)) pending=\(pendingOffers.contains(where: { $0.from == civId && $0.to == o.id && $0.give.openBorders }))")
+                print("OBO t=\(turn) \(civ(civId)?.nation ?? "?")->\(o.nation) war=\(areAtWar(civId, o.id)) can=\(canOpenBorders(civId, o.id))/\(canOpenBorders(o.id, civId)) open=\(hasOpenBorders(civId, in: o.id))/\(hasOpenBorders(o.id, in: civId)) declined=\(hasFlag(civId, o.id, "DeclinedOpenBorders")) roll=\(diplomacyRoll(civId, o.id, "DiplomacyAutomation.offerOpenBorders", 1...10)) pending=\(pendingOffers.contains(where: { $0.from == civId && $0.to == o.id && $0.give.openBorders }))")
             }
         }
         let civsThatWeCanOpenBordersWith = sortedDescendingStable(knownCivs(civId).filter { o in
@@ -353,8 +351,8 @@ extension GameState {
         }) { relationshipLevel($0.id, civId) }
         for other in civsThatWeCanOpenBordersWith {
             // Default setting is 3
-            if diplomacyRoll(civId, other.id, "open borders", 1...10) < 7 { continue }
-            if ProcessInfo.processInfo.environment["OBTRACE"] != nil {
+            if diplomacyRoll(civId, other.id, "DiplomacyAutomation.offerOpenBorders", 1...10) < 7 { continue }
+            if ProcEnv["OBTRACE"] != nil {
                 let theirCities = cities(of: other.id); let vis = visibleTiles(for: civId)
                 let friendsAtWar = diplomacyOrder(civId).contains(where: { relationshipLevel(civId, $0) >= .friend && (civ($0)?.isAtWar(with: other.id) ?? false) })
                 let atLeast = Float(opinion(of: civId, toward: other.id)) * Float(personality(of: civId).scaledFocus(.commerce)) / 2
@@ -371,7 +369,7 @@ extension GameState {
     func wantsToOpenBorders(_ civId: Int, _ other: Int) -> Bool {
         if hasFlag(civId, other, "DeclinedOpenBorders") { return false }
         if relationshipLevel(civId, other) < .favorable { return false }
-        if ProcessInfo.processInfo.environment["OBTRACE"] != nil {
+        if ProcEnv["OBTRACE"] != nil {
             let fr: [String] = knownCivs(civId).map { c in "\(c.nation):\(relationshipLevel(civId, c.id)):war=\(c.isAtWar(with: other))/\(areAtWar(c.id, other))" }
             print("OBT t=\(turn) \(civ(civId)?.nation ?? "?")->\(civ(other)?.nation ?? "?") \(fr.joined(separator: ","))")
             for c in knownCivs(civId) where c.isMajor {
@@ -415,7 +413,7 @@ extension GameState {
         }
         for other in civsThatWeCanSignDefensivePactWith {
             // Default setting is 3, this will be changed according to different civ.
-            if Float(diplomacyRoll(civId, other.id, "defensive pact", 1...10)) <= 7 * Float(p.inverseScaledFocus(.loyal)) { continue }
+            if Float(diplomacyRoll(civId, other.id, "DiplomacyAutomation.offerDefensivePact", 1...10)) <= 7 * Float(p.inverseScaledFocus(.loyal)) { continue }
             if wantsToSignDefensivePact(civId, other.id) {
                 tradeLogicInit(civId, other.id)   // Unciv `TradeLogic(civInfo, otherCiv)`
                 var offer = TradeOffer(id: newId(), from: civId, to: other.id, turnCreated: turn); offer.give.defensivePact = true; offer.want.defensivePact = true
@@ -529,7 +527,8 @@ extension GameState {
     func evaluateBuyCost(_ side: TradeSide, civId: Int, partner: Int, offer: TradeOffer) -> Int {
         var v = 0
         v += side.gold
-        v += side.goldPerTurn * speed.dealDuration * 4 / 5
+        // `offer.amount * offer.duration * 4/5`: what civId gets, at the request's own duration (TradeOffer.shortened)
+        v += side.goldPerTurn * offer.offerDuration(civId == offer.to ? "give" : "want", "Gold per turn", start: speed.dealDuration) * 4 / 5
         if side.embassy { v += Int(30 * speed.goldCostModifier) }
         if side.openBorders { v += 100 }
         if side.peace { v += evaluatePeaceCostForThem(civId, partner) }
@@ -563,7 +562,7 @@ extension GameState {
                 v += 50 * min(willing, amount)
             }
         }
-        // Unciv evaluateBuyCost Stockpiled_Resource: kural setinin AI alış fiyatı, yoksa bizim için değersiz
+        // Unciv evaluateBuyCost Stockpiled_Resource: the ruleset's AI buy price, worthless to us without one
         for (r, n) in side.stockpiles where n > 0 {
             guard let def = rs.resources[r] else { continue }
             v += def.uniqueObjects.filter({ ($0.pattern == "AI will buy at [] Gold" || $0.pattern == "AI will buy at []") }).map({ $0.int(0) }).min() ?? 0
@@ -590,7 +589,7 @@ extension GameState {
     func evaluateSellCost(_ side: TradeSide, civId: Int, partner: Int, offer: TradeOffer) -> Int {
         var v = 0
         v += side.gold
-        v += side.goldPerTurn * speed.dealDuration * 4 / 5
+        v += side.goldPerTurn * offer.offerDuration(civId == offer.to ? "want" : "give", "Gold per turn", start: speed.dealDuration) * 4 / 5
         let rel = relationshipLevel(civId, partner)
         if side.embassy { v += Int(Double(rel <= .enemy ? 300 : rel <= .competitor ? 60 : 30) * speed.goldCostModifier) }
         if side.openBorders {
@@ -627,7 +626,7 @@ extension GameState {
                 for numberOfResource in (left - amount + 1)...left { v += numberOfResource > 5 ? 100 : (6 - numberOfResource) * 100 }
             }
         }
-        // Unciv evaluateSellCost Stockpiled_Resource: AI satış fiyatı yoksa asla elden çıkarmayız
+        // Unciv evaluateSellCost Stockpiled_Resource: without an AI sell price it is never given away
         for (r, n) in side.stockpiles where n > 0 {
             guard let def = rs.resources[r] else { continue }
             guard let lowest = def.uniqueObjects.filter({ ($0.pattern == "AI will sell at [] Gold" || $0.pattern == "AI will sell at []") }).map({ $0.int(0) }).min() else { return Int.max / 4 }
@@ -745,7 +744,7 @@ extension GameState {
         }
         guard (self.civ(civId)?.gold ?? 0) >= 500, !known.isEmpty else { return }
         let valued = known.filter { ally(of: $0.id) != civId }.map { ($0, valueCityStateAlliance(civId, $0.id, includeQuests: true)) }.max { $0.1 < $1.1 }
-        if ProcessInfo.processInfo.environment["CSGIFT"] != nil {
+        if ProcEnv["CSGIFT"] != nil {
             let parts: [String] = known.map { cs in "\(cs.nation):ally=\(ally(of: cs.id).flatMap { self.civ($0)?.nation } ?? "-"):inf=\(influence(of: civId, with: cs.id)):value=\(valueCityStateAlliance(civId, cs.id, includeQuests: true))" }
             print("CSGIFTE t=\(turn) \(civ.nation) gold=\(Int(self.civ(civId)?.gold ?? 0)) " + parts.joined(separator: " "))
         }
@@ -850,7 +849,7 @@ extension GameState {
             return Unique(next).pattern == "Add all [] in capital"
         }
         guard partsAreNext else { return }
-        for res in spaceResources.sorted() {   // Swift Set sirasi surec basina rastgele; Unciv sabit bir HashSet uzerinde yurur
+        for res in spaceResources.sorted() {   // A Swift Set's order is random per process; Unciv walks a fixed HashSet
             if (resourceCounts(civId)[res] ?? 0) >= 2 { continue }
             if let victim = units(of: civId).filter({ $0.def.requiredResource == res && !$0.def.isSpaceshipPart }).min(by: { unitForceEvaluation($0) < unitForceEvaluation($1) }) { disband(unitId: victim.id) }
             for city in cities(of: civId) where !city.hasSoldBuildingThisTurn {

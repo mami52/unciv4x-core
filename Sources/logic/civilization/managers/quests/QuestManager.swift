@@ -12,7 +12,7 @@ extension GameState {
     private func giveQuestReward(_ q: Quest, _ cs: Civilization) {
         guard let a = q.assigneeId else { return }
         let influence = questDef(q.name)?.influence ?? 40
-        if ProcessInfo.processInfo.environment["INFL"] != nil { print("QUESTE t=\(uncivTurns) \(cs.nation)->\(civ(a)?.nation ?? "?") \(q.name) target=\(q.target ?? "-") start=\(q.startTurn) end=\(q.endTurn) +\(influence)") }
+        if ProcEnv["INFL"] != nil { print("QUESTE t=\(uncivTurns) \(cs.nation)->\(civ(a)?.nation ?? "?") \(q.name) target=\(q.target ?? "-") start=\(q.startTurn) end=\(q.endTurn) +\(influence)") }
         addInfluence(cityState: cs.id, major: a, influence)
         if influence > 0 { notify(a, "[\(cs.nation)] rewarded you with [\(Int(influence))] influence for completing the [\(q.name)] quest.", category: .Diplomacy, icons: [cs.nation, "Quest"], actions: capital(of: cs.id).map { [.location($0.coord)] } ?? []) }   // addQuestNotification: LocationAction(the city-state's capital)
         invalidateHappiness(a)
@@ -29,7 +29,31 @@ extension GameState {
         else { notify(a, "The [\(q.name)] quest for [\(cs.nation)] has ended. It was won by [\(winners.compactMap { $0.assigneeId.flatMap { civ($0)?.nation }.map { "{\($0)}" } }.joined(separator: ", "))].", category: .Diplomacy, icons: [cs.nation, "Quest"], coord: capital(of: cs.id)?.coord) }
     }
 
-    private func assignQuest(_ def: QuestDef, _ csId: Int, _ assignees: [Civilization]) {
+    /// Unciv tryStartNewIndividualQuests' `for ((challengerName, countdown) in individualQuestCountdown)` (QuestManager.kt:257):
+    /// the HashMap's walk keyed by civ name - bucket by bucket, in a bucket the order the majors were put in
+    /// (individualQuestCountdownOrder) - in the table the game's last clone gave it (QuestManager.clone's putAll, :77;
+    /// GameState.uncivMapTables), the walk the Unciv file writes too. Ours walked the civ list's order in a table of 16, also
+    /// after a clone had sized it 8 for up to six majors.
+    func individualQuestCountdownWalk(_ ci: Int) -> [Int] {
+        let c = civs[ci]
+        var idByName: [String: Int] = [:]
+        for id in c.individualQuestCountdown.keys { if let n = civ(id)?.nation { idByName[n] = id } }
+        let names = civNamesInPutOrder(c.individualQuestCountdownOrder, c.individualQuestCountdown.keys)
+        let walk = UncivSave.cloneAwareWalk(names, uncivMapTables["civ:\(c.nation)/questManager/individualQuestCountdown"], keepsOrder: true)
+        return walk.compactMap { idByName[$0] }
+    }
+    /// The names of `ids`' civs in the order a HashMap keyed by civ name got them (`order`, javaInsertionOrder) - a civ the
+    /// order lacks (a save from before it was kept) first, in the civ list's order, the one Unciv's own puts mostly take
+    /// (QuestManager.individualQuestCountdown, Civilization.proximity)
+    func civNamesInPutOrder(_ order: [Int], _ ids: some Sequence<Int>) -> [String] {
+        let present = Set(ids)
+        var seen = Set<Int>(), known: [String] = []
+        for id in order where present.contains(id) && seen.insert(id).inserted { if let n = civ(id)?.nation { known.append(n) } }
+        return civs.filter { present.contains($0.id) && !seen.contains($0.id) }.map(\.nation) + known
+    }
+
+    /// (Unciv 5.0.1, f096e3278: assignNewQuest is no longer private - the dev console's `civ addquest` calls it)
+    func assignQuest(_ def: QuestDef, _ csId: Int, _ assignees: [Civilization]) {
         guard let ci = civIndex(csId) else { return }
         for m in assignees {
             guard let data = questData(def, civs[ci], m) else { continue }
@@ -91,14 +115,7 @@ extension GameState {
                 civs[ci].quests.removeAll { $0.name == name }
             }
             // handleIndividualQuests
-            let current = civs[ci]
-            var remove: Set<Int> = []
-            for q in current.quests where !isGlobalQuest(q) {
-                guard let a = q.assigneeId, let m = civ(a), canAssignQuest(current, to: m) else { remove.insert(q.id); continue }
-                if isQuestComplete(q, current) { giveQuestReward(q, current); remove.insert(q.id) }
-                else if isQuestObsolete(q, current) || (q.endTurn > 0 && turn >= q.endTurn) { notifyQuestExpired(q, current); remove.insert(q.id) }
-            }
-            civs[ci].quests.removeAll { remove.contains($0.id) }
+            handleIndividualQuests(cityStateIndex: ci)
             // tryStartNewGlobalQuest
             let forGlobal = civs[ci]
             if forGlobal.globalQuestCountdown == 0 && !forGlobal.quests.contains(where: { isGlobalQuest($0) }) {
@@ -113,19 +130,38 @@ extension GameState {
                 }
             }
             // tryStartNewIndividualQuests (at most 2 individual quests per major)
-            // Unciv HashMap<String, Int> keyed by civ name: bucket order, then insertion order (seeded in civ-list order)
-            let cdKeys = Array(civs[ci].individualQuestCountdown.keys)
-            var cdCapacity = 16
-            while cdKeys.count > cdCapacity * 3 / 4 { cdCapacity <<= 1 }
-            let cdOrder = cdKeys.map { ($0, javaBucket(civ($0)?.nation ?? "", capacity: cdCapacity), civIndex($0) ?? Int.max) }
-                .sorted { ($0.1, $0.2) < ($1.1, $1.2) }.map { $0.0 }
-            for challengerId in cdOrder where civs[ci].individualQuestCountdown[challengerId] == 0 {
+            for challengerId in individualQuestCountdownWalk(ci) where civs[ci].individualQuestCountdown[challengerId] == 0 {
                 let cs = civs[ci]
                 guard let m = civ(challengerId), cs.quests.filter({ $0.assigneeId == challengerId && !isGlobalQuest($0) }).count < 2 else { continue }
                 if let def = randomWeightedQuest(rs.quests.filter { !$0.isGlobal && isQuestValid($0, cs, m) }, cs, challenger: m.id) { assignQuest(def, cs.id, [m]) }
             }
             tryBarbarianInvasion(cityState: civs[ci])
             tryEndWarWithMajorQuests(cityState: civs[ci].id)   // Unciv QuestManager.endTurn ends with tryEndWarWithMajorQuests
+        }
+    }
+
+    /// Unciv QuestManager.handleIndividualQuests: `assignedQuests.removeAll { it.isIndividual() && handleIndividualQuest(it) }`
+    /// for the city-state at `ci`. Called from endTurn and - Unciv 5.0.1 (78f4b2744) - for every alive city-state
+    /// when a great person is born (greatPersonBornQuests).
+    func handleIndividualQuests(cityStateIndex ci: Int) {
+        let current = civs[ci]
+        var remove: Set<Int> = []
+        for q in current.quests where !isGlobalQuest(q) {
+            guard let a = q.assigneeId, let m = civ(a), canAssignQuest(current, to: m) else { remove.insert(q.id); continue }
+            if isQuestComplete(q, current) { giveQuestReward(q, current); remove.insert(q.id) }
+            else if isQuestObsolete(q, current) || (q.endTurn > 0 && turn >= q.endTurn) { notifyQuestExpired(q, current); remove.insert(q.id) }
+        }
+        civs[ci].quests.removeAll { remove.contains($0.id) }
+    }
+
+    /// Unciv 5.0.1 (78f4b2744) UnitManager.addUnit, after "A [unit] has been born in [city]!":
+    /// `civInfo.gameInfo.getAliveCityStates().forEach { it.questManager.handleIndividualQuests() }` - maybe there is an
+    /// "acquire great person" quest active. Until 4.22.18 Unciv ran the unit OWNER's quest manager, which for a major
+    /// civ holds no quests, so the quest only completed at the city-state's next endTurn.
+    func greatPersonBornQuests() {
+        for cs in cityStates {
+            guard let ci = civIndex(cs.id) else { continue }
+            handleIndividualQuests(cityStateIndex: ci)
         }
     }
 
@@ -239,16 +275,19 @@ extension GameState {
         }
     }
 
-    /// unitsToKillForCiv's keys as Unciv's HashMap<String, Int> walks them: bucket by bucket (javaHashMapOrder, the capacity
-    /// of the map's size since the Next Turn clone's `putAll` rebuilds it), and within a bucket in the order the keys were put
-    /// (`put` appends to the bucket's chain; putAll copies in walk order, so a clone keeps it). A key the put order lacks
-    /// (a save of ours from before it was kept) goes after, by id.
+    /// unitsToKillForCiv's keys as Unciv's HashMap<String, Int> walks them: bucket by bucket, and within a bucket in the order
+    /// the keys were put (`put` appends to the bucket's chain; putAll copies in walk order, so a clone keeps it) - in the table
+    /// the Next Turn clone's `putAll` (QuestManager.kt:79) sized for it (GameState.uncivMapTables; ours walked a table of 16
+    /// there too), the walk the Unciv file writes. A key the put order lacks (a save of ours from before it was kept) goes
+    /// first, by name, as the export writes it.
     func unitsToKillHashOrder(_ c: Civilization) -> [Int] {
-        let keys = c.unitsToKillForCiv.keys
-        let put = c.unitsToKillPutOrder.filter { keys.contains($0) }
-        let ordered = put + keys.filter { !put.contains($0) }.sorted()
-        let byName = Dictionary(ordered.compactMap { id in civ(id).map { ($0.nation, id) } }, uniquingKeysWith: { a, _ in a })
-        return javaHashMapOrder(ordered.compactMap { civ($0)?.nation }).compactMap { byName[$0] }
+        var idByName: [String: Int] = [:]
+        for id in c.unitsToKillForCiv.keys { if let n = civ(id)?.nation { idByName[n] = id } }
+        let present = Set(c.unitsToKillForCiv.keys)
+        var seen = Set<Int>(), known: [String] = []
+        for id in c.unitsToKillPutOrder where present.contains(id) && seen.insert(id).inserted { if let n = civ(id)?.nation { known.append(n) } }
+        let rest = present.subtracting(seen).compactMap { civ($0)?.nation }.sorted()
+        return UncivSave.cloneAwareWalk(rest + known, uncivMapTables["civ:\(c.nation)/questManager/unitsToKillForCiv"], keepsOrder: true).compactMap { idByName[$0] }
     }
 
     /// militaryUnitKilledBy: credit the killer; the quest completes with +100 influence.

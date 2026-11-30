@@ -24,6 +24,7 @@ extension GameState {
             let here = units(at: cu.coord)
             if !here.contains(where: { $0.isMilitary && !$0.def.isAir && $0.id != unitId }), let victim = here.first(where: { $0.isCivilian && $0.civId != cu.civId }), areAtWar(cu.civId, victim.civId) {
                 captureCivilianUnit(.unit(unitId), .unit(victim.id))
+                supersededUnitIds = []
             }
         }
         grantTerrainPromotions(unitId: unitId)
@@ -51,8 +52,11 @@ extension GameState {
     func clearEncampment(unitId: Int, at c: HexCoord) {
         guard let unit = unit(unitId) else { return }
         onCampCleared(at: c, by: unit.civId)
-        map[c]?.improvement = nil
-        for cs in cityStates { handleObsoleteQuests(cityState: cs.id) }   // Unciv clearEncampment → tile.removeImprovement() → handleObsoleteGlobalQuests
+        // Unciv clearEncampment: `tile.removeImprovement()` - setImprovement(null), whose updateVisibility takes the camp off
+        // the lastSeenImprovement of every major civ that sees the tile now, and which obsoletes the ClearBarbarianCamp
+        // quests. (The field was cleared directly here, so a human watching another civ clear a camp kept the camp on
+        // its fog map until its own next view update: the 5.0.1 klon reference, turn 15, France beside Greece's warrior.)
+        removeImprovement(at: c)
         var goldGained = Float(difficulty(for: unit.civId).clearBarbarianCampReward)
         goldGained += Float(recruitFromEncampment(civId: unit.civId, at: c))
         goldGained *= Float(speed.goldCostModifier)
@@ -78,19 +82,14 @@ extension GameState {
         var candidates: [RuinDef] = []
         for r in possible { for _ in 0..<r.weight { candidates.append(r) } }
         // Unciv RuinsManager: `Random(triggeringUnit.getTile().position.toVector2().hashCode())`
-        // — Random(Int), libGDX Vector2 hash'i (HexCoord hash'i DEGIL)
+        // - Random(Int), libGDX's Vector2 hash (NOT the HexCoord hash)
         var rng = SeededRandom(kotlinSeed: uncivPositionVector2Hash(unit.coord))
         for pick in rng.shuffled(candidates) {
             let uniques = pick.uniqueObjects.filter { $0.pattern != "Unavailable" && $0.pattern != "Only available" && conditionalsHold($0, ctx) }
             // Unciv: `triggerUnique(unique, triggeringUnit, notification = possibleReward.notification, triggerNotificationText =
             // "from the ruins")` - a reward with an empty notification (the stash of gold) announces "{Gained [..]}{ }{from the ruins}"
             guard triggerUniques(uniques, civId: unit.civId, cityId: nil, unitId: unitId, notification: pick.notification, triggerText: "from the ruins") else { continue }
-            // (the world screen's turn runs on a background thread: the sound is played on the main one, as Unciv's
-            // SoundPlayer posts to the GL thread)
-            if !isAIOrAutoPlaying(unit.civId), let snd = pick.uniqueObjects.first(where: { $0.pattern == "Play [] sound" }) {
-                let name = snd.param(0)
-                DispatchQueue.main.async { Audio.shared.play(name) }
-            }
+            // (a reward's "Play [] sound" plays from triggerUniques, as Unciv's PlaySound trigger does)
             civs[ci].lastRuinRewards = [last.count > 1 ? last[1] : "", pick.name]
             break
         }
@@ -230,8 +229,20 @@ extension GameState {
         if unit(unitId) == nil {
             notify(u.civId, "An enemy [\(improvementName)] has destroyed our [\(u.name)]", category: .War, icons: [improvementName, "Death", u.name], actions: acts)
             if let owner = map[citadelTile]?.ownerCivId { notify(owner, "Your [\(improvementName)] has destroyed an enemy [\(u.name)]", category: .War, icons: [improvementName, "Death", u.name], actions: acts) }
+            // Unciv then calls `unit.destroy()` on the unit takeDamage has already destroyed (health 0): MapUnit.destroy runs
+            // a second time - its attacks join the civ's attacksSinceTurnStart again, UNIT_DIE is printed again and the
+            // civ's view is updated again (human sweep g6 / g7, Polynesia's Artillery at turn 180)
+            let dead = battleGraveyard[unitId] ?? u
+            if let ci = civIndex(dead.civId) {
+                civs[ci].attacksSinceTurnStart += dead.attacksSinceTurnStart.map { HistoricalAttackMemory(attackingUnit: dead.name, source: dead.coord, target: $0) }
+            }
+            if GameState.evlogOn { evUnitDie(dead) }
+            updateExploration(for: dead.civId)
         } else {
-            notify(u.civId, "An enemy [\(improvementName)] has attacked our [\(u.name)]", category: .War, icons: [improvementName, "War", u.name], actions: acts)
+            // Unciv 4.22.14/4.22.15 (d61c99de5, 3d3337538): the damage, with its minus, on the notice - and the citadel's owner
+            // hears of it too
+            notify(u.civId, "An enemy [\(improvementName)] has attacked our [\(u.name)] ([-\(damage)] HP)", category: .War, icons: [improvementName, "War", u.name], actions: acts)
+            if let owner = map[citadelTile]?.ownerCivId { notify(owner, "Your [\(improvementName)] has attacked an enemy [\(u.name)] ([-\(damage)] HP)", category: .War, icons: [improvementName, "War", u.name], actions: acts) }
         }
     }
 

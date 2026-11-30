@@ -255,6 +255,9 @@ final class NotificationsUIScrollView: UIScrollView {
         guard touchable, bounds.contains(point), let rows else { return false }
         let visible = CGPoint(x: point.x - bounds.minX, y: point.y - bounds.minY)
         if covers.contains(where: { $0.contains(visible) }) { return false }
+        // only the band the mask leaves drawn: where the band's top comes from a view that does not run across the pane (the
+        // tutorial task reaching in at its left), the strip beside that view would otherwise hand an entry nobody sees the touch
+        if visible.y < coveredTop || visible.y > bounds.height - coveredBottom { return false }
         let p = CGPoint(x: point.x - rows.frame.minX, y: point.y - rows.frame.minY)
         return touchAreas.areas.contains { $0.rect.contains(p) }
     }

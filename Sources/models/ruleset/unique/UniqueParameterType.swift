@@ -25,10 +25,14 @@ extension GameState {
         case "in all coastal cities", "Coastal": return map.isAdjacentToCoast(city.coord)   // Unciv City.isCoastal: centerTile.isAdjacentToCoast()
         case "in [Holy] cities", "in Holy cities", "in holy cities", "Holy": return city.isHolyCity
         case "in all cities with a world wonder": return city.buildings.contains { rs.buildings[$0]?.isWonder == true }
-        case "in all cities connected to capital": return city.isCapital || city.connectedToCapital
+        // Unciv City.kt:602 isConnectedToCapital(): membership of citiesConnectedToCapitalToMediums alone (the capital is in it as
+        // the finder's Start) - a clone never is (City.kt:237). A city that has just been given the Palace is not, until the
+        // next updateCitiesConnectedToCapital starts from it: long t_270, Truro's Meritocracy happiness while Dublin still held
+        // its own Palace (Civilization.moveCapitalTo, Civilization.kt:1237-1255).
+        case "in all cities connected to capital": return city.id != hypotheticalCityId && cityIsConnectedToCapital(city)
         case "in all cities with a garrison", "Garrisoned": return units(at: city.coord).contains { $0.isMilitary && $0.def.isLand && $0.civId == city.civId }
         case "in all cities in which the majority religion is a major religion": return religionIsMajor(majorityReligion(of: city))
-        case "in all cities in which the majority religion is an enhanced religion": return (majorityReligion(of: city).flatMap { religionOwner($0) }?.religionEnhanced) ?? false
+        case "in all cities in which the majority religion is an enhanced religion": return (majorityReligion(of: city).flatMap { religionOwner($0) }?.religionBeliefs.contains { rs.beliefs[$0]?.type == "Enhancer" }) ?? false   // Religion.isEnhancedReligion: an Enhancer belief, not the founding stage
         case "in non-enemy foreign cities": return viewer != city.civId && !areAtWar(viewer, city.civId)
         case "in enemy cities", "Enemy": return areAtWar(viewer, city.civId)
         case "in foreign cities", "Foreign": return viewer != city.civId
@@ -38,7 +42,13 @@ extension GameState {
         case "in cities being razed", "Razing": return city.razing
         case "in City-State cities": return civ(city.civId)?.isCityState == true
         case "in cities following this religion": return true   // religion uniques only reach cities that follow it
-        case "in cities following our religion": return civ(viewer)?.religionName != nil && majorityReligion(of: city) == civ(viewer)?.religionName
+        case "in cities following our religion":
+            // Unciv 5.0.1 (72ed03721) City.matchesFilter: `religion.getMajorityReligion().let { it != null && it ==
+            // viewingCiv?.religionManager?.religion }` - the civ's religion is its pantheon until it founds one (as in
+            // Conditionals' ConditionalCityThisReligion); a city without a majority never matches.
+            guard let majority = majorityReligion(of: city) else { return false }
+            let ours: String? = civ(viewer).flatMap { c in c.religionName ?? c.pantheonBelief ?? pantheonInFounding.flatMap { $0.civId == c.id ? $0.name : nil } }
+            return majority == ours
         default:
             // "in cities with a [X]" / "in all cities with a [X]"
             if scope.hasPrefix("in cities with a ") || scope.hasPrefix("in all cities with a ") {
@@ -77,15 +87,23 @@ extension GameState {
 
     /// Unciv Religion.matchesSingleFilter
     func religionMatches(_ name: String, _ filter: String, viewer: Civilization) -> Bool {
-        let founder = civs.first { $0.religionName == name }
-        let beliefs = founder?.religionBeliefs ?? []
+        // Unciv Religion: a pantheon is a religion of its own, named after its belief, whose foundingCiv is the civ that
+        // took it and whose only belief is that one (ReligionManager.foundPantheon) - it stays in gameInfo.religions after
+        // the civ founds a full religion
+        let religionFounder = civs.first { $0.religionName == name }
+        let pantheonFounder = religionFounder == nil ? civs.first { $0.pantheonBelief == name } : nil
+        // a pantheon in ReligionManager.foundPantheon's pressure loop: its founder known, no belief yet
+        let founding = religionFounder == nil && pantheonFounder == nil ? pantheonInFounding.flatMap { f in f.name == name ? civ(f.civId) : nil } : nil
+        let founder = religionFounder ?? pantheonFounder ?? founding
+        let beliefs = religionFounder?.religionBeliefs ?? (pantheonFounder != nil ? [name] : [])
         switch filter {
         case "any": return true
         case "major": return beliefs.contains { rs.beliefs[$0]?.type == "Founder" }
         case "enhanced": return beliefs.contains { rs.beliefs[$0]?.type == "Enhancer" }
         case "your": return founder?.id == viewer.id
         case "foreign": return founder?.id != viewer.id
-        case "enemy": guard let f = founder else { return false }; return areAtWar(viewer.id, f.id)
+        // `civ.knows(foundingCiv) && civ.isAtWarWith(foundingCiv)`
+        case "enemy": guard let f = founder else { return false }; return viewer.metCivs.contains(f.id) && areAtWar(viewer.id, f.id)
         default: return filter == name || beliefs.contains(filter)
         }
     }
@@ -109,7 +127,10 @@ extension GameState {
         case "Melee", "melee": return unit.isMilitary && !def.isRanged
         case "Ranged", "ranged": return def.isRanged
         case "Wounded", "wounded": return unit.health < 100
-        case "Embarked": return def.isLand && (map[unit.coord]?.isWater ?? false)
+        // Unciv MapUnit.matchesSingleFilter `Constants.embarked -> isEmbarked()` (MapUnit.kt:697): a land unit on water
+        // that "May travel on Water tiles without embarking" (cache.canMoveOnWater, MapUnit.kt:465-469) is not embarked,
+        // so Astronomy's "[+1] Movement <for [Embarked] units>" does not reach it
+        case "Embarked": return isEmbarked(unit)
         case "Great Person": return unit.isGreatPerson
         case "Barbarian", "Barbarians": return civ(unit.civId)?.isBarbarian ?? false
         case "wounded units": return unit.health < 100
@@ -122,7 +143,21 @@ extension GameState {
             if def.name == f || def.unitType == f { return true }
             if let base = def.replaces, base == f { return true }
             // Unciv MapUnit.matchesSingleFilter: nation, tag uniques, promotions and temporary statuses all count as filters.
-            if let c = civ(unit.civId), c.nation == f { return true }
+            // Unciv `civ.matchesFilter(filter, cache.state, false)` (Civilization.kt:744-753): the owner's player type,
+            // its relation to itself, then Nation.matchesSingleFilter (Nation.kt:180-187) and the nation's tag uniques.
+            // RekMOD's "[+60]% Strength <for [{Major} {AI player}] units> <vs [Barbarian] units>" asks for exactly this.
+            if let c = civ(unit.civId) {
+                switch f {
+                case "Human player": if c.isPlayer { return true }
+                case "AI player": if !c.isPlayer { return true }
+                case "Friendly", "Known": return true            // `it.civID == civID` / `it == this`
+                case "Major": if c.isMajor { return true }
+                case "City-States", "City-State": if c.isCityState { return true }
+                default: break
+                }
+                if c.nation == f { return true }
+                if let n = c.nationDef, hasTagUnique(n.uniqueObjects, f, nil) { return true }
+            }
             if def.uniques.contains(f) { return true }
             // Unciv BaseUnit.getUniques folds in the unit type's own uniques, so a tag that sits on the type
             // matches the unit: "Aircraft" is on Fighter/Bomber/Atomic Bomber, never on a unit, and the
@@ -159,7 +194,7 @@ extension GameState {
 
     /// Unciv Tile.matchesSingleTerrainFilter
     func tileMatchesSingleTerrainFilter(_ tile: Tile, _ f: String, civId: Int) -> Bool {
-        let observing = civ(civId)
+        let observing = civs.contains { $0.id == civId }   // (whether there is an observing civ - not a copy of it)
         switch f {
         case "Terrain", "All", "all": return true
         case "Water", "water": return tile.isWater
@@ -167,12 +202,12 @@ extension GameState {
         case "Coastal": return map.isAdjacentToCoast(tile.coord)   // Unciv isAdjacentToCoast (a lazy, see GameMap)
         case "River": return tile.riverAdjacent
         case "Unowned": return tile.ownerCivId == nil
-        case "your": return observing != nil && tile.ownerCivId == civId
-        case "Foreign Land", "Foreign": return observing != nil && !isFriendlyTerritory(tile, for: civId)
-        case "Friendly Land", "Friendly": return observing != nil && isFriendlyTerritory(tile, for: civId)
-        case "Enemy Land", "Enemy": return observing != nil && tile.ownerCivId != nil && areAtWar(civId, tile.ownerCivId!)
-        case "resource": return observing != nil && canSeeResource(tile.resource, civId: civId)
-        case "Water resource": return tile.isWater && observing != nil && canSeeResource(tile.resource, civId: civId)
+        case "your": return observing && tile.ownerCivId == civId
+        case "Foreign Land", "Foreign": return observing && !isFriendlyTerritory(tile, for: civId)
+        case "Friendly Land", "Friendly": return observing && isFriendlyTerritory(tile, for: civId)
+        case "Enemy Land", "Enemy": return observing && tile.ownerCivId != nil && areAtWar(civId, tile.ownerCivId!)
+        case "resource": return observing && canSeeResource(tile.resource, civId: civId)
+        case "Water resource": return tile.isWater && observing && canSeeResource(tile.resource, civId: civId)
         case "Featureless": return tile.features.isEmpty
         case "Open terrain": return !tile.isRough   // Unciv: every terrain open, not one
         case "Fresh Water": return hasFreshWater(tile)   // Unciv Constants.freshWaterFilter → isAdjacentTo(Constants.freshWater)
@@ -180,7 +215,7 @@ extension GameState {
         default: break
         }
         if f == tile.baseTerrain { return true }
-        if let r = tile.resource, f == r { return observing == nil || canSeeResource(r, civId: civId) }
+        if let r = tile.resource, f == r { return !observing || canSeeResource(r, civId: civId) }
         // Unciv allTerrains: base, natural wonder, features
         for name in [tile.baseTerrain] + (tile.naturalWonder.map { [$0] } ?? []) + tile.features {
             if let t = rs.terrains[name], t.matchesFilter(f, multiFilter: false) { return true }
@@ -192,7 +227,7 @@ extension GameState {
             || (f.hasSuffix(" resource") ? String(f.dropLast(9)) : f) == resource.resourceType
         if !hasResourceWithFilter { return false }
         if resource.revealedBy == nil { return true }
-        if observing == nil { return true }
+        if !observing { return true }
         return canSeeResource(resource.name, civId: civId)
     }
 

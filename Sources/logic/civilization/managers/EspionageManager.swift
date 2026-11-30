@@ -17,6 +17,7 @@ extension GameState {
         guard espionageEnabled, civ(civId)?.isMajor == true else { return }
         for other in majorCivs where other.isAlive {
             guard let oi = civIndex(other.id), !civs[oi].spiesGranted.contains(era) else { continue }
+            if !civs[oi].spiesGranted.contains(era) { civs[oi].spiesGrantedOrder.append(era) }   // LinkedHashSet.add: a new era goes last
             civs[oi].spiesGranted.insert(era)
             let knows = other.id == civId || civs[oi].metCivs.contains(civId)
             addSpy(civId: other.id, unknownEntrantEra: knows ? nil : era)
@@ -28,8 +29,8 @@ extension GameState {
 
     /// Unciv EspionageManager.getSpyName: a random unused name.
     /// Unciv EspionageManager.kt:50 -> `civInfo.state.stateBasedRandom("EspianageManager.getSpyName")`.
-    /// Caller dizesi Unciv'in kendi yazim hatasini ("Espianage") birebir tasir - tohum harfi harfine eslesmeli.
-    /// `used` yalnizca `contains` icin kullanilir, suzgec `spyNames` dizisinin sirasini korur: gezinme sirasi sabit.
+    /// The caller string carries Unciv's own misspelling ("Espianage") exactly - the seed has to match letter for letter.
+    /// `used` is only used for `contains`; the filter keeps the order of the `spyNames` array: the iteration order is fixed.
     private func newSpyName(_ ci: Int) -> String {
         var g = stateBasedRandom("EspianageManager.getSpyName", civId: civs[ci].id)
         let used = Set(civs[ci].spies.map { $0.name })
@@ -57,6 +58,26 @@ extension GameState {
 
     /// Unciv SpyAction.isSetUp
     static let spySetUpActions: Set<String> = ["Surveillance", "StealingTech", "RiggingElections", "Coup", "CounterIntelligence"]
+
+    /// Unciv CityView.getViewableCities: the cities the city screen pages through - while spying (a foreign city, espionage
+    /// on, not a spectator) the cities of the viewer's set-up spies in spyList order (getCitiesWithOurSpies) but its own,
+    /// else the city's owner's cities
+    func viewableCities(viewerId: Int, from city: City) -> [City] {
+        let viewer = civ(viewerId)
+        let isSpying = city.civId != viewerId && espionageEnabled && !(viewer?.isSpectator ?? false)
+        if isSpying {
+            return (viewer?.spies ?? []).filter { $0.alive && GameState.spySetUpActions.contains($0.action) }
+                .compactMap { $0.cityId.flatMap { self.city($0) } }.filter { $0.civId != viewerId }
+        }
+        return cities(of: city.civId)
+    }
+    /// Unciv ForeignCityView.tryGetCityView's canSeeCityData: a spectator, the owner, a spy of the viewer set up in the city
+    /// (spyIsSetUpAtCity: Spy.isSetUp()) or the debug visible map
+    func canSeeCityData(viewerId: Int, _ city: City) -> Bool {
+        guard let viewer = civ(viewerId) else { return false }
+        let spyIsSetUp = viewer.spies.contains { $0.cityId == city.id && $0.alive && GameState.spySetUpActions.contains($0.action) }
+        return viewer.isSpectator || city.civId == viewerId || spyIsSetUp || UserSettings.debugVisibleMap
+    }
 
     /// Unciv SpyAction.displayString (used for the "[] levels for []" rank bonus)
     static let spyActionDisplay: [String: String] = ["None": "None", "Moving": "Moving", "EstablishNetwork": "Establishing Network", "Surveillance": "Observing City", "StealingTech": "Stealing Tech", "RiggingElections": "Rigging Elections", "Coup": "Coup", "CounterIntelligence": "Counter-intelligence", "Dead": "Dead"]
@@ -276,7 +297,19 @@ extension GameState {
         var resultRng = SeededRandom(kotlinSeed: seed)
         var result = Int(resultRng.nextInt(until: 300)) - spySkill(spy)
         let defendingIndex = civs[oi].spies.firstIndex(where: { $0.cityId == city.id && $0.action != "Dead" })
-        if let d = defendingIndex { result += spySkill(civs[oi].spies[d]) }
+        // Unciv 5.0.1 (8a7c16ee8): the defender's skill is scaled by the counterintelligence uniques - the city's (and its
+        // civ's) CounterIntelligenceEffectiveness only when a spy defends it, plus the stealing civ's
+        // EnemyCounterEffectiveness; Int sums, `skill * (modifier / 100.0 + 1)` in Double, `.toInt()`.
+        var defendingModifier = 0
+        if defendingIndex != nil {
+            let cityCtx = UniqueContext(civId: city.civId, city: city)
+            for u in cityUniquesCivFirst(city) where u.pattern == "[]% counterintelligence effectiveness []" && conditionalsHold(u, cityCtx)
+                && cityMatchesFilter(u.param(1), city: city, viewer: city.civId) { defendingModifier += u.int(0) }   // `city.matchesFilter(it.params[1])`: the city's own civ views
+        }
+        for u in civUniques(civId) where u.pattern == "[]% enemy counterintelligence effectiveness []" && conditionalsHold(u, UniqueContext(civId: civId))
+            && cityMatchesFilter(u.param(1), city: city, viewer: civId) { defendingModifier += u.int(0) }
+        let defendingEffectiveness = Double(defendingIndex.map { spySkill(civs[oi].spies[$0]) } ?? 0) * (Double(defendingModifier) / 100.0 + 1)
+        result += GameState.kotlinToInt(defendingEffectiveness)
         var detection: String? = nil
         if result >= 200 {
             if let d = defendingIndex { detection = "A spy from [\(civName)] was found and killed by [\(civs[oi].spies[d].name)] trying to steal Technology in [\(city.name)]!" }
@@ -478,7 +511,9 @@ extension GameState {
         let csName = civs[ti].nation
         let allyCiv = ally(of: csId)
         let wonName = civ(won)?.nation ?? "?"
-        for other in knownCivs(csId) {
+        // `civInfo.getKnownCivs()`: `!it.isDefeated() && !it.isSpectator()` (Civilization.kt:396-397) - the spectator loses no
+        // influence; ours took 5 from it, which Unciv's file of the turn does not have
+        for other in knownCivs(csId) where !other.isSpectator {
             addInfluence(cityState: csId, major: other.id, other.id == won ? 20 : -5)
             if other.id == won { notify(other.id, "Your spy successfully rigged the election in [\(csName)]!", category: .Espionage, icons: ["Spy"], coord: capital.coord) }
             else if spies.contains(where: { $0.civId == other.id }) { notify(other.id, "Your spy lost the election in [\(csName)] to [\(wonName)]!", category: .Espionage, icons: ["Spy"], coord: capital.coord) }
@@ -513,7 +548,7 @@ extension GameState {
         guard let ci = civIndex(civId) else { return }
         guard let barbId = barbarianCivId else { civs[ci].civFlags["RevoltSpawning"] = nil; return }   // Unciv: no barbarian civ → removeFlag, return
         let myCities = cities(of: civId)
-        // Unciv TurnManager.kt:206: `civInfo.state.stateBasedRandom("TurnManager.doRevoltSpawn")` — asagidaki uc cekim AYNI uretecten sirayla gelir.
+        // Unciv TurnManager.kt:206: `civInfo.state.stateBasedRandom("TurnManager.doRevoltSpawn")` - the three draws below come from the SAME generator, in order.
         var g = stateBasedRandom("TurnManager.doRevoltSpawn", civId: civId)
         let rebelCount = 1 + g.nextInt(below: 100 + 20 * (myCities.count - 1)) / 100   // Unciv draws the count first
         var bestCity: (city: City, key: Int)? = nil
@@ -555,7 +590,7 @@ extension GameState {
         }
         guard let unitDef = bestUnit?.def else { return }
         var placed = 0
-        for _ in 0..<rebelCount where spawnUnit(unitDef.name, civId: barbId, at: spawnTile) != nil { placed += 1 }
+        for _ in 0..<rebelCount where spawnUnit(unitDef.name, civId: barbId, at: spawnTile, fireGainTriggers: false) != nil { placed += 1 }
         revoltSpawnCount += placed
         // Unciv removes the flag only here, after the spawn: an early return above (no city, tile or unit) leaves
         // it at 0 and the spawn is tried again next turn. It is re-armed while unhappiness stays low enough.

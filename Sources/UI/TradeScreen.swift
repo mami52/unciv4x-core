@@ -14,6 +14,9 @@ struct TradeScreen: View {
     /// Unciv TradeTable: the offer button starts disabled and is enabled by the first change (Negotiate Peace enables it)
     @State private var changed: Bool
     @State private var goldEntry: GoldEntry? = nil
+    /// Unciv OffersListScroll: each category is an ExpanderTab (persistenceID "Trade.<list>.<type>") the player can fold,
+    /// its state remembered while the app runs (ExpanderTabMemory), starting open
+    @State private var foldedTabs: Set<String> = Set(ExpanderTabMemory.open.filter { $0.key.hasPrefix("Trade.") && !$0.value }.map(\.key))
     @State private var amountText = ""
     /// AskNumberPopup's errorLabel, shown once OK is pressed with no number in the field
     @State private var amountInvalid = false
@@ -61,27 +64,41 @@ struct TradeScreen: View {
     var body: some View {
         let s = controller.state
         let me = s.player
-        ThemedSheet(L("Trade"), subtitle: s.civ(partnerId).map { L($0.nation) } ?? "", onClose: { controller.showTrade = false }) {
+        // Unciv DiplomacyScreen.setTrade: the TradeTable fills the right side with no title and no close button of its own -
+        // the screen's close button closes it all, a civ picked on the left goes back to its diplomacy table. (A sheet of
+        // its own put a second close button just under the screen's, and a tap meant for it closed the whole screen.)
+        // Unciv OfferColumnsTable: the two available lists and the two offers each scroll in a box of their own (stage height
+        // / 2 and / 3), so the offers and the offer button stay on the screen however long the lists are; the button
+        // stands in the title row here, beside the partner's name
+        // less the diplomacy screen's title bar (11 Nov, 55 points): the offer button stays on the screen under the columns
+        let room = max(140, Theme.windowSize.height - 196)
+        ScrollView {
+          VStack(alignment: .leading, spacing: 8) {
             if let them = s.civ(partnerId) {
                 let ourAvail = available(civ: me, other: them, s: s)
                 let theirAvail = available(civ: them, other: me, s: s)
-                HStack(alignment: .top, spacing: 8) {
-                    column(L("Our items"), items: filtered(ourAvail, staged: offer.give, ours: true, s: s, otherAvailable: theirAvail))
-                    column(L("[\(them.nation)]'s items"), items: filtered(theirAvail, staged: offer.want, ours: false, s: s, otherAvailable: ourAvail))
-                }
-                Divider2()
-                HStack(alignment: .top, spacing: 8) {
-                    column(L("Our trade offer"), items: staged(offer.give, ours: true, s: s, otherAvailable: theirAvail))
-                    column(L("[\(them.nation)]'s trade offer"), items: staged(offer.want, ours: false, s: s, otherAvailable: ourAvail))
-                }
                 let pending = controller.hasPendingOffer(to: partnerId)
+                HStack(alignment: .top, spacing: 8) {
+                    column(L("Our items"), id: "ourAvailableOffers", items: filtered(ourAvail, staged: offer.give, ours: true, s: s, otherAvailable: theirAvail), listHeight: room * 0.56)
+                    column(L("[\(them.nation)]'s items"), id: "theirAvailableOffers", items: filtered(theirAvail, staged: offer.want, ours: false, s: s, otherAvailable: ourAvail), listHeight: room * 0.56)
+                }
+                // Unciv OfferColumnsTable: a separator (2 high) between the available items and the offers
+                Rectangle().fill(Theme.hairline).frame(height: 2)
+                HStack(alignment: .top, spacing: 8) {
+                    column(L("Our trade offer"), id: "ourOffers", items: staged(offer.give, ours: true, s: s, otherAvailable: theirAvail), listHeight: room * 0.44)
+                    column(L("[\(them.nation)]'s trade offer"), id: "theirOffers", items: staged(offer.want, ours: false, s: s, otherAvailable: ourAvail), listHeight: room * 0.44)
+                }
+                // Unciv TradeTable: no title of its own; the offer button in the lower table under the offer columns
+                // (TradeTable.kt:23-30, 75-80)
                 Button { offerTrade(me: me, them: them, s: s) } label: {
                     // Unciv offerTradeText is two lines; the button style's single-line limit would loop the layout
                     Text(pending ? L("Retract offer") : L("Offer trade") + "\n(" + L("They'll decide on their turn") + ")").lineLimit(2).multilineTextAlignment(.center)
                 }
                     .buttonStyle(ThemedButtonStyle(filled: true, compact: true))
                     .disabled(!pending && !(changed && !(offer.give.isEmpty && offer.want.isEmpty)))
+                    .frame(maxWidth: .infinity)
             }
+          }.padding(14)   // (the close button is in the screen's title bar now, not floating over this table)
         }
         .onAppear { if controller.counterOfferSeed != nil { controller.counterOfferSeed = nil } }
         // Unciv AskNumberPopup is a popup over the table (a .sheet here, inside the diplomacy cover, locked up SwiftUI's layout)
@@ -91,17 +108,40 @@ struct TradeScreen: View {
 
     // MARK: columns
 
-    private func column(_ title: String, items: [Item]) -> some View {
+    /// One of OfferColumnsTable's four boxes: its title, then the offers grouped by type in a box of `listHeight` that scrolls
+    private func column(_ title: String, id: String, items: [Item], listHeight: CGFloat) -> some View {
         Panel(padding: 6) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(Theme.small.bold()).foregroundStyle(Theme.gold)
+                // Unciv OfferColumnsTable: the column's title is a plain label centred over its list
+                // (the title and the offers at the left, as every list of the screens' - 16 Nov; they were centred)
+                Text(title).font(Theme.small.bold()).foregroundStyle(Theme.gold).lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 5)
                 let headers: [Int: String] = [T.luxury.rawValue: "Luxury resources", T.strategic.rawValue: "Strategic resources", T.stockpiled.rawValue: "Stockpiled resources",
                                               T.technology.rawValue: "Technologies", T.war.rawValue: "Declarations of war", T.peace.rawValue: "Peace Proposals", T.city.rawValue: "Cities"]
                 let byType = Dictionary(grouping: items, by: { $0.type })
-                ForEach(byType.keys.sorted(), id: \.self) { type in
-                    if let h = headers[type] { Text(L(h)).font(Theme.small.bold()).foregroundStyle(Theme.creamDim) }
-                    ForEach(sortItems(byType[type] ?? [])) { item in itemButton(item) }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(byType.keys.sorted(), id: \.self) { type in
+                            if let h = headers[type] {
+                                // Unciv ExpanderTab: a header bar with the fold arrow and the category's name, its offers inside
+                                let key = "Trade.\(id).\(type)"
+                                let folded = foldedTabs.contains(key)
+                                Button { if folded { foldedTabs.remove(key) } else { foldedTabs.insert(key) }; ExpanderTabMemory.open[key] = folded } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: folded ? "chevron.right" : "chevron.down").font(.system(size: 9, weight: .bold))
+                                        Text(L(h)).font(Theme.small.bold())
+                                        Spacer(minLength: 0)
+                                    }
+                                    .foregroundStyle(Theme.creamDim).padding(.horizontal, 6).padding(.vertical, 4)
+                                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.panelLight))
+                                }.buttonStyle(.uncivPlain)
+                                if !folded { ForEach(sortItems(byType[type] ?? [])) { item in itemButton(item) }.padding(.leading, 5) }
+                            } else {
+                                ForEach(sortItems(byType[type] ?? [])) { item in itemButton(item) }
+                            }
+                        }
+                    }
                 }
+                .frame(height: listHeight)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -116,12 +156,15 @@ struct TradeScreen: View {
         Button { item.click() } label: {
             HStack(spacing: 4) {
                 if let i = item.icon { ArtIcon(name: i.name, folder: i.folder, fallback: "circle", size: 18) }
-                Text(item.label).font(Theme.small).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                InlineIcons.text(item.label, size: 10).font(Theme.small).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(5)
-            .foregroundStyle(item.enabled ? (item.green ? Color.green : Theme.cream) : Theme.creamDim)
+            .padding(.vertical, 5).padding(.horizontal, 8)
+            .foregroundStyle(item.enabled ? Theme.cream : Theme.creamDim)
             .background(RoundedRectangle(cornerRadius: 6).fill(Theme.panelDark.opacity(item.enabled ? 0.9 : 0.4)))
-        }.buttonStyle(.plain).disabled(!item.enabled)
+            // Unciv OffersListScroll "highlight unique suggestions": `tradeButton.color = Color.GREEN` tints the button, its
+            // background with the label (OffersListScroll.kt:117-121) - the button tinted green here, as the Promote button
+            .background(RoundedRectangle(cornerRadius: 6).fill(item.green ? Theme.good.opacity(0.35) : .clear))
+        }.buttonStyle(.uncivPlain).disabled(!item.enabled)
     }
 
     // MARK: available offers (Unciv TradeLogic.getAvailableOffers)
@@ -150,11 +193,16 @@ struct TradeScreen: View {
         if s.canSignDefensivePact(civ.id, other.id) {
             out.append(Item(id: "dp", type: T.treaty.rawValue, sortName: L("Defensive Pact"), amount: 1, label: L("Defensive Pact") + duration(s), icon: nil, enabled: true, click: { addTreaty { $0.defensivePact = true } }))
         }
+        // Unciv TradeLogic.getAvailableOffers: every non-bonus resource with a "Tradable" entry - getPerTurnResourcesWithOriginsForTrade
+        // keeps zero amounts, sums what units and buildings consume into it, and adds an empty entry for a resource held only
+        // through a city-state or a trade - so "Horses (0)" and "Iron (-1)" are listed, disabled (isTradable: amount > 0);
+        // OffersListScroll adds "+[n] untradable copy" for the copies a city-state or a trade gives
         let supply = s.tradableResourceSupply(civ.id)
-        for r in s.exportableResources(civ.id) {
-            guard let n = supply[r]?.tradable, n > 0 else { continue }
+        for r in s.tradableResourceOrder(civ.id) where s.rs.resources[r]?.resourceType != "Bonus" {
+            guard let e = supply[r] else { continue }
+            let n = e.tradable
             let lux = s.rs.resources[r]?.resourceType == "Luxury"
-            out.append(Item(id: "res-\(r)", type: (lux ? T.luxury : T.strategic).rawValue, sortName: L(r), amount: n, label: L(r) + " (\(n))" + duration(s), icon: (r, "ResourceIcons"), enabled: true, click: { add(ours) { $0.resources.append(r) } }))
+            out.append(Item(id: "res-\(r)", type: (lux ? T.luxury : T.strategic).rawValue, sortName: L(r), amount: n, label: resourceLabel(r, n, untradable: e.untradable, s: s), icon: (r, "ResourceIcons"), enabled: n > 0, click: { add(ours) { $0.resources.append(r) } }))
         }
         for (r, n) in s.tradableStockpiles(civ.id) where n > 0 {
             out.append(Item(id: "stock-\(r)", type: T.stockpiled.rawValue, sortName: L(r), amount: n, label: L(r) + " (\(n))", icon: (r, "ResourceIcons"), enabled: true, click: { add(ours) { $0.stockpiles[r, default: 0] += 1 } }))
@@ -182,12 +230,19 @@ struct TradeScreen: View {
             let thirds = s.civs.filter { $0.id != civ.id && $0.id != other.id && $0.isAlive && other.metCivs.contains($0.id) && civ.isAtWar(with: $0.id) }
             for x in thirds {
                 let enabled = s.isPeaceProposalEnabled(third: x.id, civ.id)
-                out.append(Item(id: "peacewith-\(x.id)", type: T.peace.rawValue, sortName: L(x.nation), amount: enabled ? 1 : 0, label: L("Make peace with [\(x.nation)]") + duration(s, peace: true), icon: (x.nation, "NationIcons"), enabled: enabled, click: { add(ours) { $0.peaceWith.append(x.id) } }))
+                out.append(Item(id: "peacewith-\(x.id)", type: T.peace.rawValue, sortName: L(x.nation), amount: enabled ? 1 : 0, label: L("Make peace with [\(x.nation)]"), icon: (x.nation, "NationIcons"), enabled: enabled, click: { add(ours) { $0.peaceWith.append(x.id) } }))
             }
         }
         return out
     }
 
+    /// TradeOffer.getOfferText for a resource: "name (amount)", the duration, then "+[n] untradable copy/copies"
+    private func resourceLabel(_ r: String, _ n: Int, untradable: Int, s: GameState) -> String {
+        var text = L(r) + " (\(n))" + duration(s)
+        if untradable == 1 { text += "\n" + L("+[1] untradable copy") }
+        else if untradable > 1 { text += "\n" + L("+[\(untradable)] untradable copies") }
+        return text
+    }
     /// OfferColumnsTable.update: the available lists without what is already staged (resources by count)
     private func filtered(_ items: [Item], staged side: TradeSide, ours: Bool, s: GameState, otherAvailable: [Item]) -> [Item] {
         var out: [Item] = []
@@ -214,12 +269,16 @@ struct TradeScreen: View {
                 }
             default:
                 if item.id.hasPrefix("res-") {
+                    // TradeOffersList.without: the staged copies come off, and the offer goes only when exactly 0 is left - an
+                    // offer at 0 or below to begin with stays, disabled
                     let r = String(item.id.dropFirst(4))
-                    let left = item.amount - side.resources.filter { $0 == r }.count
-                    if left <= 0 { continue }
-                    let lux = item.type == T.luxury.rawValue
-                    item = Item(id: item.id, type: item.type, sortName: item.sortName, amount: left, label: L(r) + " (\(left))" + duration(s), icon: item.icon, enabled: true, click: item.click)
-                    _ = lux
+                    let staged = side.resources.filter { $0 == r }.count
+                    if staged > 0 {
+                        let left = item.amount - staged
+                        if left == 0 { continue }
+                        let untradable = s.tradableResourceSupply(ours ? s.playerId : partnerId)[r]?.untradable ?? 0
+                        item = Item(id: item.id, type: item.type, sortName: item.sortName, amount: left, label: resourceLabel(r, left, untradable: untradable, s: s), icon: item.icon, enabled: left > 0, click: item.click)
+                    }
                 } else if item.id.hasPrefix("stock-") {
                     let r = String(item.id.dropFirst(6))
                     let left = item.amount - (side.stockpiles[r] ?? 0)
@@ -230,9 +289,10 @@ struct TradeScreen: View {
                 else if item.id.hasPrefix("war-"), let x = Int(item.id.dropFirst(4)), side.warOns.contains(x) { continue }
                 else if item.id.hasPrefix("peacewith-"), let x = Int(item.id.dropFirst(10)), side.peaceWith.contains(x) { continue }
             }
-            // highlight unique suggestions: a resource the other side has no offer of
-            if item.type == T.luxury.rawValue || item.type == T.strategic.rawValue {
-                item.green = !otherAvailable.contains { $0.id == item.id }
+            // highlight unique suggestions: a tradable resource the other side has no offer of - an offer of theirs at 0 counts
+            // as having it, only a negative one does not (`otherSideOffers.all { ... || it.amount < 0 }`)
+            if (item.type == T.luxury.rawValue || item.type == T.strategic.rawValue) && item.enabled {
+                item.green = !otherAvailable.contains { $0.id == item.id && $0.amount >= 0 }
             }
             out.append(item)
         }
@@ -250,7 +310,10 @@ struct TradeScreen: View {
         if side.peace { out.append(Item(id: "peace", type: T.treaty.rawValue, sortName: L("Peace Treaty"), amount: 1, label: L("Peace Treaty") + duration(s, peace: true), icon: nil, enabled: false, click: {})) }
         if side.researchAgreement {
             let cost = side.researchAgreementCost   // the staged offer's amount
-            out.append(Item(id: "ra", type: T.treaty.rawValue, sortName: L("Research Agreement"), amount: cost, label: L("Research Agreement") + " (-\(cost)💰)" + duration(s), icon: nil, enabled: true, click: { removeTreaty { $0.researchAgreement = false } }))
+            // OffersListScroll checks every list alike: both civs' gold together above twice the agreement's cost
+            let me = s.player, partner = s.civ(partnerId)
+            let affordable = partner.map { me.gold + $0.gold > s.researchAgreementCost(me.id, with: $0.id) * 2 } ?? false
+            out.append(Item(id: "ra", type: T.treaty.rawValue, sortName: L("Research Agreement"), amount: cost, label: L("Research Agreement") + " (-\(cost)💰)" + duration(s), icon: nil, enabled: affordable, click: { removeTreaty { $0.researchAgreement = false } }))
         }
         if side.defensivePact { out.append(Item(id: "dp", type: T.treaty.rawValue, sortName: L("Defensive Pact"), amount: 1, label: L("Defensive Pact") + duration(s), icon: nil, enabled: true, click: { removeTreaty { $0.defensivePact = false } })) }
         if side.openBorders { out.append(Item(id: "ob", type: T.agreement.rawValue, sortName: L("Open Borders"), amount: 1, label: L("Open Borders") + duration(s), icon: nil, enabled: true, click: remove { $0.openBorders = false })) }
@@ -258,7 +321,7 @@ struct TradeScreen: View {
             let lux = s.rs.resources[r]?.resourceType == "Luxury"
             var item = Item(id: "res-\(r)", type: (lux ? T.luxury : T.strategic).rawValue, sortName: L(r), amount: n, label: L(r) + " (\(n))" + duration(s), icon: (r, "ResourceIcons"), enabled: true,
                             click: remove { if let i = $0.resources.firstIndex(of: r) { $0.resources.remove(at: i) } })
-            item.green = !otherAvailable.contains { $0.id == "res-\(r)" }
+            item.green = !otherAvailable.contains { $0.id == "res-\(r)" && $0.amount >= 0 }   // OffersListScroll.kt:119-121: amount < 0 is "they don't have it"
             out.append(item)
         }
         for (r, n) in side.stockpiles where n > 0 {
@@ -267,7 +330,7 @@ struct TradeScreen: View {
         }
         for x in side.introductions { if let c = s.civ(x) { out.append(Item(id: "intro-\(x)", type: T.introduction.rawValue, sortName: L(c.nation), amount: 1, label: L("Introduction to [\(c.nation)]"), icon: nil, enabled: true, click: remove { $0.introductions.removeAll { $0 == x } })) } }
         for x in side.warOns { if let c = s.civ(x) { out.append(Item(id: "war-\(x)", type: T.war.rawValue, sortName: L(c.nation), amount: 1, label: L("Declare war on [\(c.nation)]"), icon: (c.nation, "NationIcons"), enabled: true, click: remove { $0.warOns.removeAll { $0 == x } })) } }
-        for x in side.peaceWith { if let c = s.civ(x) { out.append(Item(id: "peacewith-\(x)", type: T.peace.rawValue, sortName: L(c.nation), amount: 1, label: L("Make peace with [\(c.nation)]") + duration(s, peace: true), icon: (c.nation, "NationIcons"), enabled: true, click: remove { $0.peaceWith.removeAll { $0 == x } })) } }
+        for x in side.peaceWith { if let c = s.civ(x) { out.append(Item(id: "peacewith-\(x)", type: T.peace.rawValue, sortName: L(c.nation), amount: 1, label: L("Make peace with [\(c.nation)]")   /* PeaceProposal isImmediate: no duration line */, icon: (c.nation, "NationIcons"), enabled: true, click: remove { $0.peaceWith.removeAll { $0 == x } })) } }
         for cid in side.cities { if let c = s.city(cid) { out.append(Item(id: "city-\(cid)", type: T.city.rawValue, sortName: "\(L(c.name)) (\(c.population))", amount: 1, label: "\(L(c.name)) (\(c.population))", icon: nil, enabled: true, click: remove { $0.cities.removeAll { $0 == cid } })) } }
         return out
     }
@@ -351,7 +414,7 @@ struct TradeScreen: View {
                         ForEach(steps, id: \.self) { st in Button("+\(st)") { if let t = TradeScreen.askNumberStep(amountText, delta: st, max: entry.max) { amountText = t } }.buttonStyle(ThemedButtonStyle(compact: true)) }
                     }
                     HStack {
-                        Button(L("Cancel")) { goldEntry = nil }.buttonStyle(ThemedButtonStyle(compact: true))
+                        Button(L("Close")) { goldEntry = nil }.buttonStyle(ThemedButtonStyle(compact: true))   // AskNumberPopup: addCloseButton() (AskNumberPopup.kt:94)
                         Button(L("OK")) {
                             // Unciv addOKButton's validate: `nameField.intValue?.let { validate(it) } != true` adds the
                             // error label and keeps the popup open on an empty field

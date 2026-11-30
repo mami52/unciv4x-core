@@ -14,9 +14,11 @@ struct KeySpec: Equatable {
     static let namedKeys: [String: KeyEquivalent] = [
         "Space": .space, "Return": .return, "Delete": .delete, "Esc": .escape, "Home": .home, "Tab": .tab,
         "PgUp": .pageUp, "PgDn": .pageDown, "←": .leftArrow, "→": .rightArrow, "↑": .upArrow, "↓": .downArrow,
+        // Unciv KeyCharAndCode.DEL (forward delete, "Del") and End: keys of the map editor and the Civilopedia
+        "Del": .deleteForward, "End": .end,
     ]
-    /// Unciv Input.Keys.F1..F12: stored and shown like the named keys, but SwiftUI has no KeyEquivalent for them -
-    /// FunctionKeys (EpochsApplication) dispatches them.
+    /// Unciv Input.Keys.F1..F12: stored and shown like the named keys (SwiftUI has no KeyEquivalent for them; KeyDispatcher
+    /// reads them off the HID usage).
     static let functionKeyNames: Set<String> = Set((1...12).map { "F\($0)" })
     var isFunctionKey: Bool { Self.functionKeyNames.contains(key) }
     /// Unciv KeyCharAndCode.UNKNOWN: a binding with no key (Diplomacy, Espionage, the AutoPlay menu...), which the
@@ -51,7 +53,9 @@ struct KeySpec: Equatable {
     }
     init(_ key: String, _ mods: EventModifiers = []) { self.key = key; self.mods = mods }
     init?(stored: String) {
-        let parts = stored.split(separator: ":", maxSplits: 1).map(String.init)
+        // empty parts kept: a key with no modifier is stored ":<key>" (`stored`), which a plain split read as the one part
+        // "<key>" and refused - a binding the player put on an unmodified key was dropped for its default on the next read
+        let parts = stored.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 2, !parts[1].isEmpty else { return nil }
         var m: EventModifiers = []
         for name in parts[0].split(separator: "+") {
@@ -94,8 +98,8 @@ enum KeyBindings {
             ("Pedia: Terrains", KeySpec("t")), ("Pedia: Tile Improvements", KeySpec("i")), ("Pedia: Units", KeySpec("u")),
             ("Pedia: Unit types", KeySpec("y")), ("Pedia: Nations", KeySpec("n")), ("Pedia: Technologies", KeySpec("t", .control)),
             ("Pedia: Promotions", KeySpec("p")), ("Pedia: Policies", KeySpec("o")), ("Pedia: Religions and Beliefs", KeySpec("f")),
-            ("Pedia: Unit Names", KeySpec("g")), ("Pedia: Victory Types", KeySpec("v")), ("Pedia: Difficulty levels", KeySpec("d")),
-            ("Pedia: Eras", KeySpec("e")), ("Pedia: Speeds", KeySpec("s")),
+            ("Pedia: Unit Names", KeySpec("g")), ("Pedia: Tutorials", KeySpec("F1")), ("Pedia: Victory Types", KeySpec("v")),
+            ("Pedia: Difficulty levels", KeySpec("d")), ("Pedia: Eras", KeySpec("e")), ("Pedia: Speeds", KeySpec("s")),
             ("Open the Search Dialog", KeySpec("f", .control)),   // Unciv PediaSearch: a Civilopedia binding only
         ]),
         ("Map panning", [
@@ -118,11 +122,17 @@ enum KeyBindings {
             ("Hurry Construction", KeySpec("g")), ("Conduct Trade Mission", KeySpec("g")),
             ("Found a Religion", KeySpec("g")), ("Enhance a Religion", KeySpec("g")),
             ("Spread Religion", KeySpec("g")), ("Remove Heresy", KeySpec("h")), ("Add in capital", KeySpec("g")),
-            ("Trigger unique", KeySpec("g")), ("Disband unit", KeySpec("Delete")), ("Skip", KeySpec("z")),
+            ("Trigger unique", KeySpec("g")), ("Disband unit", KeySpec("Delete")), ("Gift unit", KeySpec("")), ("Skip", KeySpec("z")),   // GiftUnit: KeyCharAndCode.UNKNOWN
             ("Show more", KeySpec("PgDn")), ("Back", KeySpec("PgUp")),
         ]),
         ("City screen", [
+            // Unciv KeyboardBinding's CityScreen order (AddConstruction, Raise/LowerPriority, BuyConstruction and BuyTile
+            // are not bound here)
+            ("Buildable Units", KeySpec("u")), ("Buildable Buildings", KeySpec("l")), ("Buildable Wonders", KeySpec("w")),
+            ("Buildable National Wonders", KeySpec("n")), ("Other Constructions", KeySpec("o")), ("Disabled Constructions", KeySpec("h", .control)),
             ("Previous city", KeySpec("←")), ("Next city", KeySpec("→")),
+            ("Show Stats", KeySpec("s")), ("Citizen Management", KeySpec("c")), ("Great People Detail", KeySpec("g")),
+            ("Specialist Detail", KeySpec("p")), ("Religion Detail", KeySpec("r")), ("Buildings Detail", KeySpec("d")),
             ("Reset Citizens", KeySpec("r", .control)), ("Avoid growth", KeySpec("a", .control)),
             ("Default Focus", KeySpec("d", .control)), ("Food Focus", KeySpec("f", .control)),
             ("Production Focus", KeySpec("p", .control)), ("Gold Focus", KeySpec("g", .control)),
@@ -142,7 +152,7 @@ enum KeyBindings {
     private static let storeKey = "epochs.keyBindings"
     static var overrides: [String: String] {
         get { (UserDefaults.standard.dictionary(forKey: storeKey) as? [String: String]) ?? [:] }
-        set { UserDefaults.standard.set(newValue, forKey: storeKey) }
+        set { SettingsStore.set(newValue, forKey: storeKey) }
     }
 
     private static let defaultsByName: [String: KeySpec] = Dictionary(
@@ -173,7 +183,7 @@ enum KeyBindings {
         "Pedia: Terrains": "Terrains", "Pedia: Tile Improvements": "Tile Improvements", "Pedia: Units": "Units",
         "Pedia: Unit types": "Unit types", "Pedia: Nations": "Nations", "Pedia: Technologies": "Technologies",
         "Pedia: Promotions": "Promotions", "Pedia: Policies": "Policies", "Pedia: Religions and Beliefs": "Religions and Beliefs",
-        "Pedia: Unit Names": "Unit Names", "Pedia: Victory Types": "Victory Types", "Pedia: Difficulty levels": "Difficulty levels",
+        "Pedia: Unit Names": "Unit Names", "Pedia: Tutorials": "Tutorials", "Pedia: Victory Types": "Victory Types", "Pedia: Difficulty levels": "Difficulty levels",
         "Pedia: Eras": "Eras", "Pedia: Speeds": "Speeds", "Pan up": "Pan Up", "Pan left": "Pan Left", "Pan down": "Pan Down",
         "Pan right": "Pan Right", "Pan up alternate": "Pan Up Alternate", "Pan left alternate": "Pan Left Alternate",
         "Pan down alternate": "Pan Down Alternate", "Pan right alternate": "Pan Right Alternate", "Previous city": "Previous City",

@@ -18,7 +18,9 @@ extension GameState {
 
     func prophetCost(_ civ: Civilization) -> Double {
         // Unciv faithForNextGreatProphet: 200 + 100 × n(n+1)/2, × faith cost modifier.
-        let prophet = rs.units.values.first(where: { $0.canFoundReligion }).map { equivalentUnit(civ.id, $0).name } ?? ""
+        // Unciv faithForNextGreatProphet reads getGreatProphetEquivalent: the first of Units.json, not of our unordered
+        // dictionary - RekMOD's Dalai Lama ("[5] times") came first in some processes, the Great Prophet ("[4] times") in others
+        let prophet = greatProphetEquivalent(civ.id)?.name ?? ""
         let n = Double(civ.boughtWithIncreasingPrice[prophet] ?? civ.prophetsEarned)   // legacy saves: prophetsEarned
         var cost = (200 + 100 * n * (n + 1) / 2) * speed.faithCostModifier
         for u in civUniques(civ.id) where u.pattern == "[]% Faith cost of generating Great Prophet equivalents" && conditionalsHold(u, UniqueContext(civId: civ.id)) { cost *= 1 + u.double(0) / 100 }
@@ -26,7 +28,7 @@ extension GameState {
     }
 
     /// Unciv ReligionManager.maxNumberOfReligions: min(religion symbols, base + major civs × multiplier)
-    var maxReligions: Int { min(rs.religionNames.count, rs.constants.religionLimitBase + Int(Double(civs.filter { $0.isMajor }.count) * rs.constants.religionLimitMultiplier)) }
+    var maxReligions: Int { min(rs.religionNames.count, rs.constants.religionLimitBase + Int(Float(civs.filter { $0.isMajor }.count) * Float(rs.constants.religionLimitMultiplier))) }   // Unciv `(civCount * multiplier).toInt()`: Int times Float, in Float
 
     var foundedReligions: [String] { civs.compactMap { $0.religionName } }
     /// Unciv ReligionManager.foundedReligionsCount: `religion != null && religionState >= Religion`. A civ still in
@@ -46,9 +48,12 @@ extension GameState {
 
     /// Unciv ReligionManager.canFoundOrExpandPantheon
     func canFoundOrExpandPantheon(_ civ: Civilization) -> Bool {
-        guard religionEnabled, civ.religionName == nil, civ.isMajor else { return false }   // religionState <= Pantheon
+        // Unciv `religionState > ReligionState.Pantheon` is false: FoundingReligion (a prophet spent, the religion not yet
+        // named - our pendingReligion "founding" with no religionName) counts as above Pantheon too, so the AI's
+        // choosePantheon never buys a pantheon in the turn its prophet founds (it did with enough faith: twocont_wrap t=90)
+        guard religionEnabled, civ.religionName == nil, civ.pendingReligion == nil, civ.isMajor else { return false }
         if numberOfBeliefsAvailable("Pantheon") == 0 { return false }
-        if civs.contains(where: { $0.religionName != nil && $0.religionEnhanced }) && civs.filter({ $0.pantheonBelief != nil || $0.religionName != nil }).count >= maxReligions { return false }
+        if civs.contains(where: { $0.religionName != nil && $0.religionEnhanced }) && civs.filter({ $0.pantheonBelief != nil || $0.religionName != nil || $0.pendingReligion != nil }).count >= maxReligions { return false }
         return (civ.pantheonBelief == nil && civ.faithStored >= pantheonCost(civ.id)) || (civ.freeBeliefsByType["Pantheon"] ?? 0) > 0
     }
 
@@ -58,7 +63,8 @@ extension GameState {
     func canExpandPantheon(_ civ: Civilization) -> Bool { civ.pantheonBelief != nil && canFoundOrExpandPantheon(civ) }
 
     /// Unciv ReligionManager.usingFreeBeliefs (for pantheon picks)
-    func usingFreeBeliefs(_ civ: Civilization) -> Bool { (civ.pantheonBelief == nil && civ.religionName == nil && civ.faithStored < pantheonCost(civ.id)) || civ.pantheonBelief != nil || civ.religionName != nil }
+    /// (FoundingReligion and EnhancingReligion - our pendingReligion - are neither None, Pantheon, Religion nor EnhancedReligion)
+    func usingFreeBeliefs(_ civ: Civilization) -> Bool { civ.pendingReligion == nil && ((civ.pantheonBelief == nil && civ.religionName == nil && civ.faithStored < pantheonCost(civ.id)) || civ.pantheonBelief != nil || civ.religionName != nil) }
 
     /// Unciv ReligionManager.getBeliefsToChooseAtProphetUse
     /// `shouldChoosePantheon` false is the AI's founding: Unciv's ReligionAutomation.foundReligion calls
@@ -80,7 +86,7 @@ extension GameState {
         if enhancing { chooseBeliefToAdd("Enhancer", 1) }
         else {
             chooseBeliefToAdd("Founder", 1)
-            if civ.pantheonBelief == nil && shouldChoosePantheon { chooseBeliefToAdd("Pantheon", 1) }   // shouldChoosePantheonBelief
+            if (civ.shouldChoosePantheonBelief ?? (civ.pantheonBelief == nil)) && shouldChoosePantheon { chooseBeliefToAdd("Pantheon", 1) }
         }
         chooseBeliefToAdd("Follower", 1)
         for u in civUniques(civId) where u.pattern == "May choose [] additional [] beliefs when [] a religion" && u.param(2) == action { chooseBeliefToAdd(u.param(1), u.int(0)) }
@@ -106,8 +112,32 @@ extension GameState {
     /// Unciv ReligionManager.chooseBeliefs: TriggerUponAdoptingPolicyOrBelief, then every belief's own triggerable uniques
     private func applyBeliefTriggers(civId: Int, _ beliefs: [String]) {
         for b in beliefs { triggerConditionalUniques(civId: civId, triggerText: "due to adopting [\(b)]") { $0.pattern == "upon adopting []" && $0.param(0) == b } }
-        for b in beliefs { if let def = rs.beliefs[b] { triggerUniques(def.uniqueObjects.filter { !$0.conditionals.contains(where: { $0.pattern.hasPrefix("upon ") }) }, civId: civId, cityId: nil, triggerText: nil) } }   // Unciv triggerUnique(unique, civInfo): no city
+        for b in beliefs { if let def = rs.beliefs[b] { triggerUniques(def.uniqueObjects.filter { !hasTriggerConditional($0) }, civId: civId, cityId: nil, triggerText: nil) } }   // Unciv triggerUnique(unique, civInfo): no city
         updateStatsForNextTurn(civId)   // Unciv ReligionManager.chooseBeliefs: "a belief can have an immediate effect on stats"
+    }
+
+    /// Unciv ReligionManager.chooseBeliefs(listOf(belief)) as UniqueTriggerActivation's OneTimeAdoptPolicyOrBelief calls it
+    /// (ReligionManager.kt:425-471), with a religion (or pantheon) already there: freeBeliefs.clear(), religion.addBeliefs,
+    /// the state step (FoundingReligion → Religion with its "upon founding a Religion" triggers, EnhancingReligion →
+    /// EnhancedReligion with "upon enhancing a Religion"), then the adopting triggers, the belief's own triggerable
+    /// uniques and updateStatsForNextTurn (applyBeliefTriggers).
+    func chooseBeliefsByTrigger(civId: Int, _ belief: String) {
+        guard let i = civIndex(civId) else { return }
+        civs[i].freeBeliefsByType = [:]
+        if rs.beliefs[belief]?.type == "Pantheon" && civs[i].pantheonBelief == nil { civs[i].pantheonBelief = belief; noteReligionFounded(belief); stampReligionFoundingTurn(i) }
+        else { civs[i].religionBeliefs.append(belief) }
+        invalidateHappiness(civId)
+        switch civs[i].pendingReligion {
+        case "founding" where civs[i].religionName != nil:
+            civs[i].pendingReligion = nil
+            triggerConditionalUniques(civId: civId) { $0.pattern == "upon founding a Religion" }
+        case "enhancing":
+            civs[i].pendingReligion = nil
+            civs[i].religionEnhanced = true
+            triggerConditionalUniques(civId: civId) { $0.pattern == "upon enhancing a Religion" }
+        default: break
+        }
+        applyBeliefTriggers(civId: civId, [belief])
     }
 
     /// Unciv chooseBeliefs(useFreeBeliefs = true) for ReformReligion: spend the free belief counter
@@ -119,6 +149,7 @@ extension GameState {
         var rest = beliefs
         if civs[i].pantheonBelief == nil && civs[i].religionName == nil, let first = rest.first, rs.beliefs[first]?.type == "Pantheon" {
             civs[i].pantheonBelief = first; rest.removeFirst()   // religionState None → foundPantheon(useFreeBelief = true)
+            noteReligionFounded(first); stampReligionFoundingTurn(i)
             triggerConditionalUniques(civId: civId) { $0.pattern == "upon founding a Pantheon" }
         }
         civs[i].religionBeliefs += rest
@@ -231,11 +262,15 @@ extension GameState {
         // updateCivResources when the majority changed, then cityStats.update() when the followers changed - all while
         // the new religion holds NO belief yet (chooseBeliefs adds them afterwards), so pantheonBelief is set after the loop.
         // Ours only added the pressure: no city refreshed its stored stats, and the loop walked the global city list.
+        pantheonInFounding = (civId, belief)
         for c in cities(of: civId) {
             guard let ci = cityIndex(c.id) else { continue }
             addPressure(cityIndex: ci, belief, 200 * cities[ci].population)
         }
+        pantheonInFounding = nil
         civs[i].pantheonBelief = belief   // Unciv chooseBeliefs → religion!!.addBeliefs(beliefs)
+        noteReligionFounded(belief)   // foundPantheon: `gameInfo.religions[beliefName] = religion!!` (ReligionManager.kt:148)
+        stampReligionFoundingTurn(i)   // Unciv 4.22.12: `Religion(beliefName, gameInfo, civInfo, gameInfo.turns)`
         // Unciv ReligionManager.foundPantheon: every other human hears "[civ] has founded pantheon [belief]!" (or "[An unknown civilization] …")
         // - `civilizations.filter { it.isHuman() && it != civInfo }`: a defeated human and a spectator too
         for h in civs where h.isPlayer && h.id != civId {
@@ -266,6 +301,8 @@ extension GameState {
         // Unciv ReligionManager.mayFoundReligionHere: a city centre that is not already a holy city
         guard let ui = unitIndex(unitId), let ci = civIndex(units[ui].civId), let city = city(at: units[ui].coord), !city.isHolyCity else { return false }
         guard units[ui].def.canFoundReligion, units[ui].abilityToTimesUsed.isEmpty, units[ui].movementLeft > 0, canFoundReligion(civs[ci]) else { return false }   // Unciv <if it hasn't used other actions yet>: abilityToTimesUsed.isEmpty()
+        // Unciv: if (religionState == ReligionState.None) shouldChoosePantheonBelief = true
+        if civs[ci].pantheonBelief == nil && civs[ci].religionName == nil { civs[ci].shouldChoosePantheonBelief = true }
         civs[ci].pendingReligion = "founding"
         civs[ci].foundingCityId = city.id
         let spentId = units[ui].id
@@ -285,6 +322,14 @@ extension GameState {
         return true
     }
 
+    /// Unciv 4.22.12 Religion.foundingTurn: stamped once, when the civ's first religion object (its pantheon, or a religion
+    /// founded without one) is made
+    func stampReligionFoundingTurn(_ ci: Int, foundingReligion: Bool = false) {
+        guard civs[ci].religionFoundingTurn == nil else { return }
+        // a religion founded on a pantheon from a save older than the field takes that pantheon's 0, as Unciv's default
+        civs[ci].religionFoundingTurn = foundingReligion && civs[ci].pantheonBelief != nil ? 0 : uncivTurns
+    }
+
     /// Unciv ReligionManager.foundReligion(displayName, name): the religion exists (with the pantheon's beliefs only),
     /// the holy city gets its pressure, the religious units switch, the humans hear of it. The state stays
     /// FoundingReligion (our pendingReligion "founding") until chooseBeliefs - the AI rates its beliefs in between
@@ -295,6 +340,8 @@ extension GameState {
         guard religionNameIsValid(name), displayName.map({ religionDisplayNameIsValid($0) }) ?? true else { return false }
         let city = cities[cityIdx]
         civs[ci].religionName = name
+        noteReligionFounded(name)   // foundReligion: `gameInfo.religions[name] = newReligion` (ReligionManager.kt:483)
+        stampReligionFoundingTurn(ci, foundingReligion: true)   // Unciv 4.22.12: `religion?.foundingTurn ?: gameInfo.turns` - the pantheon's turn if there is one
         civs[ci].religionDisplayName = displayName.flatMap { $0 == name ? nil : $0.trimmingCharacters(in: .whitespaces) }
         // Unciv foundReligion: newReligion.addBeliefs(religion.getAllBeliefsOrdered()) - only the pantheon's beliefs so far
         var religionBeliefs = civs[ci].religionBeliefs
@@ -310,6 +357,7 @@ extension GameState {
         addPressure(cityIndex: cityIdx, name, cities[cityIdx].population * 500)
         // Unciv: foundingCityId = null; shouldChoosePantheonBelief = false
         civs[ci].foundingCityId = nil
+        civs[ci].shouldChoosePantheonBelief = false
         // Unciv ReligionManager.foundReligion: religious units that take the civ's religion switch to the new one.
         let newReligionOwner = civs[ci].id
         for j in units.indices where units[j].civId == newReligionOwner && units[j].def.isReligious && units[j].def.uniques.contains("Takes your religion over the one in their birth city") { units[j].religion = name }
@@ -333,7 +381,7 @@ extension GameState {
         civs[ci].pendingReligion = nil
         // Unciv chooseBeliefs: freeBeliefs.clear(), then religion!!.addBeliefs(beliefs) (updateUniqueMaps at once)
         civs[ci].freeBeliefsByType = [:]
-        for b in beliefs { if rs.beliefs[b]?.type == "Pantheon" && civs[ci].pantheonBelief == nil { civs[ci].pantheonBelief = b }; civs[ci].religionBeliefs.append(b) }
+        for b in beliefs { if rs.beliefs[b]?.type == "Pantheon" && civs[ci].pantheonBelief == nil { civs[ci].pantheonBelief = b; noteReligionFounded(b); stampReligionFoundingTurn(ci) }; civs[ci].religionBeliefs.append(b) }
         invalidateHappiness(civs[ci].id)   // founder beliefs feed civUniques; Unciv's unique maps update immediately
         let founderId = civs[ci].id, newBeliefs = beliefs
         triggerConditionalUniques(civId: founderId) { $0.pattern == "upon founding a Religion" }
@@ -427,18 +475,30 @@ extension GameState {
             if civs[ci].faithStored >= cost {
                 let chance = Double(Float(5 + civs[ci].faithStored - cost) / Float(100))   // Unciv (5f + storedFaith - prophetCost) / 100f
                 // Unciv ReligionManager: Random(gameInfo.turns).nextFloat() — the same draw for every civ this turn, so a reload cannot reroll it
-                if prophetRandom() < chance, let seer = rs.units.values.first(where: { $0.canFoundReligion }) {
+                // Unciv generateProphet: getGreatProphetEquivalent, the civ's own unit with its own "[] times". Ours took the
+                // first of the unordered rs.units, so in RekMOD a process could pick Tibet's Dalai Lama: Greece's t=103 prophet
+                // was announced as one, and China's t=126 Great Prophet got its five spreads instead of four (t=133 Athens).
+                if prophetRandom() < chance, let seer = greatProphetEquivalent(civId) {
                     let home = civs[ci].holyCityId.flatMap { city($0) }.flatMap { $0.civId == civId && $0.isHolyCity ? $0 : nil } ?? capital(of: civId)   // Unciv getHolyCity(): isHolyCityOf (not blocked), and only while we own it
-                    if let c = home, let unit = spawnUnit(equivalentUnitName(civId, seer.name), civId: civId, at: c.coord), let ui = unitIndex(unit.id) {
+                    if let c = home, let unit = spawnUnit(seer.name, civId: civId, at: c.coord) {
                         civs[ci].faithStored -= cost
                         civs[ci].prophetsEarned += 1
-                        let prophetName = equivalentUnit(civId, seer).name
+                        let prophetName = seer.name
+                        if civs[ci].boughtWithIncreasingPrice[prophetName] == nil { civs[ci].boughtItemsOrder.append(prophetName) }   // a new Counter key goes last
                         civs[ci].boughtWithIncreasingPrice[prophetName] = (civs[ci].boughtWithIncreasingPrice[prophetName] ?? (civs[ci].prophetsEarned - 1)) + 1   // Unciv boughtItemsWithIncreasingPrice.add(prophet, 1)
-                        addConstructionBonuses(unitIndex: ui, city: c)   // Unciv: the birth city's bonuses apply
-                        units[ui].religion = civs[ci].religionName ?? civs[ci].pantheonBelief   // Unciv generateProphet: prophet.religion = religion!!.name, overriding addUnit's birth-city majority
-                        units[ui].charges = seer.spreadCharges + units[ui].promotions.reduce(0) { $0 + extraSpreadTimes(promotion: $1) }   // Unciv getMaxUsages: plus Devout's extra time
-                        units[ui].customName = rs.unitNameGroups["Prophet"].flatMap { rng.pick($0) }
+                        // Unciv generateProphet holds the MapUnit addUnit placed: once the prophet's own effects have upgraded it
+                        // away, the destroyed one (its bonus promotions fire their triggers on it, its religion and charges stay
+                        // on it - placedUnitIndex); the faith is spent all the same
+                        addConstructionBonuses(HeldUnit(id: unit.id, gen: 0), city: c)   // Unciv: the birth city's bonuses apply
+                        if let ui = placedUnitIndex(unit) {
+                            units[ui].religion = civs[ci].religionName ?? civs[ci].pantheonBelief   // Unciv generateProphet: prophet.religion = religion!!.name, overriding addUnit's birth-city majority
+                            units[ui].charges = seer.spreadCharges + units[ui].promotions.reduce(0) { $0 + extraSpreadTimes(promotion: $1) }   // Unciv getMaxUsages of the equivalent unit itself: plus Devout's extra time
+                        }
+                        // No second name: Unciv generateProphet (ReligionManager.kt:201-221) keeps the one addUnit's
+                        // OneTimeUnitGetsName gave in spawnUnit (taken names left out, recorded in unitNamesTaken). Ours drew
+                        // another from the whole Prophet group here, a taken one included, over it.
                         notify(civId, "A [\(seer.name)] has been born in [\(c.name)]!", category: .General, icons: [seer.name], actions: [.unit(unit.coord, unit.id)])
+                        greatPersonBornQuests()   // Unciv 5.0.1 (78f4b2744): every alive city-state handles its individual quests
                     }
                 }
             }

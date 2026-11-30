@@ -114,11 +114,29 @@ extension GameState {
                 }
                 civs[oi].gold += Double(Int(total.gold)); goldTrace(civs[oi].id, Double(Int(total.gold))); civs[oi].faithStored += Double(Int(total.faith)); civs[oi].cultureStored += Double(Int(total.culture))
                 if Int(total.science) != 0 { addScience(civId: owner.id, Int(total.science)) }
-                let text = total.uncivText   // Unciv "[$statsGranted]": Stats.toString of the speed-scaled sum ("+67 Gold" on Quick)
+                // Unciv "[$statsGranted]" (CityReligionManager.kt:150): Stats.toString() of the speed-scaled sum - stringify() with
+                // the stat's font character and its name in the game's language, "+67 ¤Gold" on Quick (the reference's EV log)
+                let text = total.uncivTextWithIcons
                 if civs[oi].explored.contains(city.coord) { notify(owner.id, "You gained [\(text)] as your religion was spread to [\(city.name)]", category: .Religion, icons: ["Faith"], coord: city.coord) }
                 else { notify(owner.id, "You gained [\(text)] as your religion was spread to an unknown city", category: .Religion, icons: ["Faith"]) }
             }
         }
+    }
+
+    /// RELTRACE=<city>: the same RELT lines as the Unciv probe copy (pressures and the stored followers in their
+    /// Counter order, the majority from the stored field); reads only, never fills the followers cache
+    static let relTraceCity = ProcEnv["RELTRACE"]
+    func relTrace(_ ci: Int, _ tag: String, by: String = #function) {
+        guard let q = GameState.relTraceCity, cities.indices.contains(ci), cities[ci].name == q else { return }
+        let c = cities[ci]
+        let fol = religionFollowersCache[c.id] ?? [:]
+        let order = religionFollowersOrderCache[c.id] ?? []
+        var maj = "-"
+        if !fol.isEmpty { var top: (String, Int)? = nil; for k in order { let v = fol[k] ?? 0; if top == nil || v > top!.1 { top = (k, v) } }
+            if let t = top, t.0 != noReligionName, t.1 >= c.population / 2 { maj = t.0 } }
+        func e(_ x: String) -> String { x.replacingOccurrences(of: " ", with: "_") }
+        print("RELT t=\(uncivTurns) \(tag) pop=\(c.population) press=" + c.orderedPressureKeys.map { "\(e($0)):\(Int(c.religionPressure[$0]!))" }.joined(separator: ",") +
+              " fol=" + order.map { "\(e($0)):\(fol[$0] ?? 0)" }.joined(separator: ",") + " maj=\(e(maj)) by=\(by)")
     }
 
     /// Unciv CityReligionManager.removeAllPressuresExceptFor: keeps the religion and noReligionName (100 when it had none)
@@ -131,6 +149,7 @@ extension GameState {
         if let p = old[religion] { cities[ci].religionPressure[religion] = p }
         if atheism != 0 { cities[ci].religionPressure[noReligionName] = atheism }
         updateNumberOfFollowers(cityIndex: ci)
+        if GameState.relTraceCity != nil { relTrace(ci, "REMOVEALL") }
     }
 
     /// Unciv CityReligionManager.addPressure: nothing without religion; the pressure, then (by default) updateNumberOfFollowers
@@ -138,6 +157,7 @@ extension GameState {
         guard religionEnabled else { return }
         if cities[ci].religionPressure[noReligionName] == nil { cities[ci].religionPressure[noReligionName] = 100 }   // Unciv clearAllPressures at construction
         cities[ci].religionPressure[religion, default: 0] += Double(amount)
+        if GameState.relTraceCity != nil { relTrace(ci, "ADD \(religion.replacingOccurrences(of: " ", with: "_")) \(amount) upd=\(shouldUpdateFollowers)") }
         if shouldUpdateFollowers { updateNumberOfFollowers(cityIndex: ci) }
     }
 
@@ -150,6 +170,7 @@ extension GameState {
         let oldMajority = checkForReligionAdoption ? majorityReligion(of: cities[ci]) : nil
         let previousFollowers = followers(of: cities[ci])
         let fresh = computeFollowers(cities[ci]); religionFollowersCache[cityId] = fresh.counts; religionFollowersOrderCache[cityId] = fresh.order
+        if GameState.relTraceCity != nil, cities[ci].population > 0 { relTrace(ci, "UPD chk=\(checkForReligionAdoption)") }
         guard cities[ci].population > 0, checkForReligionAdoption else { return }
         let newMajority = majorityReligion(of: cities[ci])
         if oldMajority != newMajority, let m = newMajority { triggerReligionAdoption(cityId: cityId, m) }
@@ -328,7 +349,7 @@ extension GameState {
     /// only the action's `takeIf { canActivateSideEffects }` asks for a movement point), the default its use.
     func canRemoveHeresy(_ unit: Unit, at c: HexCoord, needMovement: Bool = true) -> Bool {
         // Unciv UnitActionsReligion.getRemoveHeresyAction: "if (religion.isPantheon()) return" — only a founded religion purges heresy
-        guard religionEnabled, unit.def.canRemoveReligions, !needMovement || unit.movementLeft > 0, let city = city(at: c), city.civId == unit.civId, owningCity(unit.coord)?.id == city.id, let r = unit.religion, religionIsMajor(r) else { return false }   // Unciv: tile.getCity() is ours
+        guard religionEnabled, unitHasUnique(unit, GameState.canRemoveHeresy), !needMovement || unit.movementLeft > 0, let city = city(at: c), city.civId == unit.civId, owningCity(unit.coord)?.id == city.id, let r = unit.religion, religionIsMajor(r) else { return false }   // Unciv: tile.getCity() is ours
         return city.religionPressure.keys.contains { $0 != r }
     }
 
@@ -389,6 +410,7 @@ extension GameState {
     /// global city array once the whole loop was over).
     func cityReligionEndTurn(cityId: Int) {
         guard religionEnabled, let idx = cityIndex(cityId) else { return }
+        if GameState.relTraceCity != nil { relTrace(idx, "SURR") }
         do {
             // Unciv getAffectedBySurroundingCities: every addPressure(..., false), in the order they come, then ONE
             // updateNumberOfFollowers - the adoption first, then updateCivResources ("follower uniques can provide

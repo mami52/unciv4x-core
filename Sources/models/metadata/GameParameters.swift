@@ -4,17 +4,57 @@
 
 import Foundation
 struct GameSettings: Codable {
-    /// Unciv MapParameters as a map file carries them, from `p` (the map's own) onto these settings: a game on a map file
-    /// plays on `tileMap.mapParameters` as loaded (GameStarter's loadMap path never takes gameSetupInfo.mapParameters),
-    /// and the editor saves the map's parameters. The seed and the map's size stay with the caller.
-    mutating func takeMapParameters(_ p: GameSettings) {
-        mapType = p.mapType; mapShape = p.mapShape
-        ancientRuins = p.ancientRuins; naturalWonders = p.naturalWonders
-        resourceSetting = p.resourceSetting; strategicBalance = p.strategicBalance; legendaryStart = p.legendaryStart
+    /// Unciv MapParameters as a map carries them (`tileMap.mapParameters`), from `p` onto these settings: a game on a map
+    /// file plays on the file's own (GameStarter's loadMap path never takes gameSetupInfo.mapParameters), GameSetupInfo(gameInfo)
+    /// clones a game's for "Start new game", and the editor's last setup keeps its map's. The seed, the map's size and its
+    /// ruleset stay with the caller.
+    mutating func takeMapParameters(_ p: MapParameters) {
+        mapType = p.type
+        mapShape = ["Hexagonal", "Flat Earth Hexagonal"].contains(p.shape) ? p.shape : "Rectangular"   // Unciv MapShape
+        ancientRuins = !p.noRuins; naturalWonders = !p.noNaturalWonders
+        resourceSetting = p.mapResources; strategicBalance = p.strategicBalance; legendaryStart = p.legendaryStart
         tilesPerBiomeArea = p.tilesPerBiomeArea; maxCoastExtension = p.maxCoastExtension; elevationExponent = p.elevationExponent
         temperatureIntensity = p.temperatureIntensity; vegetationRichness = p.vegetationRichness
         rareFeaturesRichness = p.rareFeaturesRichness; waterThreshold = p.waterThreshold; temperatureShift = p.temperatureShift
-        if p.uncivNumberOfTiles != nil { uncivNumberOfTiles = p.uncivNumberOfTiles }
+        if let n = p.numberOfTiles { uncivNumberOfTiles = n }
+        resourceRichness = p.resourceRichness; mirroring = p.mirroring
+        mapParametersName = p.name; mapCreatedWithVersion = p.createdWithVersion
+    }
+    /// Unciv GameSetupInfo.mapParameters as these settings hold them, for `map` - the parameters a map made from this
+    /// setup keeps (GameStarter: `tileMap.mapParameters = mapParameters.clone()`): its size and wrap the map's own, the
+    /// seed the setup's unless the caller has the map's.
+    func mapParameters(for map: GameMap, seed: Int64? = nil) -> MapParameters {
+        var p = MapParameters()
+        p.name = mapParametersName; p.type = mapType; p.shape = mapShape
+        p.mapSize = map.uncivSize
+        p.mapResources = resourceSetting; p.mirroring = mirroring
+        p.noRuins = !ancientRuins; p.noNaturalWonders = !naturalWonders
+        p.worldWrap = map.wrapX; p.strategicBalance = strategicBalance; p.legendaryStart = legendaryStart
+        // the map's own ruleset: MapParameters' default - Gods & Kings, no mods (MapParameters.kt:88-89) - unless the map
+        // editor wrote its own into the setup (MapEditorScreen.kt:276-277, saveDefaultParameters)
+        p.mods = mapParametersMods ?? []; p.baseRuleset = mapParametersBaseRuleset ?? Ruleset.baseRulesetName
+        p.createdWithVersion = mapCreatedWithVersion
+        p.seed = seed ?? Int64(truncatingIfNeeded: self.seed)
+        p.tilesPerBiomeArea = tilesPerBiomeArea; p.maxCoastExtension = maxCoastExtension; p.elevationExponent = elevationExponent
+        p.temperatureIntensity = temperatureIntensity; p.vegetationRichness = vegetationRichness
+        p.rareFeaturesRichness = rareFeaturesRichness; p.resourceRichness = resourceRichness
+        p.waterThreshold = waterThreshold; p.temperatureShift = temperatureShift
+        return p
+    }
+    /// Unciv MapParameters.mapSize and worldWrap of the map a game is played on - a map file's own, or a save's - which the
+    /// game keeps as its tileMap.mapParameters (GameStarter.kt:78-81 "Don't override the map parameters") and
+    /// GameSetupInfo(gameInfo) clones for "Start new game" (GameSetupInfo.kt:17), as it does every other map parameter:
+    /// the size's name - a predefined size, "Auto" or "Custom" - and its radius (a hexagonal map's, our 2r+1 width and
+    /// height, as NewGameScreen.applySize keeps a size in the settings) or width and height, which MapParametersTable's
+    /// custom size fields start from (a predefined or resolved Auto MapSize carries its own). Ours kept the size and wrap
+    /// of the setup the game was started from, so a new game from it was generated at those. The one place the map's size
+    /// reaches the settings: GameSetupInfo(gameInfo) (NewGameScreen.setupInfo) only clones them.
+    mutating func takeMapSizeAndWrap(of map: GameMap) {
+        worldWrap = map.wrapX
+        guard let size = map.uncivSize else { return }   // a map from before the size was kept: as it was
+        mapSizeName = MapSizePreset(rawValue: size.name) != nil || size.name == "Auto" ? size.name : "Custom"
+        if size.isHexagonal { mapWidth = 2 * size.radius + 1; mapHeight = 2 * size.radius + 1 }
+        else { mapWidth = size.width; mapHeight = size.height }
     }
 
     var mapDescription: String = ""          // Unciv TileMap.description, carried in from a loaded custom map
@@ -37,6 +77,13 @@ struct GameSettings: Codable {
     var customMap: String? = nil
     var isOnline: Bool = false
     var gameId: String? = nil
+    /// Unciv GameParameters.multiplayerServerUrl: the server the game was last downloaded from (MultiplayerServer.tryDownloadGame
+    /// sets it), which the list's preview refresh asks (MultiplayerGamePreview.update) - nil for a game never downloaded.
+    var multiplayerServerUrl: String? = nil
+    /// Unciv GameParameters.acceptedModCheckErrors: the mod check's text the player accepted in AcceptModErrorsPopup
+    /// (NewGameScreen.kt:154), "" again whenever the new game screen's ruleset is rebuilt (GameOptionsTable.updateRuleset,
+    /// reloadRuleset); written into the save, read by nothing
+    var acceptedModCheckErrors: String = ""
     var ragingBarbarians: Bool = false
     var oneCityChallenge: Bool = false
     var randomNation: Bool = false
@@ -66,6 +113,11 @@ struct GameSettings: Codable {
     var shufflePlayerOrder: Bool = false
     // Unciv GameParameters: civilization stats visibility and online timers
     var showCivilizationStats: Bool = true   // Unciv: showVictoryStats = true, getter `field ?: showVictoryStats`
+    /// Unciv's showCivilizationStats is a `Boolean?` (GameParameters.kt:41-48) whose field stays null until something sets it -
+    /// the new game screen's checkbox (GameOptionsTable.kt:230) or clone() from the last game setup (GameParameters.kt:98,
+    /// GameSetupInfo.kt:17-19) - and libGDX's Json leaves a null field out. False only for a game read from an Unciv save
+    /// that had no showCivilizationStats; ours set it, as Unciv's clone from the last game setup does
+    var showCivilizationStatsSet: Bool = true
     var showDemographics: Bool = false
     var showRankings: Bool = true
     var godMode: Bool = false   // Unciv GameParameters.godMode (Debug tab "God mode (current game)")
@@ -96,12 +148,29 @@ struct GameSettings: Codable {
     var rareFeaturesRichness: Double = 0.05
     var waterThreshold: Double = 0
     var temperatureShift: Double = 0
-    private enum CodingKeys: String, CodingKey { case mapWidth, mapHeight, playerNation, opponentCount, seed, difficulty, speed, baseRuleset, mapType, barbarians, victoryTypes, humanPlayers, mods, customMap, isOnline, gameId, religionEnabled, espionageEnabled, worldWrap, ragingBarbarians, oneCityChallenge, randomNation, cityStateCount, noCityRazing, ancientRuins, naturalWonders, startingEra, mapShape, seaLevel, temperature, rainfall, resourceSetting, maxTurns, players, randomNumberOfPlayers, minNumberOfPlayers, maxNumberOfPlayers, randomNumberOfCityStates, minNumberOfCityStates, maxNumberOfCityStates, enableRandomNationsPool, randomNationsPool, nuclearWeaponsEnabled, noStartBias, shufflePlayerOrder, mapMainType, mapSizeName, uncivNumberOfTiles, mapDescription, legendaryStart, strategicBalance, randomMapShapes, randomMapTypes, randomMapSizes, randomMapResources, tilesPerBiomeArea, maxCoastExtension, elevationExponent, temperatureIntensity, vegetationRichness, rareFeaturesRichness, waterThreshold, temperatureShift, showCivilizationStats, showDemographics, showRankings, showCharts, hideOtherCivilizationStats, showAdditionalRankingTypes, anyoneCanSpectate, minutesUntilSkipTurn, minutesUntilForceResign, minutesRecoveredPerTurn, godMode }
+    /// Unciv MapParameters.resourceRichness (a Float, the map editor's slider) and mirroring (MapMirroringType's label):
+    /// only the editor sets them, and a map file keeps them in its mapParameters
+    var resourceRichness: Double = 0.1
+    var mirroring: String = "None"
+    /// Unciv MapParameters.name / createdWithVersion as a map file carries them: the name it was saved under
+    /// (MapEditorSaveTab) and the version whose MapGenerator made it ("" here when it was made by ours)
+    var mapParametersName: String = ""
+    var mapCreatedWithVersion: String = ""
+    /// Saves from before the map kept its own MapParameters (GameMap.mapParameters): a game on a map file kept the file's
+    /// seed here. Kept only to give such a save's map its parameters; nothing sets it.
+    private(set) var legacyMapParametersSeed: Int64? = nil
+    /// Unciv MapParameters.mods / baseRuleset: the map's own ruleset ("used mainly for the map editor"), apart from the
+    /// game's (GameParameters). Only the map editor writes them into lastGameSetup (saveDefaultParameters) and reads them
+    /// back for its Mods page (getDefaultParameters); nil is MapParameters' default - no mods, Gods & Kings.
+    var mapParametersMods: [String]? = nil
+    var mapParametersBaseRuleset: String? = nil
+    private enum CodingKeys: String, CodingKey { case mapWidth, mapHeight, playerNation, opponentCount, seed, difficulty, speed, baseRuleset, mapType, barbarians, victoryTypes, humanPlayers, mods, customMap, isOnline, gameId, religionEnabled, espionageEnabled, worldWrap, ragingBarbarians, oneCityChallenge, randomNation, cityStateCount, noCityRazing, ancientRuins, naturalWonders, startingEra, mapShape, seaLevel, temperature, rainfall, resourceSetting, maxTurns, players, randomNumberOfPlayers, minNumberOfPlayers, maxNumberOfPlayers, randomNumberOfCityStates, minNumberOfCityStates, maxNumberOfCityStates, enableRandomNationsPool, randomNationsPool, nuclearWeaponsEnabled, noStartBias, shufflePlayerOrder, mapMainType, mapSizeName, uncivNumberOfTiles, mapDescription, legendaryStart, strategicBalance, randomMapShapes, randomMapTypes, randomMapSizes, randomMapResources, tilesPerBiomeArea, maxCoastExtension, elevationExponent, temperatureIntensity, vegetationRichness, rareFeaturesRichness, waterThreshold, temperatureShift, resourceRichness, mirroring, mapParametersName, mapCreatedWithVersion, legacyMapParametersSeed = "mapParametersSeed", mapParametersMods, mapParametersBaseRuleset, showCivilizationStats, showCivilizationStatsSet, showDemographics, showRankings, showCharts, hideOtherCivilizationStats, showAdditionalRankingTypes, anyoneCanSpectate, minutesUntilSkipTurn, minutesUntilForceResign, minutesRecoveredPerTurn, godMode, multiplayerServerUrl, acceptedModCheckErrors }
     init() {}
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         players = try c.decodeIfPresent([PlayerSetup].self, forKey: .players) ?? [PlayerSetup(chosenCiv: "Random", isHuman: true), PlayerSetup(), PlayerSetup(), PlayerSetup()]
         showCivilizationStats = try c.decodeIfPresent(Bool.self, forKey: .showCivilizationStats) ?? true
+        showCivilizationStatsSet = try c.decodeIfPresent(Bool.self, forKey: .showCivilizationStatsSet) ?? true
         showDemographics = try c.decodeIfPresent(Bool.self, forKey: .showDemographics) ?? false
         showRankings = try c.decodeIfPresent(Bool.self, forKey: .showRankings) ?? true
         godMode = try c.decodeIfPresent(Bool.self, forKey: .godMode) ?? false
@@ -141,6 +210,13 @@ struct GameSettings: Codable {
         rareFeaturesRichness = try c.decodeIfPresent(Double.self, forKey: .rareFeaturesRichness) ?? 0.05
         waterThreshold = try c.decodeIfPresent(Double.self, forKey: .waterThreshold) ?? 0
         temperatureShift = try c.decodeIfPresent(Double.self, forKey: .temperatureShift) ?? 0
+        resourceRichness = try c.decodeIfPresent(Double.self, forKey: .resourceRichness) ?? 0.1
+        mirroring = try c.decodeIfPresent(String.self, forKey: .mirroring) ?? "None"
+        mapParametersName = try c.decodeIfPresent(String.self, forKey: .mapParametersName) ?? ""
+        mapCreatedWithVersion = try c.decodeIfPresent(String.self, forKey: .mapCreatedWithVersion) ?? ""
+        legacyMapParametersSeed = try c.decodeIfPresent(Int64.self, forKey: .legacyMapParametersSeed)
+        mapParametersMods = try c.decodeIfPresent([String].self, forKey: .mapParametersMods)
+        mapParametersBaseRuleset = try c.decodeIfPresent(String.self, forKey: .mapParametersBaseRuleset)
         mapWidth = try c.decodeIfPresent(Int.self, forKey: .mapWidth) ?? 44
         mapHeight = try c.decodeIfPresent(Int.self, forKey: .mapHeight) ?? 30
         playerNation = try c.decodeIfPresent(String.self, forKey: .playerNation) ?? "Rome"
@@ -149,7 +225,7 @@ struct GameSettings: Codable {
         difficulty = try c.decodeIfPresent(String.self, forKey: .difficulty) ?? "Prince"
         speed = try c.decodeIfPresent(String.self, forKey: .speed) ?? "Quick"   // Unciv Speed.DEFAULT
         baseRuleset = try c.decodeIfPresent(String.self, forKey: .baseRuleset) ?? Ruleset.baseRulesetName   // Unciv GameParameters.baseRuleset = Civ_V_GnK
-        mapType = try c.decodeIfPresent(String.self, forKey: .mapType) ?? "Pangaea"   // Unciv MapParameters.type = MapType.pangaea
+        mapType = GameSettings.mapTypeOfEarlyBuilds(try c.decodeIfPresent(String.self, forKey: .mapType) ?? "Pangaea")   // Unciv MapParameters.type = MapType.pangaea
         barbarians = try c.decodeIfPresent(Bool.self, forKey: .barbarians) ?? true
         victoryTypes = try c.decodeIfPresent(Set<String>.self, forKey: .victoryTypes) ?? ["Domination", "Scientific", "Cultural", "Time", "Diplomatic"]
         religionEnabled = try c.decodeIfPresent(Bool.self, forKey: .religionEnabled) ?? true
@@ -160,6 +236,8 @@ struct GameSettings: Codable {
         customMap = try c.decodeIfPresent(String.self, forKey: .customMap)
         isOnline = try c.decodeIfPresent(Bool.self, forKey: .isOnline) ?? false
         gameId = try c.decodeIfPresent(String.self, forKey: .gameId)
+        multiplayerServerUrl = try c.decodeIfPresent(String.self, forKey: .multiplayerServerUrl)
+        acceptedModCheckErrors = try c.decodeIfPresent(String.self, forKey: .acceptedModCheckErrors) ?? ""
         ragingBarbarians = try c.decodeIfPresent(Bool.self, forKey: .ragingBarbarians) ?? false
         oneCityChallenge = try c.decodeIfPresent(Bool.self, forKey: .oneCityChallenge) ?? false
         randomNation = try c.decodeIfPresent(Bool.self, forKey: .randomNation) ?? false
@@ -175,5 +253,21 @@ struct GameSettings: Codable {
         resourceSetting = try c.decodeIfPresent(String.self, forKey: .resourceSetting) ?? "Default"
         maxTurns = try c.decodeIfPresent(Int.self, forKey: .maxTurns) ?? 500
         if maxTurns <= 0 { maxTurns = 500 }   // older saves wrote 0 for "speed default"
+    }
+}
+
+extension GameSettings {
+    /// Epochs's own settings and saves from its first builds (15 September 2026 on) name the map types its generator had
+    /// then - "Continents" was the default - and none of those names is one of Unciv 4.22.1's. They are read as the types
+    /// they stood for. This is only ever Epochs's own file format: an Unciv save keeps its name as Unciv does
+    /// (GameInfoSerialization), and the generator, like Unciv's (MapLandmassGenerator.kt:52, a `when` without else), gives
+    /// a name it does not know no landmass at all.
+    static func mapTypeOfEarlyBuilds(_ name: String) -> String {
+        switch name {
+        case "Continents": return "Two Continents"
+        case "Inland Sea": return "Inner Sea"
+        case "Smoothed Random", "Default": return "Perlin"
+        default: return name
+        }
     }
 }

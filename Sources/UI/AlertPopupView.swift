@@ -39,6 +39,24 @@ struct AlertPopupView: View {
                 .padding(16)
             }
         }
+        .onChange(of: alert, initial: true) { _, a in Self.chooseTrack(for: a, s: controller.state) }
+    }
+
+    /// Unciv AlertPopup's handlers choose the music as the popup opens - each popup, during the player's turn or at its
+    /// start, the last one opened deciding. (Their playVoice lines need voice files, which neither ruleset ships.)
+    static func chooseTrack(for alert: PopupAlert, s: GameState) {
+        let music = MusicController.shared
+        let civ = Int(alert.value).flatMap { s.civ($0) }
+        switch alert.type {
+        case .Defeated: if let c = civ { music.chooseTrack(prefix: c.nation, suffix: MusicMood.defeat, flags: .suffixMustMatch) }   // AlertPopup.kt:305
+        case .FirstContact: if let c = civ { _ = music.chooseTrack(prefix: c.nation, suffixes: MusicMood.themeOrPeace, flags: .setSpecific) }   // :393
+        case .GoldenAge: music.chooseTrack(prefix: s.player.nation, suffix: MusicMood.golden, flags: .setSpecific)   // :416 viewingCiv
+        case .StartIntro: _ = music.chooseTrack(prefix: s.player.nation, suffixes: MusicMood.themeOrPeace, flags: .setSpecific)   // :478
+        case .TechResearched: music.chooseTrack(prefix: alert.value, suffix: MusicMood.researched, flags: .setSpecific)   // :493
+        case .WarDeclaration: if let c = civ { music.chooseTrack(prefix: c.nation, suffix: MusicMood.war, flags: .setSpecific) }   // :508 the declaring civ
+        case .WonderBuilt: music.chooseTrack(prefix: alert.value, suffix: MusicMood.wonder, flags: .setSpecific)   // :551
+        default: break
+        }
     }
 
     private func close() { controller.dismissAlert(alert) }
@@ -60,7 +78,7 @@ struct AlertPopupView: View {
                 leader(c)
                 if c.isCityState {
                     // Unciv addFirstContact: "We have encountered the City-State of [${nation.name}]!"
-                    Text(L("We have encountered the City-State of [\(c.nation)]!")).font(Theme.body).multilineTextAlignment(.center)
+                    InlineIcons.text(LI("We have encountered the City-State of [\(c.nation)]!"), size: 14).font(Theme.body).multilineTextAlignment(.center)
                 } else {
                     // Unciv addFirstContact: addGoodSizedLabel(nation.introduction), no stand-in when the nation has none
                     Text(L(c.nationDef?.introduction ?? "")).font(Theme.body).multilineTextAlignment(.center)
@@ -123,13 +141,13 @@ struct AlertPopupView: View {
                 leader(bully)
                 let nice = s.relationshipLevel(bully.id, s.playerId) >= .neutral
                 // Unciv addBulliedOrAttackedProtectedOrAlliedMinor: "[${cityState.civName}]" filled in before tr()
-                let text: String = {
+                let text: String = FontRulesetIcons.showing {   // addGoodSizedLabel(text): tr() with its icons
                     switch alert.type {
                     case .BulliedProtectedMinor: return nice ? L("I've been informed that my armies have taken tribute from [\(cs.nation)], a city-state under your protection.\nI assure you, this was quite unintentional, and I hope that this does not serve to drive us apart.") : L("We asked [\(cs.nation)] for a tribute recently and they gave in.\nYou promised to protect them from such things, but we both know you cannot back that up.")
                     default: return nice ? L("It's come to my attention that I may have attacked [\(cs.nation)].\nWhile it was not my goal to be at odds with your empire, this was deemed a necessary course of action.") : L("I thought you might like to know that I've launched an invasion of one of your little pet states.\nThe lands of [\(cs.nation)] will make a fine addition to my own.")
                     }
-                }()
-                Text(text).font(Theme.body).multilineTextAlignment(.center)
+                }
+                InlineIcons.text(text, size: 14).font(Theme.body).multilineTextAlignment(.center)
             }
         case .Defeated:
             if let c = civ {
@@ -145,7 +163,7 @@ struct AlertPopupView: View {
             if let b = s.rs.buildings[alert.value] {
                 HStack(alignment: .top, spacing: 12) {
                     if !b.quote.isEmpty { Text(L(b.quote)).font(Theme.caption).foregroundStyle(Theme.creamDim) }
-                    Text(ObjectDescriptions.buildingShortUnciv(b)).font(Theme.small).foregroundStyle(Theme.cream)
+                    InlineIcons.text(FontRulesetIcons.showing { ObjectDescriptions.buildingShortUnciv(b) }, size: 10).font(Theme.small).foregroundStyle(Theme.cream)
                 }
             }
         case .TechResearched:
@@ -155,7 +173,7 @@ struct AlertPopupView: View {
             HStack(alignment: .top, spacing: 12) {
                 if let q = s.rs.techs[alert.value]?.quote, !q.isEmpty { Text(L(q)).font(Theme.caption).foregroundStyle(Theme.creamDim) }
                 ArtIcon(name: alert.value, folder: "TechIcons", fallback: "book", size: 64)
-                if let t = s.rs.techs[alert.value] { Text(ObjectDescriptions.techDescription(t, civId: s.playerId, s: s)).font(Theme.small).foregroundStyle(Theme.cream) }
+                if let t = s.rs.techs[alert.value] { InlineIcons.text(FontRulesetIcons.showing { ObjectDescriptions.techDescription(t, civId: s.playerId, s: s) }, size: 10).font(Theme.small).foregroundStyle(Theme.cream) }
             }
         case .GoldenAge:
             Text(L("GOLDEN AGE")).font(Theme.title(20)).foregroundStyle(Theme.gold)
@@ -163,7 +181,7 @@ struct AlertPopupView: View {
             Text(L("Your citizens have been happy with your rule for so long that the empire enters a Golden Age!")).font(Theme.body).multilineTextAlignment(.center)
         case .CityConquered:
             if let c = city {
-                Text(L("What would you like to do with the city of [\(c.name)]?")).font(Theme.heading(16)).multilineTextAlignment(.center)
+                Text(verbatim: L("What would you like to do with the city of [\(c.name)]?")).font(Theme.heading(16)).multilineTextAlignment(.center)
                 let mayNotAnnex = s.mayNotAnnexCities(s.playerId)   // Unciv CityConquered popup (One City Challenge)
                 // Unciv: foundingCivObject != null, `city.civ != foundingCivObject` ("can't liberate if the city actually
                 // belongs to those guys" - the city is still the loser's here) and the founder is not us
@@ -192,7 +210,7 @@ struct AlertPopupView: View {
             }
         case .CityTraded:
             if let c = city {
-                Text(L("What would you like to do with the city of [\(c.name)]?")).font(Theme.heading(16)).multilineTextAlignment(.center)
+                Text(verbatim: L("What would you like to do with the city of [\(c.name)]?")).font(Theme.heading(16)).multilineTextAlignment(.center)
                 if c.originalOwner >= 0, let orig = s.civ(c.originalOwner), !s.player.isAtWar(with: orig.id) {
                     button(L("Liberate (city returns to [\(orig.nation)])"), key: .char("l")) { answer("Liberate") }
                     note(L("Liberating a city returns it to its original owner, giving you a massive relationship boost with them!"))
@@ -220,14 +238,14 @@ struct AlertPopupView: View {
             }
         case .RecapturedCivilian:
             if let uid = Int(alert.value), let u = s.unit(uid), let orig = s.civ(u.originalCiv), orig.isAlive {
-                Text(L("Return [\(u.name)] to [\(orig.nation)]?")).font(Theme.heading(16)).multilineTextAlignment(.center)
+                InlineIcons.text(LI("Return [\(u.name)] to [\(orig.nation)]?"), size: 14).font(Theme.heading(16)).multilineTextAlignment(.center)
                 Divider2()
-                Text(L("The [\(u.name)] we liberated originally belonged to [\(orig.nation)]. They will be grateful if we return it to them.")).font(Theme.body).multilineTextAlignment(.center)
+                InlineIcons.text(LI("The [\(u.name)] we liberated originally belonged to [\(orig.nation)]. They will be grateful if we return it to them."), size: 14).font(Theme.body).multilineTextAlignment(.center)
             }
         case .GameHasBeenWon:
             // Unciv AlertPopup.addGameHasBeenWon
             if let v = s.victoryData, let winner = s.civ(v.winningCiv) {
-                Text(L("[\(winner.nation)] has won a [\(v.victoryType)] Victory!")).font(Theme.body).multilineTextAlignment(.center)
+                InlineIcons.text(LI("[\(winner.nation)] has won a [\(v.victoryType)] Victory!"), size: 14).font(Theme.body).multilineTextAlignment(.center)
             }
         case .TradeRequest:
             // Unciv TradePopup: the leader, both offer columns side by side (a resource says how many we own),
@@ -236,32 +254,36 @@ struct AlertPopupView: View {
                 leader(them)
                 HStack(alignment: .top, spacing: 24) {
                     VStack(spacing: 6) {
-                        Text(L("[\(them.nation)]'s trade offer")).font(Theme.body)
-                        Text(s.describe(offer.give, ownedBy: s.playerId, tail: offer.evTailGive, separator: "\n")).font(Theme.body).multilineTextAlignment(.center)
+                        InlineIcons.text(LI("[\(them.nation)]'s trade offer"), size: 14).font(Theme.body)
+                        InlineIcons.text(s.describe(offer.give, ownedBy: s.playerId, tail: offer.evTailGive, separator: "\n", request: offer, part: "give"), size: 14).font(Theme.body).multilineTextAlignment(.center)
                     }
                     VStack(spacing: 6) {
                         Text(L("Our trade offer")).font(Theme.body)
-                        Text(s.describe(offer.want, ownedBy: s.playerId, tail: offer.evTailWant, separator: "\n")).font(Theme.body).multilineTextAlignment(.center)
+                        InlineIcons.text(s.describe(offer.want, ownedBy: s.playerId, tail: offer.evTailWant, separator: "\n", request: offer, part: "want"), size: 14).font(Theme.body).multilineTextAlignment(.center)
                     }
                 }
                 Divider2()
                 if let line = them.nationDef?.tradeRequest, !line.isEmpty { Text(L(line)).font(Theme.body).multilineTextAlignment(.center) }
             }
         case .Event:
-            // Unciv AlertPopup.addEvent: event text, then one button per matching choice.
+            // Unciv AlertPopup.addEvent -> RenderEvent: the event's text and civilopediaText (no heading), then per matching
+            // choice a button labelled with the choice's text, its keyShortcut, and under it the choice's civilopediaText and
+            // its triggerable or Comment uniques not hidden from users. (No matching choice - nil - never opens: PopupAlert's
+            // alertShouldOpen drops it. An event without choices opens with its text alone; Unciv closes it by BACK,
+            // which iOS has not, so a Close button stands for that key.)
             let parts = alert.value.split(separator: "|", maxSplits: 1).map(String.init)
             let unitId = parts.count > 1 ? Int(parts[1]) : nil
             if let e = s.rs.events.first(where: { $0.name == parts[0] }) {
-                header(L(e.name), color: Theme.gold)
-                if !e.text.isEmpty { Text(L(e.text)).font(Theme.body).multilineTextAlignment(.center) }
+                if !e.text.isEmpty { InlineIcons.text(FontRulesetIcons.showing { L(e.text) }, size: 14).font(Theme.body).multilineTextAlignment(.center) }
                 ForEach(e.civilopediaText.filter { !$0.text.isEmpty }, id: \.text) { line in note(L(line.text)) }
                 let choices = s.matchingChoices(e, civId: s.playerId, unitId: unitId)
                 if choices.isEmpty { button(L("Close"), filled: true) { close() } }
                 ForEach(choices) { ch in
                     VStack(spacing: 3) {
-                        button(L(ch.name.isEmpty ? ch.text : ch.name), filled: true) { answer(ch.name.isEmpty ? ch.text : ch.name) }
-                        if !ch.name.isEmpty && !ch.text.isEmpty { note(L(ch.text)) }
-                        ForEach(ch.uniqueObjects.filter { !$0.text.isEmpty }, id: \.text) { u in note(L(u.text)) }
+                        let id = ch.name.isEmpty ? ch.text : ch.name   // what answerAlert matches the choice by
+                        button(L(ch.text), filled: true, key: Self.eventChoiceKey(ch.keyShortcut)) { answer(id) }
+                        ForEach(ch.civilopediaText.filter { !$0.text.isEmpty }, id: \.text) { line in note(L(line.text)) }
+                        ForEach(ch.uniqueObjects.filter(Self.eventChoiceShowsUnique), id: \.text) { u in note(L(ObjectDescriptions.displayText(u.text))) }
                     }
                 }
             }
@@ -295,7 +317,8 @@ struct AlertPopupView: View {
         case .DeclarationOfFriendship:
             if let c = civ, !s.player.isAtWar(with: c.id) {
                 buttonRow {
-                    button(L("Declare Friendship ([30] turns)"), filled: true, key: Self.confirm) { answer("Declare Friendship ([30] turns)") }
+                    // Unciv 5.0.1 (f9c694b77): `"Declare Friendship ([${viewingCiv.gameInfo.speed.dealDuration}] turns)"`
+                    button(L(s.declareFriendshipOption), filled: true, key: Self.confirm) { answer(s.declareFriendshipOption) }
                     button(L("We are not interested."), key: Self.cancel) { answer("We are not interested.") }
                 }
             } else { closeButton }
@@ -380,11 +403,25 @@ struct AlertPopupView: View {
     static let space = PopupKey.binding("Next turn alternate")   // AlertPopup.addCloseButton(text): KeyboardBinding.NextTurnAlternate
     static let confirm = PopupKey.binding("Confirm Dialog")       // KeyboardBinding.Confirm
     static let cancel = PopupKey.binding("Cancel Dialog")         // KeyboardBinding.Cancel
+    /// RenderEvent.addChoice: `KeyCharAndCode.parse(choice.keyShortcut)` - a single character (the ones this popup takes);
+    /// an empty or unparsable one adds no key
+    static func eventChoiceKey(_ text: String) -> PopupKey? {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        return t.count == 1 ? .char(Character(t.lowercased())) : nil
+    }
+    /// RenderEvent.addChoice: `uniqueObjects.filter { it.isTriggerable || it.type == UniqueType.Comment }.filterNot { it.isHiddenToUsers() }`
+    static func eventChoiceShowsUnique(_ u: Unique) -> Bool {
+        let triggerable = UniqueTypeInfo.of(u)?.targets.contains { $0.canAccept(.triggerable) || $0.canAccept(.unitTriggerable) } ?? false
+        let timed = u.conditionals.contains { $0.pattern == "for [] turns" }   // isTimedTriggerable (ConditionalTimedUnique)
+        guard triggerable || timed || u.pattern == "Comment []" else { return false }
+        return uniqueIsPlayerFacing(u.text)
+    }
     private func button(_ title: String, filled: Bool = false, destructive: Bool = false, enabled: Bool = true, key: PopupKey? = nil, esc: Bool = false, _ act: @escaping () -> Void) -> some View {
+        // a key activates the button with its Click (Popup.addButton / addCloseButton: onActivation + keyShortcuts), as a tap does
         Button(action: act) { Text(title) }.buttonStyle(ThemedButtonStyle(filled: filled, destructive: destructive)).disabled(!enabled)
-            .modifier(PopupKeyShortcut(key: key))
+            .modifier(enabled ? PopupKeyShortcut(key: key, action: act) : PopupKeyShortcut(key: nil, action: act))
             // Popup.addCloseButton: `keyShortcuts.add(KeyCharAndCode.BACK)` - ESC, a second key on the same button
-            .background { if esc && enabled { Button("", action: act).keyboardShortcut(.escape, modifiers: []).frame(width: 0, height: 0).opacity(0) } }
+            .modifier(ActivationKey(key: esc && enabled ? .escape : nil, action: act))
     }
 }
 
@@ -394,7 +431,8 @@ struct TradeThanksView: View {
     let civId: Int
     var body: some View {
         ZStack {
-            Color.black.opacity(0.55).ignoresSafeArea().bleedIntoCutout()
+            // Unciv TradeThanksPopup: addCloseButton - a tap outside closes it (Popup.getBehindClickListener)
+            Color.black.opacity(0.55).ignoresSafeArea().bleedIntoCutout().onTapGesture { if !UserSettings.neverCloseByTapOutside { controller.tradeThanksFrom = nil } }
             Panel(padding: 18, highlighted: true) {
                 VStack(spacing: 12) {
                     if let c = controller.state.civ(civId) {
@@ -405,9 +443,10 @@ struct TradeThanksView: View {
                     }
                     Text(L("Excellent!")).font(Theme.body)
                     // Unciv TradeThanksPopup: addCloseButton("Farewell.", KeyCharAndCode.SPACE) - Space, and ESC as every close button
+                    // addCloseButton: SPACE and BACK activate it, with its Click
                     Button(L("Farewell.")) { controller.tradeThanksFrom = nil }.buttonStyle(ThemedButtonStyle(filled: true))
-                        .keyboardShortcut(.space, modifiers: [])
-                        .background { Button("") { controller.tradeThanksFrom = nil }.keyboardShortcut(.escape, modifiers: []).frame(width: 0, height: 0).opacity(0) }
+                        .modifier(ActivationKey(key: .space) { controller.tradeThanksFrom = nil })
+                        .modifier(ActivationKey(key: .escape) { controller.tradeThanksFrom = nil })
                 }
             }
             .frame(maxWidth: 360)
@@ -419,10 +458,11 @@ struct TradeThanksView: View {
 /// AlertPopupView.PopupKey on a button: the binding's current key (none when it has none), or the fixed character.
 private struct PopupKeyShortcut: ViewModifier {
     let key: AlertPopupView.PopupKey?
+    let action: () -> Void
     func body(content: Content) -> some View {
         switch key {
-        case .binding(let name)?: content.modifier(BindingShortcut(name: name))
-        case .char(let c)?: content.keyboardShortcut(KeyEquivalent(c), modifiers: [])
+        case .binding(let name)?: content.modifier(ActivationKey(binding: name, action: action))
+        case .char(let c)?: content.modifier(ActivationKey(key: KeyEquivalent(c), action: action))
         case nil: content
         }
     }

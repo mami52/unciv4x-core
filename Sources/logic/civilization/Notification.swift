@@ -74,8 +74,8 @@ extension GameState {
         var inside: [HexCoord] = [], near: [HexCoord] = []
         for c in viewableTilesUncivOrder(civId) {
             guard let u = militaryUnitOn(c), u.civId != civId, me.isAtWar(with: u.civId) else { continue }
-            // Unciv notifyOfCloseEnemyUnits: Kotlin'de `&&` `||`'dan sıkı bağladığı için görünmezlik testi
-            // yalnızca "near our territory" dalına uygulanır — kendi toprağımızdaki birim her hâlükârda duyurulur.
+            // Unciv notifyOfCloseEnemyUnits: `&&` binds tighter than `||` in Kotlin, so the invisibility test applies
+            // only to the "near our territory" branch - a unit inside our own territory is announced in any case.
             if map[c]?.ownerCivId == civId { inside.append(c); continue }
             if u.def.isInvisible && !visibleUnits(for: civId).contains(where: { $0.id == u.id }) { continue }
             if map.neighbors(of: c).contains(where: { map[$0]?.ownerCivId == civId }) { near.append(c) }
@@ -172,10 +172,15 @@ extension GameState {
         return 0
     }
 
-    /// Unciv Civilization.revealMapWhenDefeated: a defeated single-player human sees the whole map.
+    /// Unciv Civilization.revealMapWhenDefeated: a defeated single-player human sees the whole map -
+    /// `if (isOnlineMultiplayer || !isCurrentPlayer()) return` (Civilization.kt:1222-1225): only the civ that is
+    /// gameInfo.currentPlayerCiv, the human who pressed Next Turn while the walk plays the others (GameInfo.kt:473-474).
+    /// Ours revealed it to any human: the scen deity game played with Greece human and a Spectator, Greece's last city
+    /// taken in Persia's turn of 69 - the Spectator's - had Greece in every tile's exploredBy, Unciv's in none of the new ones.
     func revealMapWhenDefeated(_ civId: Int) {
-        guard !settings.isOnline, let i = civIndex(civId), civs[i].isPlayer else { return }
+        guard !settings.isOnline, let i = civIndex(civId), civId == currentHuman.id else { return }
         civs[i].explored = Set(map.tiles.indices.filter { !map.missing.contains($0) }.map { map.tiles[$0].coord })   // gameInfo.tileMap.values
+        noteExplored(civId, civs[i].explored)
         checkExploredRegionForWholeMap(i)   // each Tile.setExplored also widens a human player's exploredRegion
     }
 

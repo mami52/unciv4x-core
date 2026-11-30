@@ -54,65 +54,87 @@ struct EventDef: Decodable, Identifiable {
 /// an event is available when its OnlyAvailable/Unavailable conditionals hold; Alert presentation asks the player,
 /// None picks a random matching choice, Floating just shows the text.
 extension GameState {
+    /// Unciv IHasUniques.isAvailable: every "Only available" holds and no "Unavailable" does, in the given context.
+    private func eventObjectIsAvailable(_ uniques: [Unique], _ ctx: UniqueContext) -> Bool {
+        if uniques.contains(where: { $0.pattern == "Only available" && !conditionalsHold($0, ctx) }) { return false }
+        return !uniques.contains(where: { $0.pattern == "Unavailable" && conditionalsHold($0, ctx) })
+    }
+    /// The context the event popup checks with (Unciv RenderEvent: the viewing civ and the event's unit).
+    private func eventPopupContext(civId: Int, unitId: Int?) -> UniqueContext {
+        UniqueContext(civId: civId, unit: unitId.flatMap { unit($0) })
+    }
     func eventIsAvailable(_ e: EventDef, civId: Int, unitId: Int? = nil) -> Bool {
-        let ctx = UniqueContext(civId: civId, city: capital(of: civId), unit: unitId.flatMap { unit($0) })
-        for u in e.uniqueObjects where u.pattern == "Only available" { if !conditionalsHold(u, ctx) { return false } }
-        for u in e.uniqueObjects where u.pattern == "Unavailable" { if conditionalsHold(u, ctx) { return false } }
-        return true
+        eventObjectIsAvailable(e.uniqueObjects, eventPopupContext(civId: civId, unitId: unitId))
     }
     func matchingChoices(_ e: EventDef, civId: Int, unitId: Int? = nil) -> [EventChoiceDef] {
-        let ctx = UniqueContext(civId: civId, city: capital(of: civId), unit: unitId.flatMap { unit($0) })
-        return e.choices.filter { ch in
-            if ch.uniqueObjects.contains(where: { $0.pattern == "Unavailable" && conditionalsHold($0, ctx) }) { return false }
-            if ch.uniqueObjects.contains(where: { $0.pattern == "Only available" && !conditionalsHold($0, ctx) }) { return false }
-            return true
-        }
+        matchingChoices(e, eventPopupContext(civId: civId, unitId: unitId)) ?? []
     }
-    /// Unciv UniqueTriggerActivation.TriggerEvent.
+    /// Unciv RenderEvent.isValid: `getMatchingChoices(...) != null` - an available event without choices is valid
+    func eventPopupIsValid(_ e: EventDef, civId: Int, unitId: Int? = nil) -> Bool {
+        matchingChoices(e, eventPopupContext(civId: civId, unitId: unitId)) != nil
+    }
+    /// Unciv Event.getMatchingChoices: nil when the event itself is unavailable or no choice is; an event without
+    /// choices gives an empty list.
+    func matchingChoices(_ e: EventDef, _ ctx: UniqueContext) -> [EventChoiceDef]? {
+        guard eventObjectIsAvailable(e.uniqueObjects, ctx) else { return nil }
+        if e.choices.isEmpty { return [] }
+        let available = e.choices.filter { eventObjectIsAvailable($0.uniqueObjects, ctx) }
+        if available.isEmpty { return nil }
+        // Unciv 4.22.8: "Only the first available choice is offered" (OnlyFirstAvailableChoiceIsChosen) - a when/case event
+        if e.uniqueObjects.contains(where: { $0.pattern == "Only the first available choice is offered" && conditionalsHold($0, ctx) }) {
+            return [available[0]]
+        }
+        return available
+    }
+    /// Unciv UniqueTriggerActivation.getTriggerFunction, TriggerEvent: `ctx` is the trigger's own
+    /// GameContext(civInfo, city, unit, tile) - the city or unit that fired it, never the capital in their place.
     @discardableResult
-    func triggerEvent(_ name: String, civId: Int, unitId: Int? = nil, triggerUniqueText: String = "") -> Bool {
-        guard let e = rs.events.first(where: { $0.name == name }), eventIsAvailable(e, civId: civId, unitId: unitId) else { return false }
-        let choices = matchingChoices(e, civId: civId, unitId: unitId)
-        if e.choices.isEmpty || choices.isEmpty {
-            if e.presentation != .None { notify(civId, e.text.isEmpty ? e.name : e.text, category: .General) }
-            return e.choices.isEmpty
+    func triggerEvent(_ name: String, civId: Int, unitId: Int? = nil, triggerUniqueText: String = "", context: UniqueContext? = nil) -> Bool {
+        let ctx = context ?? UniqueContext(civId: civId, unit: unitId.flatMap { unit($0) }, tile: unitId.flatMap { unit($0) }.flatMap { map[$0.coord] })
+        guard let e = rs.events.first(where: { $0.name == name }), let choices = matchingChoices(e, ctx) else { return false }
+        // Unciv 4.22.8: `if (choices.isEmpty()) return null` - a choiceless event triggers nothing, for any presentation
+        guard !choices.isEmpty else { return false }
+        // `if (civInfo.isAI() || event.presentation == Event.Presentation.None)` - the headless run plays its human as an AI
+        if civ(civId)?.isPlayer != true || epochsAutoplay || e.presentation == .None {
+            let pick = pickEventChoice(choices, ctx, uniqueText: triggerUniqueText)
+            return triggerChoice(pick, civId: civId, unitId: unitId)
         }
-        switch e.presentation {
-        case .None:
-            if let pick = pickEventChoice(choices, civId: civId, unitId: unitId, uniqueText: triggerUniqueText) { return triggerChoice(pick, civId: civId, unitId: unitId) }
-            return false
-        case .Alert:
-            // Unciv TriggerEvent: `if (civInfo.isAI() || presentation == None)` the choice is made at once - a human under
-            // AutoPlay gets the Alert too (the headless run plays the player as an AI)
-            if civ(civId)?.isPlayer == true, !epochsAutoplay { addAlert(civId, .Event, name + (unitId.map { "|\($0)" } ?? "")); return true }
-            if let pick = pickEventChoice(choices, civId: civId, unitId: unitId, uniqueText: triggerUniqueText) { return triggerChoice(pick, civId: civId, unitId: unitId) }
-            return false
-        case .Floating:
-            notify(civId, e.text.isEmpty ? e.name : e.text, category: .General)
-            if let pick = pickEventChoice(choices, civId: civId, unitId: unitId, uniqueText: triggerUniqueText) { return triggerChoice(pick, civId: civId, unitId: unitId) }
-            return false
-        }
+        if e.presentation == .Alert { addAlert(civId, .Event, name + (unitId.map { "|\($0)" } ?? "")); return true }
+        // Unciv throws NotImplementedError for a Floating event fired this way; it is shown as a notification here
+        notify(civId, e.text.isEmpty ? e.name : e.text, category: .General)
+        return false
     }
-    /// Unciv Event: the choice is drawn by its AI weight, from the game's own generator.
-    /// Unciv UniqueTriggerActivation.kt:108: `gameContext.stateBasedRandom("UniqueTriggerActivation.getTriggerFunction", unique.text.hashCode())`
-    /// — tuz varsayilan 31 DEGIL, tetikleyen unique'in metninin Java string hash'i; secim :124'te `randomWeighted(rng)`.
-    private func pickEventChoice(_ list: [EventChoiceDef], civId: Int, unitId: Int?, uniqueText: String) -> EventChoiceDef? {
-        guard !list.isEmpty else { return nil }
-        var g = stateBasedRandom("UniqueTriggerActivation.getTriggerFunction",
-                                 UniqueContext(civId: civId, city: capital(of: civId), unit: unitId.flatMap { unit($0) }),
-                                 seed: javaStringHash(uniqueText))
-        let weights = list.map { c in c.uniqueObjects.filter { $0.pattern == "[]% weight to this choice for AI decisions" }.reduce(1.0) { $0 * max(0, 1 + $1.double(0) / 100) } }
-        let total = weights.reduce(0, +)
-        guard total > 0 else { return list.last }   // Unciv randomWeighted: a zero total takes the last
-        var roll = g.double() * total
-        for (c, w) in zip(list, weights) { roll -= w; if roll <= 0 { return c } }
-        return list.last
+    /// Unciv `choices.toList().randomWeighted(rng) { it.getWeightForAiDecision(gameContext) }` with
+    /// `rng = gameContext.stateBasedRandom("UniqueTriggerActivation.getTriggerFunction", unique.text.hashCode())`:
+    /// a choice weighs the product of the `toPercent()` of its AiChoiceWeight uniques whose conditionals hold
+    /// (no lower bound), and the walk adds `weight / total` in Float until it passes the drawn Double.
+    private func pickEventChoice(_ list: [EventChoiceDef], _ ctx: UniqueContext, uniqueText: String) -> EventChoiceDef {
+        var g = stateBasedRandom("UniqueTriggerActivation.getTriggerFunction", ctx, seed: javaStringHash(uniqueText))
+        let weights: [Float] = list.map { c in
+            c.uniqueObjects.filter { $0.pattern == "[]% weight to this choice for AI decisions" && conditionalsHold($0, ctx) }
+                .reduce(Float(1)) { $0 * Float(Stats.toPercent($1.double(0))) }
+        }
+        let total = weights.reduce(Float(0), +)
+        let roll = g.double()
+        var sum: Float = 0
+        if ProcEnv["EVTRACE"] != nil { print("EVTRACE t=\(uncivTurns) civ=\(civ(ctx.civId)?.nation ?? "-") text=\(uniqueText) choices=\(list.map { $0.text }) w=\(weights) roll=\(roll)") }
+        for (c, w) in zip(list, weights) {
+            sum += w / total
+            if roll <= Double(sum) { return c }
+        }
+        return list[list.count - 1]
     }
 
     /// Unciv EventChoice.triggerChoice: fire every triggerable unique of the choice.
     @discardableResult
+    /// Unciv EventChoice.triggerChoice: each triggerable unique whose conditionals hold in GameContext(civ, unit = unit),
+    /// as many times as its multiplier says; whether any of them did something.
     func triggerChoice(_ choice: EventChoiceDef, civId: Int, unitId: Int? = nil) -> Bool {
-        triggerUniques(choice.uniqueObjects, civId: civId, cityId: nil, unitId: unitId)
-        return !choice.uniqueObjects.isEmpty
+        let ctx = UniqueContext(civId: civId, unit: unitId.flatMap { unit($0) })
+        var success = false
+        for u in multiplied(choice.uniqueObjects.filter { conditionalsHold($0, ctx) }, ctx) {
+            if triggerUniques([u], civId: civId, cityId: nil, unitId: unitId) { success = true }
+        }
+        return success
     }
 }

@@ -139,14 +139,20 @@ extension GameState {
     /// destroyed" / capital markers / buildings that move to the new capital stay, the rest go with 34% chance - each
     /// through removeBuilding while the city is still the loser's.
     private func destroyBuildingsOnCapture(cityIndex ci: Int, rng: inout SeededRandom) {
+        // CAPTQ=<city>: the walk and each roll (Unciv getBuiltBuildings() order, tileBasedRandom.nextInt(100))
+        let probe = ProcEnv["CAPTQ"] == cities[ci].name
+        var rolls: [String] = []
         for name in cities[ci].builtBuildingObjects {   // Unciv iterates getBuiltBuildings() as it was; removeBuilding replaces it
             guard let b = rs.buildings[name] else { continue }
-            if b.uniques.contains("Never destroyed when the city is captured") || b.isWonder { continue }
+            if b.uniques.contains("Never destroyed when the city is captured") || b.isWonder { if probe { rolls.append("\(name):keep") }; continue }
             if b.uniques.contains("Indicates the capital city") { continue }
             if b.uniques.contains("Moves to new capital when capital changes") || b.uniques.contains("Moves to new capital") { continue }
-            if b.uniques.contains(Names.destroyedOnCapture) { removeBuilding(cityIndex: ci, name); continue }
-            if rng.int(0...99) < 34 { removeBuilding(cityIndex: ci, name) }
+            if b.uniques.contains(Names.destroyedOnCapture) { if probe { rolls.append("\(name):always") }; removeBuilding(cityIndex: ci, name); continue }
+            let roll = rng.int(0...99)
+            if probe { rolls.append("\(name):\(roll)") }
+            if roll < 34 { removeBuilding(cityIndex: ci, name) }
         }
+        if probe { print("CAPTE t=\(turn) \(cities[ci].name) pos=\(uncivPosition(cities[ci].coord).x),\(uncivPosition(cities[ci].coord).y) seed=\(uncivPositionHash(cities[ci].coord)) " + rolls.joined(separator: ",")) }
     }
 
     /// Unciv CityConquestFunctions.removeAutoPromotion
@@ -164,7 +170,10 @@ extension GameState {
     /// above its "Limited to [] per Civilization".
     private func removeBuildingsOnMoveToCiv(cityIndex ci: Int) {
         let freeNames = freeBuildingNames(cities[ci])   // Unciv `city.civ.civConstructions.getFreeBuildingNames(city)`
-        for n in freeNames where cities[ci].buildings.contains(n) { removeBuilding(cityIndex: ci, n) }
+        // Unciv calls removeBuilding for every name, held or not (CityConquestFunctions.kt:85-87) - each call runs
+        // updateUniques: long t_270, Austria's resources were refreshed there with Dublin's "Limited to [1] per
+        // Civilization" building still standing (Aluminum 9) before its removal below took them to 7.
+        for n in freeNames { removeBuilding(cityIndex: ci, n) }
         cities[ci].freeBuildingsProvidedFromThisCity = []   // freeBuildingsProvidedFromThisCity.clear()
         let civId = cities[ci].civId
         for name in cities[ci].builtBuildingObjects {   // Unciv getBuiltBuildings(), a snapshot
@@ -247,10 +256,11 @@ extension GameState {
             var q = (cities[ci].currentProduction.map { [$0] } ?? []) + cities[ci].productionQueue
             while !q.isEmpty { q.removeFirst(); EvLog.productionStep(cities[ci], q.first) }
         }
+        let removedEntries = combinedQueue(cities[ci])
         cities[ci].productionQueue = []
         cities[ci].currentProduction = nil   // parks the stored work under its name, as inProgressConstructions keeps it
         cities[ci].convertProductionTo = City.idleConstruction   // removeFromQueue(0, false) on the last entry leaves PerpetualConstruction.Idle
-        cities[ci].reservedImprovementTile = nil; cities[ci].reservedImprovement = ""   // removeFromQueue: the CreatesOneImprovement marker
+        for p in removedEntries { removeImprovementForBuilding(cityIndex: ci, p) }   // removeFromQueue: the CreatesOneImprovement marker
         chooseNextConstruction(cityId: cityId)
         if let cx = cityIndex(cityId) { cities[cx].currentConstructionIsUserSet = false }
     }
@@ -290,7 +300,8 @@ extension GameState {
 
         if cities(of: foundingCiv).count == 1 {
             // Resurrection!
-            addBuilding(cityIndex: cx, Names.palace)   // capitalCityIndicator
+            // Unciv `conqueringCiv.capitalCityIndicator(city)` (CityConquestFunctions.kt:220-221) - a mod's own indicator
+            if let indicator = capitalCityIndicator(conqueringCiv, city: cities[cx]) { addBuilding(cityIndex: cx, indicator) }
             let libName = civ(conqueringCiv)?.nation ?? "?", founderName = civ(foundingCiv)?.nation ?? "?"
             // Unciv walks every civ of gameInfo.civilizations, a defeated one included (it still knows the civs it met)
             for j in civs.indices where !civs[j].isBarbarian && civs[j].id != foundingCiv && civs[j].id != conqueringCiv {
@@ -351,9 +362,9 @@ extension GameState {
             map[t]?.ownerCivId = newCiv
             map[t]?.workingCityId = cities[ci].workedTiles.contains(t) ? cityId : nil
         }
-        // Unciv City.isConnectedToCapital reads the OWNER's citiesConnectedToCapitalToMediums, which holds this city
-        // only after the new owner's next updateCitiesConnectedToCapital.
-        cities[ci].connectedToCapital = false
+        // Unciv moveToCiv (CityConquestFunctions.kt:305-378) leaves connectedToCapitalStatus alone: City.isConnectedToCapital
+        // (City.kt:237, cityIsConnectedToCapital) reads the NEW owner's stored citiesConnectedToCapitalToMediums, which
+        // already holds this city if its last update reached it through open borders (CapitalConnectionsFinder.kt:36).
         railroadCache[newCiv] = nil
         cities[ci].hasJustBeenConquered = false   // Unciv moveToCiv
         cities[ci].acquiredTurn = turn - 1   // Unciv turnAcquired = gameInfo.turns
@@ -376,9 +387,7 @@ extension GameState {
 
         // Place palace for newCiv if this is the only city they have (Civilization.moveCapitalTo(city, null))
         if cities(of: newCiv).count == 1 {
-            addBuilding(cityIndex: ci, Names.palace)
-            cities[ci].razing = false
-            if let ni = civIndex(newCiv) { civs[ni].capitalCityId = cityId }
+            moveCapitalTo(civId: newCiv, newCapitalId: cityId, oldCapitalId: nil)   // Unciv `newCiv.moveCapitalTo(city, null)` (CityConquestFunctions.kt:342)
         }
 
         tryAddFreeBuildings(newCiv)
@@ -403,8 +412,13 @@ extension GameState {
         // Update proximity rankings: `city.civ.updateProximity(oldCiv, oldCiv.updateProximity(city.civ))`
         updateProximity(newCiv, oldCiv, preCalculated: updateProximity(oldCiv, newCiv))
 
+        // Unciv "Update history" (CityConquestFunctions.kt:368-371): `city.getTiles().forEach { tile.history.recordTakeOwnership(tile) }`
+        for t in cities[ci].tiles { recordTakeOwnership(t) }
+
         // City.resetDisabledConstructions / resetSpecialistsControl
         cities[ci].disabledConstructions = civ(newCiv)?.isPlayer == true ? (civ(newCiv)?.disabledCivConstructions ?? []) : []
+        // `disabledConstructions.clear()` then `addAll(civ.disabledCityConstructions)` (City.kt:92-96): the civ's walk order
+        cities[ci].disabledConstructionsOrder = civ(newCiv).map { javaInsertionKeys($0.disabledCivConstructionsOrder, cities[ci].disabledConstructions) } ?? []
         resetSpecialistsControl(cityIndex: ci)
 
         updateOurTiles(newCiv)

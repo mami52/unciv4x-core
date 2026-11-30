@@ -4,6 +4,8 @@
 
 import Foundation
 struct EraDef: Decodable {
+    /// Unciv ICivilopediaText.civilopediaText - the mod checker reads it (checkCivilopediaText)
+    var civilopediaText: [CivilopediaLine] = []
     let name: String
     let startingSettlerCount: Int
     let startingWorkerCount: Int
@@ -26,7 +28,10 @@ struct EraDef: Decodable {
     let startPercent: Int
     /// Unciv Era.startingObsoleteWonders: world wonders unavailable when the game starts in this era.
     let startingObsoleteWonders: [String]
-    private enum CodingKeys: String, CodingKey { case name, startingSettlerCount, startingSettlerUnit, startingWorkerUnit, startingWorkerCount, startingMilitaryUnitCount, startingMilitaryUnit, settlerPopulation, iconRGB, embarkDefense, startingGold, startingCulture, uniques, settlerBuildings, researchAgreementCost, baseUnitBuyCost, citySound, startPercent, startingObsoleteWonders }
+    /// Unciv Era.friendBonus / allyBonus, outdated (now CityStateType.json): only whether either one holds anything, for
+    /// the mod check's warning
+    let hasCityStateBonuses: Bool
+    private enum CodingKeys: String, CodingKey { case friendBonus, allyBonus, name, startingSettlerCount, startingSettlerUnit, startingWorkerUnit, startingWorkerCount, startingMilitaryUnitCount, startingMilitaryUnit, settlerPopulation, iconRGB, embarkDefense, startingGold, startingCulture, uniques, settlerBuildings, researchAgreementCost, baseUnitBuyCost, citySound, startPercent, startingObsoleteWonders, civilopediaText }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
@@ -40,6 +45,7 @@ struct EraDef: Decodable {
         iconRGB = try c.decodeIfPresent([Int].self, forKey: .iconRGB)
         embarkDefense = try c.decodeIfPresent(Int.self, forKey: .embarkDefense) ?? 3
         uniques = try c.decodeIfPresent([String].self, forKey: .uniques) ?? []
+        civilopediaText = (try? c.decodeIfPresent([CivilopediaLine].self, forKey: .civilopediaText)) ?? []
         startingGold = try c.decodeIfPresent(Int.self, forKey: .startingGold) ?? 0
         startingCulture = try c.decodeIfPresent(Int.self, forKey: .startingCulture) ?? 0
         settlerBuildings = try c.decodeIfPresent([String].self, forKey: .settlerBuildings) ?? []
@@ -48,6 +54,9 @@ struct EraDef: Decodable {
         citySound = try c.decodeIfPresent(String.self, forKey: .citySound)
         startPercent = try c.decodeIfPresent(Int.self, forKey: .startPercent) ?? 0
         startingObsoleteWonders = try c.decodeIfPresent([String].self, forKey: .startingObsoleteWonders) ?? []
+        hasCityStateBonuses = [CodingKeys.friendBonus, .allyBonus].contains { key in
+            ((try? c.decodeIfPresent([String: [String]].self, forKey: key)) ?? nil)?.isEmpty == false
+        }
     }
 
     /// Unciv Era.getStartingUnits: the era's settlers, workers and military units by name - a settler or worker the

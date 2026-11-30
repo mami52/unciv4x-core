@@ -4,6 +4,8 @@
 
 import Foundation
 struct SpeedDef: Decodable, Identifiable {
+    /// Unciv ICivilopediaText.civilopediaText - the mod checker reads it (checkCivilopediaText)
+    var civilopediaText: [CivilopediaLine] = []
     var id: String { name }
     struct YearStep: Decodable {
         let yearsPerTurn: Double; let untilTurn: Int
@@ -32,10 +34,17 @@ struct SpeedDef: Decodable, Identifiable {
     let peaceDealDuration: Int
     let startYear: Double
     let turns: [YearStep]
-    private enum CodingKeys: String, CodingKey { case name, modifier, productionCostModifier, goldCostModifier, scienceCostModifier, cultureCostModifier, improvementBuildLengthModifier, barbarianModifier, goldenAgeLengthModifier, startYear, turns, faithCostModifier, goldGiftModifier, cityStateTributeScalingInterval, religiousPressureAdjacentCity, dealDuration, peaceDealDuration }
+    /// Unciv Speed.uniques: GameInfo.combinedGlobalUniques adds them to the ruleset's global uniques
+    let uniques: [String]
+    /// `uniques` parsed once (Unciv's uniqueObjects is a lazy val of the object)
+    let uniqueObjects: [Unique]
+    private enum CodingKeys: String, CodingKey { case uniques, name, modifier, productionCostModifier, goldCostModifier, scienceCostModifier, cultureCostModifier, improvementBuildLengthModifier, barbarianModifier, goldenAgeLengthModifier, startYear, turns, faithCostModifier, goldGiftModifier, cityStateTributeScalingInterval, religiousPressureAdjacentCity, dealDuration, peaceDealDuration, civilopediaText }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
+        uniques = try c.decodeIfPresent([String].self, forKey: .uniques) ?? []
+        civilopediaText = (try? c.decodeIfPresent([CivilopediaLine].self, forKey: .civilopediaText)) ?? []
+        uniqueObjects = uniques.map(Unique.init)
         modifier = Stats.f32(try c.decodeIfPresent(Double.self, forKey: .modifier) ?? 1)
         productionCostModifier = Stats.f32(try c.decodeIfPresent(Double.self, forKey: .productionCostModifier) ?? 1)   // Unciv Speed: a sub-modifier defaults to one, not to the overall modifier
         goldCostModifier = Stats.f32(try c.decodeIfPresent(Double.self, forKey: .goldCostModifier) ?? 1)   // Unciv Speed: a sub-modifier defaults to one, not to the overall modifier

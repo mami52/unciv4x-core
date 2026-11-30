@@ -15,7 +15,7 @@ extension GameState {
         // unit's own uniques, its type's, its promotions' and statuses' - each once (promotionUniques already holds
         // the unit's and its type's; adding them again gave a G&K Carrier 4 Aircraft slots instead of 2) - whose
         // conditionals hold for the carrier.
-        // Unciv checkCarryCapacity: once CarryAirUnits, sonra CarryExtraAirUnits - slot sirasi eslesmeyi belirler
+        // Unciv checkCarryCapacity: CarryAirUnits first, then CarryExtraAirUnits - the slot order decides the match
         for u in unitMatchingUniques(carrier, "Can carry [] [] units") { rules.append(CarrierSlotRule(filter: u.param(1), capacity: u.int(0))) }
         for u in unitMatchingUniques(carrier, "Can carry [] extra [] units") { rules.append(CarrierSlotRule(filter: u.param(1), capacity: u.int(0))) }
         return rules.filter { $0.capacity > 0 }

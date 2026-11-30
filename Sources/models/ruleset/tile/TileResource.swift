@@ -21,6 +21,8 @@ struct DepositAmount: Decodable {
 }
 
 struct ResourceDef: Decodable, Identifiable {
+    /// Unciv ICivilopediaText.civilopediaText - the mod checker reads it (checkCivilopediaText)
+    var civilopediaText: [CivilopediaLine] = []
     var id: String { name }
     let name: String
     let resourceType: String   // Bonus, Luxury, Strategic
@@ -42,7 +44,7 @@ struct ResourceDef: Decodable, Identifiable {
     /// Unciv TileResource.isStockpiled / isCityWide
     var isStockpiled: Bool { uniques.contains("Stockpiled") }
     var isCityWide: Bool { uniques.contains("City-level resource") }
-    private enum CodingKeys: String, CodingKey { case name, resourceType, terrainsCanBeFoundOn, improvement, improvementStats, revealedBy, uniques, majorDepositAmount, minorDepositAmount, improvedBy }
+    private enum CodingKeys: String, CodingKey { case name, resourceType, terrainsCanBeFoundOn, improvement, improvementStats, revealedBy, uniques, majorDepositAmount, minorDepositAmount, improvedBy, civilopediaText }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
@@ -56,6 +58,7 @@ struct ResourceDef: Decodable, Identifiable {
         minorDepositAmount = try c.decodeIfPresent(DepositAmount.self, forKey: .minorDepositAmount) ?? DepositAmount()
         improvedBy = try c.decodeIfPresent([String].self, forKey: .improvedBy) ?? []
         uniques = try c.decodeIfPresent([String].self, forKey: .uniques) ?? []
+        civilopediaText = (try? c.decodeIfPresent([CivilopediaLine].self, forKey: .civilopediaText)) ?? []
         uniqueObjects = uniques.map(Unique.init)
     }
 }

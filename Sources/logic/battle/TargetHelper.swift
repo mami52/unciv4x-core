@@ -66,7 +66,9 @@ extension GameState {
     /// in range for aircraft, nukes and indirect fire, what it can see otherwise - that holds an attackable enemy.
     /// `order` is the insertion order of the PathsToTilesWithinTurn `distanceToTiles` came from, when that is not
     /// this turn's own search (UnitAutomation.tryAdvanceTowardsCloseEnemy passes a three-turn one).
-    func attackableEnemies(_ unit: Unit, distanceToTiles: [HexCoord: Double], tilesToCheck: [HexCoord]? = nil, stayOnTile: Bool = false, order: [HexCoord]? = nil) -> [AttackableTile] {
+    /// `preparingAirSweep`: Unciv's `unit.isPreparingAirSweep()` (an action state there, the world screen's sweep mode
+    /// here) - every tile in range counts as attackable, enemy or not.
+    func attackableEnemies(_ unit: Unit, distanceToTiles: [HexCoord: Double], tilesToCheck: [HexCoord]? = nil, stayOnTile: Bool = false, order: [HexCoord]? = nil, preparingAirSweep: Bool = false) -> [AttackableTile] {
         let range = attackRange(unit)
         var out: [AttackableTile] = []
         let mustSetUp = unitHasUnique(unit, "Must set up to ranged attack")
@@ -87,7 +89,7 @@ extension GameState {
             }
         }
         let maxDist = (tilesToAttackFrom.map { $0.0.distance(to: unit.coord) }.max() ?? 0) + range
-        if !isNuke && !anyEnemyWithin(unit.coord, civId: unit.civId, dist: maxDist) { return [] }
+        if !isNuke && !preparingAirSweep && !anyEnemyWithin(unit.coord, civId: unit.civId, dist: maxDist) { return [] }
         let visible = visibleTiles(for: unit.civId)
         let checkSet = tilesToCheck.map { Set($0) }
         var tilesWithEnemies: Set<HexCoord> = [], tilesWithout: Set<HexCoord> = []
@@ -114,7 +116,7 @@ extension GameState {
                 }
                 if tilesWithEnemies.contains(c) { out.append(AttackableTile(tileToAttackFrom: reachable, tileToAttack: c, movementLeftAfterMovingToAttackTile: movementLeft)); continue }
                 if tilesWithout.contains(c) { continue }   // avoid checking the same empty tile multiple times
-                if tileContainsAttackableEnemy(unit, c, inScope: checkSet?.contains(c) ?? visible.contains(c)) {
+                if tileContainsAttackableEnemy(unit, c, inScope: checkSet?.contains(c) ?? visible.contains(c)) || preparingAirSweep {
                     tilesWithEnemies.insert(c)
                     out.append(AttackableTile(tileToAttackFrom: reachable, tileToAttack: c, movementLeftAfterMovingToAttackTile: movementLeft))
                 } else { tilesWithout.insert(c) }

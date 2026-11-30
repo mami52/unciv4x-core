@@ -13,7 +13,8 @@ struct PersonalityDef: Decodable, Identifiable {
     let uniques: [String]
     /// Unciv RulesetObject.civilopediaText: the leader's biography on the personality's page.
     let civilopediaText: [CivilopediaLine]
-    var uniqueObjects: [Unique] { uniques.map(Unique.init) }
+    /// Parsed once at load, as Unciv IHasUniques.uniqueObjects (a lazy val) - not on every read.
+    let uniqueObjects: [Unique]
     /// Unciv WillNotBuild: filters of things this personality never builds.
     var willNotBuild: [String] { uniqueObjects.filter { $0.pattern == "Will not build []" }.map { $0.param(0) } }
     private enum CodingKeys: String, CodingKey { case name, production, food, gold, science, culture, happiness, faith, military, aggressive, declareWar, commerce, diplomacy, loyal, expansion, denounceWillingness, priorities, uniques, preferredVictoryType, civilopediaText }
@@ -26,6 +27,7 @@ struct PersonalityDef: Decodable, Identifiable {
         priorities = try c.decodeIfPresent([String: Double].self, forKey: .priorities) ?? [:]
         preferredVictoryType = (try? c.decodeIfPresent(String.self, forKey: .preferredVictoryType)).flatMap { $0 } ?? "Neutral"
         uniques = try c.decodeIfPresent([String].self, forKey: .uniques) ?? []
+        uniqueObjects = uniques.map(Unique.init)
         civilopediaText = (try? c.decodeIfPresent([CivilopediaLine].self, forKey: .civilopediaText)) ?? []
     }
     /// Unciv NationDescriptions Personality.getShortDescription: the preferred victory type unless Neutral, then the

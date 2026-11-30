@@ -103,7 +103,14 @@ final class CityStats {
     private let uniques: [Unique]            // city.getMatchingUniques, already filtered by scope and conditionals
     private let ctx: GameState.UniqueContext
 
-    init?(city: City, state: GameState) {
+    convenience init?(city: City, state: GameState) { self.init(city: city, state: state, only: nil) }
+
+    /// `only`: the unique patterns the caller will ask for, nothing else. Unciv's CityStats(city) holds no uniques - each
+    /// getter asks the city for its own type (getGrowthBonus: GrowthPercentBonus) - so a CityStats built to ask one
+    /// question costs it that question; ours gathers and filters the whole list here, which Automation.rankStatsForCityWork
+    /// then paid for every tile and specialist it ranked. Scope, conditionals and the multiplication are per unique and
+    /// keep their order, so the ones kept are the ones the full list would hold.
+    init?(city: City, state: GameState, only: Set<String>?) {
         guard let civ = state.civ(city.civId) else { return nil }
         self.city = city
         self.state = state
@@ -115,8 +122,11 @@ final class CityStats {
         // constructing wonders") - and the city's local ones (its buildings' "in this city", its religion) AFTER.
         // The order is the order the percentages and the food-consumption factors are summed and multiplied in,
         // in Float, and the order of the stat tree's rows.
-        let civLevel = state.civUniques(city.civId).filter { !$0.isLocalEffect } + state.heldResourceUniques(city.civId)
-        self.uniques = (civLevel + state.cityLocalUniques(city)).filter { state.scopeIncludes($0, city: city) && state.conditionalsHold($0, ctx) }
+        // Unciv City.getMatchingUniques(type, city.state): the civ's uniques - the held resources' among them - are
+        // multiplied in the city's state, so "for every adjacent [Mountain]" counts the mountains around this city
+        func wanted(_ list: [Unique]) -> [Unique] { only.map { o in list.filter { o.contains($0.pattern) } } ?? list }
+        let civLevel = state.multiplied((only.map { state.civUniquesBase(city.civId, only: $0) } ?? state.civUniquesBase(city.civId)) + wanted(state.heldResourceUniques(city.civId, only: only)), ctx)   // the buildings' local uniques are already out (computeCivUniques)
+        self.uniques = (civLevel + state.cityLocalUniques(city, only: only)).filter { state.scopeIncludes($0, city: city) && state.conditionalsHold($0, ctx) }
     }
 
     /// `matching` is called twenty-two times per update, and it used to scan the whole unique list each time.
@@ -173,6 +183,7 @@ final class CityStats {
     }
 
     /// Unciv getGrowthBonus: "[amount]% growth [cityFilter]", by source.
+    static let growthBonusPatterns: Set<String> = ["[]% growth []", "[]% growth"]
     func getGrowthBonus(_ totalFood: Double) -> StatMap {
         var growthSources = StatMap()
         for unique in matching("[]% growth []", "[]% growth") {
@@ -227,16 +238,14 @@ final class CityStats {
             sourceToStats.addStats(stats, unique.sourceNameForUser, unique.sourceObjectName ?? "")
         }
 
-        // "[stats] [cityFilter]" / a building's own "[stats]"
+        // "[stats] [cityFilter]"
         for unique in matching("[] []") where matchesFilter(unique.param(1)) { addUniqueStats(unique) }
         // Unciv keeps a bare "[stats]" OUT of getStatsFromUniquesBySource: a building's own is added in
-        // Building.getStats, and anything else the empire holds - a city-state's friendship bonus, a policy,
-        // a nation trait - is a civ-level row in getGlobalStatsFromUniques and reaches no city at all.
-        // Allowing it in the capital is the bug the live path already measured and removed: a Cultured
-        // city-state's "[+3 Culture]" was paid into Paris's culture and, through it, into its border growth.
-        for unique in matching("[]") where unique.params.count == 1 && (unique.sourceObjectType == .building || unique.sourceObjectType == .wonder) {
-            addUniqueStats(unique)
-        }
+        // Building.getStats (getStatsFromBuildings below), and anything else the empire holds - a city-state's
+        // friendship bonus, a policy, a nation trait - is a civ-level row in getGlobalStatsFromUniques and reaches
+        // no city at all. Ours took the bare "[stats]" of every building here, and a building's unique that is not
+        // "in this city" is broadcast to the civ's other cities - so a mod's Test Granary "[+1 Food] <in cities
+        // with less than [4] [Population]>" paid each of them once per copy of the building in the empire.
 
         // "[stats] per [amount] population [cityFilter]"
         for unique in matching("[] per [] population []", "[] per [] population") {
@@ -335,7 +344,7 @@ final class CityStats {
     func isConnectedToCapital(_ roadType: RoadStatus) -> Bool {
         if state.cities(of: city.civId).count < 2 { return false }   // first city!
         if roadType == .railroad { return state.railroadConnectedCityIds(city.civId).contains(city.id) }
-        return city.connectedToCapital
+        return state.cityIsConnectedToCapital(city)
     }
 
     /// Unciv getBuildingMaintenanceCosts
@@ -385,8 +394,7 @@ final class CityStats {
     func updateTileStats() {
         var stats = Stats()
         var blockaded: [HexCoord] = []
-        let worked = ([city.coord] + city.workedTiles).compactMap { state.map[$0] }
-        for tile in worked {
+        for tile in state.tileStatsTiles(city) {
             if tile.coord != city.coord && state.isBlockaded(tile.coord, for: city.civId) && city.workedTiles.contains(tile.coord) {
                 // Unciv updateTileStats: city.stopWorkingTile(tile); city.shouldReassignPopulation = true
                 blockaded.append(tile.coord)
@@ -398,7 +406,6 @@ final class CityStats {
             }
             stats += state.tileStats(tile, civId: city.civId, city: city)
         }
-        for tile in state.unassignedYieldTiles(city) { stats += state.tileStats(tile, civId: city.civId, city: city) }
         statsFromTiles = stats
         blockadedWorkedTiles = blockaded
     }
@@ -456,6 +463,15 @@ final class CityStats {
             if let i = newHappinessList.firstIndex(where: { $0.0 == key }) { newHappinessList[i].1 += happy }
             else { newHappinessList.append((key, happy)) }
         }
+        // Unciv 5.0.1 (3cba567d7): "[relativeAmount]% [Happiness]" scales the happiness this city produces, not its
+        // unhappiness (#16025) - every positive row times `happinessPercentBonus.toPercent()`, in Float. The tree is the
+        // one this CityStats holds: update() fills it first; updateCivilizationState's happiness-only pass runs on a
+        // CityStats fresh from setTransients, whose tree is still empty (no scaling), as ours is there.
+        let happinessPercentBonus = statPercentBonusTree.totalStats.happiness
+        if happinessPercentBonus != 0 {
+            let factor = Float(Stats.toPercent(happinessPercentBonus))
+            for i in newHappinessList.indices where newHappinessList[i].1 > 0 { newHappinessList[i].1 = Double(Float(newHappinessList[i].1) * factor) }
+        }
         happinessList = newHappinessList
     }
 
@@ -500,6 +516,10 @@ final class CityStats {
             }
             newStatsBonusTree.addStats(bonus, "Buildings", b)
         }
+        // Unciv: `if (DebugUtils.SUPERCHARGED)` every Stat.entries at 10000f, as "Supercharged" (CityStats.kt:482-486)
+        if debugSupercharged {
+            newStatsBonusTree.addStats(Stats(food: 10000, production: 10000, gold: 10000, science: 10000, culture: 10000, happiness: 10000, faith: 10000), "Supercharged")
+        }
         return newStatsBonusTree
     }
 
@@ -522,8 +542,9 @@ final class CityStats {
         let statsFromSpecialists = getStatsFromSpecialists(city.specialists)
         let statsFromUniquesBySource = getStatsFromUniquesBySource()
         updateBaseStatList(statsFromBuildings, statsFromSpecialists, statsFromUniquesBySource)
-        updateCityHappiness(statsFromBuildings, statsFromSpecialists, statsFromUniquesBySource)
+        // Unciv 5.0.1 (3cba567d7): percent bonuses first, so "[relativeAmount]% [Happiness]" can apply to city happiness (#16025)
         statPercentBonusTree = getStatPercentBonusList(currentConstruction)
+        updateCityHappiness(statsFromBuildings, statsFromSpecialists, statsFromUniquesBySource)
         updateFinalStatList(currentConstruction, calculateGrowthModifiers)
 
         // Unciv `for (stat in finalStatList.values) newCurrentCityStats.add(stat)` - a Float accumulation,
@@ -538,15 +559,27 @@ final class CityStats {
     /// "[stats] from every [buildingFilter]" for the buildings that match, and - for anything that is not a
     /// wonder - "[stats] from all [buildingFilter] buildings". Reading only `def.stats` is most of the gap the
     /// `cityStatsMirror` self-test reports: Addis Ababa's gold read 3 against the live path's 11.
-    /// The building's own plain "[stats]" uniques are NOT added here; `getStatsFromUniquesBySource` already
-    /// files those under the same source, and adding them twice is a double count.
+    /// The building's own bare "[stats]" uniques are added here, as Building.getStats adds them between the two:
+    /// `forEachMatchingUnique(UniqueType.Stats, city.state)` on the building itself.
     /// Unciv Building.getStats(city) for one building (CityView.getBuildingStats, shown in the city's building list)
     func buildingStats(_ b: String) -> Stats {
         guard let def = state.rs.buildings[b] else { return Stats() }
         var stats = def.stats
         for u in matching("[] from every []") where state.productionMatches(.building(b), u.param(1)) { if let st = u.stats { stats += st } }
+        stats += ownStatsUniques(def)
         if !def.isWonder { for u in matching("[] from all [] buildings") where state.productionMatches(.building(b), u.param(1)) { if let st = u.stats { stats += st } } }
         return stats
+    }
+
+    /// Unciv Building.getStats: `forEachMatchingUnique(UniqueType.Stats, city.state) { stats.add(unique.stats) }` -
+    /// the building's own "[stats]" uniques (no city filter), their conditionals checked in this city, multiplied.
+    private func ownStatsUniques(_ def: BuildingDef) -> Stats {
+        var out = Stats()
+        guard def.uniqueObjects.contains(where: { $0.pattern == "[]" }) else { return out }
+        let own = def.uniqueObjects.filter { $0.pattern == "[]" && $0.params.count == 1 }.from(def.isAnyWonder ? .wonder : .building, def.name)
+            .filter { state.conditionalsHold($0, ctx) }
+        for u in state.multiplied(own, ctx) { if let st = u.stats { out += st } }
+        return out
     }
 
     private func getStatsFromBuildings() -> StatTreeNode {
@@ -559,6 +592,7 @@ final class CityStats {
             for u in fromObject where state.productionMatches(.building(b), u.param(1)) {
                 if let st = u.stats { stats += st }
             }
+            stats += ownStatsUniques(def)   // Unciv Building.getStats: the building's own "[stats]", after StatsFromObject
             // Unciv Building.getStats: `if (!isWonder)` - only a WORLD wonder is left out; the Palace, the National
             // College and Oxford take Sovereignty's "[+1 Gold] from all [Science] buildings" like any Library.
             if !def.isWonder {
@@ -578,8 +612,20 @@ final class CityStats {
     /// the city banks 2 food against 1.
     /// Unciv's NullifiesStat and NullifiesGrowth entries: `sumOf { it[stat].toDouble() }` - a Double sum - then
     /// `Stats(... = -amount.toFloat())`. Kept as the Double, the entry did not cancel the Float sum it is added to: the
-    /// city read 2.98e-8 food where Unciv reads 0 (a state comparison, a test game, turn 64, Agra at -13 happiness).
+    /// city read 2.98e-8 food where Unciv reads 0 (SX dump, scen3 medieval turn 64, Agra at -13 happiness).
     static func uncivNegatedSum(_ values: [Double]) -> Double { -Double(Float(values.reduce(0.0, +))) }
+    /// updateFinalStatList's NullifiesStat entry: `removedAmount = newFinalStatList.values.sumOf { it[stat].toDouble() }`,
+    /// added under the unique's source as `-removedAmount.toFloat()` (CityStats.kt:561-571).
+    static func nullifyStat(_ list: inout StatMap, stat: String, source: String) {
+        var s = Stats(); s[stat] = uncivNegatedSum(list.values.map { $0[stat] })
+        list.add(source, s)
+    }
+    /// updateFinalStatList's NullifiesGrowth entry: "Does not nullify negative growth (starvation)" - `currentGrowth` is
+    /// the Double sum of the food, added as `food = -currentGrowth.toFloat()` only when above 0 (CityStats.kt:611-619).
+    static func nullifyGrowth(_ list: inout StatMap, source: String) {
+        let currentGrowth = list.values.reduce(0) { $0 + $1.food }
+        if currentGrowth > 0 { list.add(source, Stats(food: uncivNegatedSum(list.values.map { $0.food }))) }
+    }
 
     private static func sumF(_ values: [Stats], _ get: (Stats) -> Double) -> Double {
         var sum = 0.0
@@ -627,10 +673,10 @@ final class CityStats {
         let sciencePercent = Stats.toPercent(statPercentBonusesSum.science)
         newFinalStatList.mutateAll { $0.science = Stats.f32($0.science * sciencePercent) }
 
-        for unique in matching("Nullifies [] []") where matchesFilter(unique.param(1)) {
-            let stat = unique.param(0)
-            var s = Stats(); s[stat] = CityStats.uncivNegatedSum(newFinalStatList.values.map { $0[stat] })
-            newFinalStatList.add(unique.sourceNameForUser, s)
+        // Unciv CityStats.updateFinalStatList (CityStats.kt:563-572) reads only params[0]: the cityFilter is
+        // never checked, so "Nullifies [Culture] [in capital]" takes the stat from every city of the civ.
+        for unique in matching("Nullifies [] []") {
+            CityStats.nullifyStat(&newFinalStatList, stat: unique.param(0), source: unique.sourceNameForUser)
         }
 
         /* Food: produced, then bonuses, then food eaten, and only the excess gets growth modifiers. */
@@ -663,8 +709,7 @@ final class CityStats {
         }
 
         if let growthNullifying = matching("Nullifies Growth []", "Nullifies Growth").first {
-            let currentGrowth = newFinalStatList.values.reduce(0) { $0 + $1.food }
-            if currentGrowth > 0 { newFinalStatList.add(growthNullifying.sourceNameForUser, Stats(food: CityStats.uncivNegatedSum(newFinalStatList.values.map { $0.food }))) }
+            CityStats.nullifyGrowth(&newFinalStatList, source: growthNullifying.sourceNameForUser)
         }
 
         // Unciv: `if (city.isInResistance()) newFinalStatList.clear() // NOPE` - the food it would have grown
@@ -723,10 +768,10 @@ extension GameState {
 
     func foodEaten(_ city: City, uniques: [Unique]) -> Double {
         let specialists = city.specialists.values.reduce(0, +)
-        var bySpecialists = 2.0 * Double(specialists)
+        let bySpecialists = 2.0 * Double(specialists)
         var eaten = Double(city.population) * 2 - bySpecialists
-        // Unciv `toPercent()` is `1 + value / 100f`, and the whole of calcFoodEaten is Float.
-        for u in uniques where u.pattern == "[]% Food consumption by specialists []" { bySpecialists = Stats.f32(bySpecialists * Stats.toPercent(u.double(0))) }
+        // Unciv `toPercent()` is `1 + value / 100f`, and the whole of calcFoodEaten is Float. (e1a739260 dropped the deprecated
+        // "[]% Food consumption by specialists []" - FoodConsumptionBySpecialists - from here.)
         eaten = Stats.f32(eaten + bySpecialists)
         for u in uniques where u.pattern == "[]% Food consumption by [] []" {
             let n: Int
@@ -744,7 +789,9 @@ extension GameState {
 
     /// Unciv CityStats.getStatsFromTradeRoute: capital population × 0.15 + city population × 1.1 − 1 gold, "[stats] from each Trade Route", then the percentages
     func cityTradeRouteStats(_ city: City) -> Stats {
-        guard !city.isCapital, city.connectedToCapital, let cap = cities(of: city.civId).first(where: { $0.isCapital }) else { return Stats() }
+        // Unciv: `capitalForTradeRoutePurposes = city.civ.getCapital()!!` (the first Palace city in the civ's own list,
+        // Civilization.kt:416), then `city != capital && city.isConnectedToCapital()` (CityStats.kt:102-103)
+        guard let cap = capital(of: city.civId), cap.id != city.id, cityIsConnectedToCapital(city) else { return Stats() }
         // Unciv: `capital.population * 0.15f + city.population * 1.1f - 1`, Float left to right.
         var st = Stats(gold: Stats.f32(Stats.f32(Stats.f32(Double(cap.population) * Stats.f32(0.15)) + Stats.f32(Double(city.population) * Stats.f32(1.1))) - 1))
         let ctx = UniqueContext(civId: city.civId, city: city)
@@ -782,12 +829,21 @@ extension GameState {
         return food.rounded(.down)
     }
 
-    /// "Tile provides yield without assigned population" (natural wonders inside the borders)
-    func unassignedYieldTiles(_ city: City) -> [Tile] {
-        city.tiles.compactMap { c in
-            guard c != city.coord, c.distance(to: city.coord) <= rs.constants.cityWorkRange, !city.workedTiles.contains(c), let t = map[c], t.ownerCivId == city.civId,   // Unciv: within tilesInRange
-                  t.terrainNames.contains(where: { rs.terrains[$0]?.uniques.contains("Tile provides yield without assigned population") == true }) || (t.naturalWonder.flatMap { rs.terrains[$0]?.uniques.contains("Tile provides yield without assigned population") } ?? false) else { return nil }
-            return t
+    /// Unciv CityStats.updateTileStats' `workedTiles` (CityStats.kt:357-365): `city.tilesInRange` - the centre's
+    /// getTilesInDistance(workRange).toHashSet(), walked in its HashSet order - keeping the centre, the worked tiles and
+    /// the city's own tiles whose unpillaged improvement or any terrain has "Tile provides yield without assigned
+    /// population" in the tile's state (hasUnique / terrainHasUnique with stateThisTile: conditionals apply). The stats
+    /// are summed in this order, so the walk is the sum's order too.
+    func tileStatsTiles(_ city: City) -> [Tile] {
+        let pattern = "Tile provides yield without assigned population"
+        return JavaHash1Set.iterationOrder(map.tilesWithin(city.coord, radius: rs.constants.cityWorkRange)).compactMap { c in
+            guard let t = map[c] else { return nil }
+            if c == city.coord || city.workedTiles.contains(c) { return t }
+            guard city.tiles.contains(c) else { return nil }   // it.owningCity == city
+            let ctx = UniqueContext(civId: city.civId, city: city, tile: t)   // tile.stateThisTile
+            let fromImprovement = !t.pillaged && (t.improvement.flatMap { rs.improvements[$0] }?.uniqueObjects.contains { $0.pattern == pattern && conditionalsHold($0, ctx) } ?? false)
+            let fromTerrain = allTerrainsOf(t).contains { $0.uniqueObjects.contains { $0.pattern == pattern && conditionalsHold($0, ctx) } }
+            return fromImprovement || fromTerrain ? t : nil
         }
     }
 
@@ -800,15 +856,27 @@ extension GameState {
     /// both of the cases MIRROR.md records. This is the cache itself; `updateCityStats` is `update()`.
     /// Unciv City.getLocalMatchingUniques: the city's buildings' local ("in this city") uniques, then its religion's -
     /// the part of `cityUniques` that is not the civ's, multiplied the same way.
-    func cityLocalUniques(_ city: City) -> [Unique] {
+    /// `only`: the patterns wanted - picked before the stamping and the multiplication, which are per unique and in order.
+    func cityLocalUniques(_ city: City, only: Set<String>? = nil) -> [Unique] {
         var out: [Unique] = []
+        if let only {
+            for b in city.builtBuildingObjects {
+                guard let def = rs.buildings[b] else { continue }
+                let hit = def.uniqueObjects.filter { only.contains($0.pattern) && $0.isLocalEffect }
+                if !hit.isEmpty { out += hit.from(def.isAnyWonder ? .wonder : .building, b) }
+            }
+            out += religionUniques(for: city).filter { only.contains($0.pattern) }
+            out += cityLocalResourceUniques(city).filter { only.contains($0.pattern) }
+            return multiplied(out, UniqueContext(civId: city.civId, city: city))
+        }
         for b in city.builtBuildingObjects { out += (rs.buildings[b]?.uniqueObjects ?? []).filter { $0.isLocalEffect }.from(rs.buildings[b]?.isAnyWonder == true ? .wonder : .building, b) }
         out += religionUniques(for: city)
+        out += cityLocalResourceUniques(city)   // Unciv 5.0.1 (1177ce5c7): `getLocalResources().flatMap { it.uniqueMap.getUniques(uniqueType) }.filter { it.isLocalEffect }`
         return multiplied(out, UniqueContext(civId: city.civId, city: city))
     }
 
     func currentCityStats(_ cityId: Int) -> CityStats {
-        if ProcessInfo.processInfo.environment["NOSTATCACHE"] == nil, let s = storedCityStats[cityId] { return s }
+        if ProcEnv["NOSTATCACHE"] == nil, let s = storedCityStats[cityId] { return s }
         guard let c = city(cityId) else { return CityStats() }
         let s = computeStats(for: c)
         storedCityStats[cityId] = s
@@ -824,10 +892,10 @@ extension GameState {
         guard let c = city(cityId) else { storedCityStats.removeValue(forKey: cityId); return }
         if epochsDebug { AI.profile["n.updateCityStats", default: 0] += 1; AI.profile["u." + reason, default: 0] += 1 }
         let fresh = computeStats(for: c)
-        if ProcessInfo.processInfo.environment["STATSUPD"] == c.name {
+        if ProcEnv["STATSUPD"] == c.name {
             print("STATSUPD t=\(turn) \(c.name) reason=\(reason) constr=\(c.currentProduction?.name ?? "-") prod=\(fresh.total.production) " + Thread.callStackSymbols.dropFirst(1).prefix(4).map { String($0.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).first ?? "") }.joined(separator: " < "))
         }
-        if ProcessInfo.processInfo.environment["CHOICE_CITY"] == c.name {
+        if ProcEnv["CHOICE_CITY"] == c.name {
             if let m = Epochs.CityStats(city: c, state: self) {
                 m.update(currentConstruction: c.currentProduction)
                 let rows = m.finalStatList.order.compactMap { k -> String? in
@@ -848,6 +916,21 @@ extension GameState {
         if updateCivStats { if epochsDebug { AI.profile["n.civFromCity", default: 0] += 1 }; updateStatsForNextTurn(c.civId) }
     }
 
+    /// Unciv CivView.trySetGoldPercentConvertedToScience (CivView.kt:126-129), the overview's gold slider: the Float
+    /// field takes the slider's value, and nothing else is touched.
+    @discardableResult func trySetGoldPercentConvertedToScience(_ civId: Int, _ value: Float) -> Bool {
+        if let i = civIndex(civId) { civs[i].goldPercentConvertedToScience = Double(value) }
+        return true
+    }
+    /// Unciv CivView.tryUpdateAllCityStats (CivView.kt:130-133), which the slider calls next (StatsOverviewTab.kt:183-186):
+    /// `civ.cities.forEach { it.cityStats.update() }` - in the civ's own city order, each with updateCivStats = true
+    /// (CityStats.kt:494-518), so every stored "Gold -> Science" row (CityStats.kt:553-557) and statsForNextTurn take
+    /// the new rate at once, and the turn's end collects those (TurnManager.kt:283-284).
+    @discardableResult func tryUpdateAllCityStats(_ civId: Int) -> Bool {
+        for c in cities(of: civId) { updateCityStats(c.id, reason: "tryUpdateAllCityStats") }
+        return true
+    }
+
     /// `growthModifiers: false` is Unciv's CityStats.update(calculateGrowthModifiers = false), used when the AI compares two constructions.
     /// `hypothetical` is Unciv's `city.clone()` in ConstructionAutomation.getStatDifferenceFromBuilding: the
     /// stats of a city that does not exist must not change the one that does.
@@ -862,6 +945,9 @@ extension GameState {
         // Unciv CityStats.updateTileStats drops a blockaded worked tile there and then, so the blockade costs
         // the defender this turn's yield rather than the next one's, and the citizen it freed is placed again
         // at the next turn start. The mirror does that itself now; it used to be duplicated here.
+        let outerHypothetical = hypotheticalCityId
+        if hypothetical { hypotheticalCityId = city.id }
+        defer { hypotheticalCityId = outerHypothetical }
         let mirror = Epochs.CityStats(city: city, state: self)
         mirror?.appliesSideEffects = !hypothetical
         mirror?.countsTradeRoutes = !hypothetical

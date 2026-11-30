@@ -126,12 +126,25 @@ extension GameState {
     /// Unciv `civ.popupAlerts.add(...)` – kept for humans only: an AI's alerts are dropped unread by its respondToPopupAlerts
     /// (`popupAlerts.clear()`), and the two it answers, demands and Declarations of Friendship, ours queues as
     /// `pendingDemands` / `pendingOffers`. A human is a human under AutoPlay too - Unciv's AutoPlay leaves the playerType
-    /// alone, adds the alerts as ever, and the automated turn's respondToPopupAlerts answers and clears them - so only the
-    /// headless `--autoplay` run, where the player is played as an AI, drops them. An ArrayList: no duplicate is refused
+    /// alone, adds the alerts as ever, and the automated turn's respondToPopupAlerts answers and clears them. The headless
+    /// `--autoplay` run plays the player as an AI: its alerts are queued as an AI's are (not printed), in the order they
+    /// came, and its automated turn clears them - a file written meanwhile holds them, demands and Declarations of
+    /// Friendship in their place among the rest, where ours dropped them and wrote the demands after the queue. An ArrayList: no duplicate is refused
     /// (only DiplomacyManager.queueOtherCivPopupIfUnique asks first, queueAlertIfUnique here - for AcceptingDemand and
     /// RejectingDemand alone, DiplomacyManager.kt:895,903; TilesStolen's is a plain add behind its one-turn flag).
+    /// An AI's alert is still added, as Unciv adds it (TechManager.kt:318-319 and every other `popupAlerts.add` has no
+    /// player test), and lies in its queue until the AI's next automateCivMoves clears it (respondToPopupAlerts,
+    /// NextTurnAutomation.kt:115-121) - so a save written between the two carries it: two Unciv clients sent Rome's
+    /// TechResearched and Kabul's FirstContact on to the next player, ours dropped them. Not printed (POPUPLOG is the
+    /// human seat's). The barbarians' too: their GoldenAgeManager.endTurn runs (TurnManager.kt:343) and its alert lies in the
+    /// save until BarbarianAutomation.automate clears it (BarbarianAutomation.kt:17) - Unciv's file of the round has it. Under
+    /// the measurement's AutoPlay as well (the AI civs are AI civs there; only the player's own are dropped below): ours left
+    /// every AI's alert out of the headless runs, so a file written there lacked what Unciv's of the same turn holds.
     func addAlert(_ civId: Int, _ type: AlertType, _ value: String = "") {
-        guard let i = civIndex(civId), civs[i].isPlayer, !epochsAutoplay else { return }
+        guard let i = civIndex(civId) else { return }
+        if !civs[i].isPlayer && !civs[i].isSpectator { civs[i].popupAlerts.append(PopupAlert(type: type, value: value)); return }
+        guard civs[i].isPlayer else { return }
+        if epochsAutoplay { civs[i].popupAlerts.append(PopupAlert(type: type, value: value)); return }   // the headless run's player, as an AI
         let alert = PopupAlert(type: type, value: value)
         civs[i].popupAlerts.append(alert)
         // POPUPLOG (EVLOG): Unciv `civ.popupAlerts.add` for a human; a TradeRequest is Unciv's tradeRequests (queueOffer prints it)
@@ -208,19 +221,25 @@ extension GameState {
         case .Event:
             let parts = a.value.split(separator: "|", maxSplits: 1).map(String.init)
             guard let name = parts.first, let e = s.rs.events.first(where: { $0.name == name }) else { return false }
-            return !s.matchingChoices(e, civId: me, unitId: parts.count > 1 ? Int(parts[1]) : nil).isEmpty
+            return s.eventPopupIsValid(e, civId: me, unitId: parts.count > 1 ? Int(parts[1]) : nil)
         default: return Int(a.value).flatMap { s.civ($0) }.map { $0.isAlive } ?? false
         }
     }
-    /// The player's answer to an alert: it goes, and with it every alert that would no longer open (Unciv: shouldOpen
-    /// false drops the alert). The ones kept are picked before the list is written back: alertShouldOpen reads `civs`,
+    /// The player's answer to an alert: it goes, and so do the alerts now at the front that would not open - Unciv's
+    /// WorldScreen.update opens `popupAlerts.first()`, whose AlertPopup with shouldOpen false removes it (AlertPopup.kt:
+    /// 134-135), and so on until one opens. An invalid alert further back stays, as it does there, and may be valid by
+    /// the time it reaches the front; trade requests are Unciv's separate tradeRequests list, swept on their own
+    /// (sweepInvalidTradeRequests). Each check is made before the list is written: alertShouldOpen reads `civs`,
     /// which a `removeAll` on `civs[i].popupAlerts` holds for its write while it runs, and Swift's exclusivity check
-    /// stops the app there - as it did closing a popup with a civilization's alert behind it.
+    /// stops the app there.
     func dismissAlert(_ civId: Int, _ a: PopupAlert) {
         removeAlert(civId, a)
         guard let i = civIndex(civId) else { return }
-        let kept = civs[i].popupAlerts.filter { alertShouldOpen($0, for: civId) }
-        civs[i].popupAlerts = kept
+        while let front = civs[i].popupAlerts.firstIndex(where: { $0.type != .TradeRequest }) {
+            let alert = civs[i].popupAlerts[front]
+            if alertShouldOpen(alert, for: civId) { break }
+            civs[i].popupAlerts.remove(at: front)
+        }
     }
     /// Unciv DiplomacyManager.queueOtherCivPopupIfUnique
     func queueAlertIfUnique(_ civId: Int, _ type: AlertType, _ value: String) {
@@ -241,7 +260,7 @@ extension GameState {
         // Unciv: LocationAction on the unit's tile and on the closest city, DiplomacyAction(captor) and
         // CivilopediaAction("Tutorial/Barbarians"), NotificationCategory.Diplomacy, NotificationIcon.Trade, the unit and the captor
         let captorName = civ(captor)?.nation ?? "?"
-        notify(orig.id, "Your captured [\(unit.name)] has been returned by [\(captorName)]", category: .Diplomacy, icons: ["Trade", unit.name, captorName],
+        notify(orig.id, "Your captured [\(unit.name)] has been returned by [\(captorName)]", category: .Diplomacy, icons: ["StatIcons/Acquire", unit.name, captorName],
                actions: [.location(unit.coord)] + (closest.map { [.location($0.coord)] } ?? []) + [.diplomacy(captorName), .civilopedia("Tutorial/Barbarians")])
     }
     /// "No": take it for ourselves - Unciv BattleUnitCapture.captureOrConvertToWorker(capturedUnit, captor), which
@@ -249,6 +268,7 @@ extension GameState {
     func keepCapturedUnit(unitId: Int, by captor: Int) {
         guard unitIndex(unitId) != nil else { return }
         captureOrConvertToWorker(unitId, captor)
+        supersededUnitIds = []
     }
 
     // MARK: Unciv RankingType / statsHistory
@@ -310,10 +330,11 @@ extension GameState {
             ("Future Tech", Double(civ.futureTechs) * 10.0),
         ]
     }
-    func totalScore(_ civ: Civilization) -> Double { GameState.uncivScoreSum(scoreBreakdown(civ)) }
+    /// `breakdown`: the rows to sum in place of the civ's own (scoreSumSelfTest pins the sum to the reference's totals).
+    func totalScore(_ civ: Civilization, breakdown: [(String, Double)]? = nil) -> Double { GameState.uncivScoreSum(breakdown ?? scoreBreakdown(civ)) }
     /// Unciv calculateTotalScore = `calculateScoreBreakdown().values.sum()`: the breakdown is a `hashMapOf<String, Double>()`,
-    /// summed in its bucket order, not in the order the rows were put in. The two differ in the last bit (a state comparison, a
-    /// test game turn 13: France 70.14022140221402 there, 70.14022140221404 in list order), and the Time victory's
+    /// summed in its bucket order, not in the order the rows were put in. The two differ in the last bit (SX dump, scen
+    /// victory turn 13: France 70.14022140221402 there, 70.14022140221404 in list order), and the Time victory's
     /// `maxByOrNull { calculateTotalScore() }` compares these Doubles exactly.
     static func uncivScoreSum(_ rows: [(String, Double)]) -> Double {
         var byKey: [String: Double] = [:]
@@ -339,9 +360,11 @@ extension GameState {
         case "Build []": return cities(of: civ.id).contains { $0.buildings.contains(u.params[0]) }
         case "Anyone should build []": return cities.contains { $0.buildings.contains(u.params[0]) }
         case "Become the world religion":
-            // Unciv WorldReligion: religion enabled, we founded one, and it is the majority religion for every living
-            // major civ (ReligionManager.isMajorityReligionForCiv: in more than half - integer half - of its cities)
-            guard religionEnabled, let r = civ.religionName else { return false }
+            // Unciv WorldReligion (Victory.kt:181-189): religion enabled, we have a religion, and it is the majority religion
+            // for every living major civ (ReligionManager.isMajorityReligionForCiv: in more than half - integer half - of its
+            // cities). religionManager.religion is the pantheon until a religion is founded (ReligionManager.foundPantheon,
+            // :147; setTransients :68-79), a religion of its own in our cities - ours asked for a founded one only
+            guard religionEnabled, let r = civ.religionName ?? civ.pantheonBelief else { return false }
             return majorCivs.filter { $0.isAlive }.allSatisfy { other in
                 let own = cities(of: other.id)
                 return own.filter { majorityReligion(of: $0) == r }.count > own.count / 2
@@ -369,10 +392,10 @@ extension GameState {
         case "Win diplomatic vote": return civ.hasEverWonDiplomaticVote
         case "Have highest score after max turns":
             // Unciv ScoreAfterTimeOut: `gameInfo.turns >= maxTurns` (uncivTurns, zero-based) and the highest score of
-            // every civilization - city-states and barbarians too, so one of them on top wins nobody the game (first on ties)
+            // gameInfo.getAliveMajorCivs() (4.22.5, #15659 - 4.22.1 took every civilization), first on ties
             guard uncivTurns >= settings.maxTurns else { return false }
             var best: Civilization? = nil
-            for c in civs where best == nil || totalScore(c) > totalScore(best!) { best = c }   // Unciv maxByOrNull { calculateTotalScore() }: the Double, not its Int
+            for c in civs where c.isMajor && !isDefeated(c) && (best == nil || totalScore(c) > totalScore(best!)) { best = c }   // Unciv maxByOrNull { calculateTotalScore() }: the Double, not its Int
             return best?.id == civ.id
         default: return false
         }

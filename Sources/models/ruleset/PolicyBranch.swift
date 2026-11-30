@@ -4,6 +4,8 @@
 
 import Foundation
 struct PolicyBranch: Decodable, Identifiable {
+    /// Unciv ICivilopediaText.civilopediaText - the mod checker reads it (checkCivilopediaText)
+    var civilopediaText: [CivilopediaLine] = []
     var id: String { name }
     let name: String
     let era: String
@@ -11,13 +13,16 @@ struct PolicyBranch: Decodable, Identifiable {
     let policies: [PolicyDef]
     /// Unciv PolicyBranch.priorities: AI priority per preferred victory type.
     let priorities: [String: Int]
-    var uniqueObjects: [Unique] { uniques.map(Unique.init) }
-    private enum CodingKeys: String, CodingKey { case name, era, uniques, policies, priorities }
+    /// Parsed once at load, as Unciv IHasUniques.uniqueObjects (a lazy val) - not on every read.
+    let uniqueObjects: [Unique]
+    private enum CodingKeys: String, CodingKey { case name, era, uniques, policies, priorities, civilopediaText }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
         era = try c.decodeIfPresent(String.self, forKey: .era) ?? ""
         uniques = try c.decodeIfPresent([String].self, forKey: .uniques) ?? []
+        uniqueObjects = uniques.map(Unique.init)
+        civilopediaText = (try? c.decodeIfPresent([CivilopediaLine].self, forKey: .civilopediaText)) ?? []
         policies = try c.decodeIfPresent([PolicyDef].self, forKey: .policies) ?? []
         priorities = try c.decodeIfPresent([String: Int].self, forKey: .priorities) ?? [:]
     }

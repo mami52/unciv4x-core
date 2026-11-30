@@ -41,6 +41,6 @@ enum GameEvents {
 }
 
 extension View {
-    /// Posts `.screen(name)` as the view appears
-    func screenShown(_ name: String) -> some View { onAppear { GameEvents.post(.screen(name)) } }
+    /// Posts `.screen(name)` as the view appears; the crash report's "Last Screen" while it is shown
+    func screenShown(_ name: String) -> some View { onAppear { GameEvents.post(.screen(name)) }.crashReportScreen(name) }
 }

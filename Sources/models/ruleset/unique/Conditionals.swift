@@ -171,12 +171,19 @@ extension GameState {
         case "after adopting []": return civOrNil.map { hasAdopted($0, c.param(0)) } ?? false
         case "before adopting []": return civOrNil.map { !hasAdopted($0, c.param(0)) } ?? false
         // Unciv ReligionState: None < Pantheon < FoundingReligion < Religion < EnhancingReligion < EnhancedReligion
-        case "before founding a Pantheon": return civOrNil.map { $0.pantheonBelief == nil && $0.religionName == nil } ?? false
-        case "after founding a Pantheon": return civOrNil.map { $0.pantheonBelief != nil || $0.religionName != nil } ?? false
-        case "before founding a religion": return civOrNil.map { $0.religionName == nil } ?? false
-        case "after founding a religion": return civOrNil.map { $0.religionName != nil } ?? false
-        case "before enhancing a religion": return civOrNil.map { civ in !civ.religionBeliefs.contains { rs.beliefs[$0]?.type == "Enhancer" } } ?? false
-        case "after enhancing a religion": return civOrNil.map { civ in civ.religionBeliefs.contains { rs.beliefs[$0]?.type == "Enhancer" } } ?? false
+        // FoundingReligion is our pendingReligion "founding" (the prophet spent, the beliefs not chosen yet - the religion is
+        // named in between, in foundReligionNamed): above None, still below Religion (Conditionals.kt:195-202). The holy
+        // city's stats that foundReligion's addPressure refreshes are the "before founding a religion" ones; the civ sums
+        // them again in chooseBeliefs without updating the city, so they hold for that turn's faith.
+        case "before founding a Pantheon": return civOrNil.map { $0.pantheonBelief == nil && $0.religionName == nil && $0.pendingReligion == nil } ?? false
+        case "after founding a Pantheon": return civOrNil.map { $0.pantheonBelief != nil || $0.religionName != nil || $0.pendingReligion != nil } ?? false
+        case "before founding a religion": return civOrNil.map { $0.religionName == nil || $0.pendingReligion == "founding" } ?? false
+        case "after founding a religion": return civOrNil.map { $0.religionName != nil && $0.pendingReligion != "founding" } ?? false
+        // Unciv religionState < / >= EnhancedReligion (Conditionals.kt:203-206): the state steps to EnhancedReligion only out
+        // of EnhancingReligion (ReligionManager.kt:448-449), so an Enhancer belief adopted by a trigger in the Religion state
+        // does not count. Ours: EnhancedReligion = religion founded, enhanced, nothing pending (religionStateText).
+        case "before enhancing a religion": return civOrNil.map { civ in !(civ.pendingReligion == nil && civ.religionName != nil && civ.religionEnhanced) } ?? false
+        case "after enhancing a religion": return civOrNil.map { civ in civ.pendingReligion == nil && civ.religionName != nil && civ.religionEnhanced } ?? false
         // Unciv ReligionManager.greatProphetsEarned: civConstructions.boughtItemsWithIncreasingPrice[getGreatProphetEquivalent()?.name ?: ""],
         // which counts generated and faith-bought prophets alike and comes with an Unciv save; no prophet unit reads key "" (0).
         // prophetsEarned stands in only for a native save from before the counter, as prophetCost does.
@@ -196,7 +203,10 @@ extension GameState {
         // "Filtered via city.getMatchingUniques" - all of these ask GameContext.relevantCity
         case "in this city": return relevantCity(ctx) != nil
         case "in [] cities": return onCity { cityMatchesFilter(c.param(0), city: $0, viewer: ctx.civId) }
-        case "in cities connected to the capital": return onCity { $0.isCapital || $0.connectedToCapital }
+        // Unciv ConditionalCityConnected → City.isConnectedToCapital() (Conditionals.kt:228, City.kt:237): membership of the
+        // owner's stored connection map alone - a city just given the Palace is not, until the next update starts from it;
+        // the construction automation's clone never is
+        case "in cities connected to the capital": return onCity { $0.id != hypotheticalCityId && cityIsConnectedToCapital($0) }
         case "in cities with a [] religion":
             return onCity { city in majorityReligion(of: city).map { r in civOrNil.map { religionMatches(r, c.param(0), viewer: $0) } ?? false } ?? false }
         case "in cities not following a [] religion":
@@ -206,7 +216,16 @@ extension GameState {
         case "in cities with an enhanced religion":
             return onCity { city in majorityReligion(of: city).map { r in civOrNil.map { religionMatches(r, "enhanced", viewer: $0) } ?? false } ?? false }
         case "in cities following our religion":   // ConditionalCityThisReligion
-            return onCity { city in civOrNil?.religionName.map { majorityReligion(of: city) == $0 } ?? false }
+            // Unciv `religion.getMajorityReligion() == state.relevantCiv?.religionManager?.religion`: the civ's religion is
+            // its pantheon until it founds one, and no majority against no religion is equal - a civ without a pantheon
+            // "follows" its cities that follow nothing
+            return onCity { city in
+                let ours: String? = civOrNil.flatMap { c in c.religionName ?? c.pantheonBelief ?? pantheonInFounding.flatMap { $0.civId == c.id ? $0.name : nil } }
+                // Unciv 5.0.1 (72ed03721): `religion.getMajorityReligion().let { it != null && it == ...religion }` - no
+                // majority no longer matches a civ without a religion
+                guard let majority = majorityReligion(of: city) else { return false }
+                return majority == ours
+            }
         case "during We Love The King Day": return onCity { $0.isCelebrating }
         case "in cities with a []": return onCity { hasBuildingOrEquivalent($0, c.param(0)) }
         case "in cities without a []": return onCity { !hasBuildingOrEquivalent($0, c.param(0)) }

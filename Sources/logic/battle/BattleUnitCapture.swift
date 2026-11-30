@@ -55,12 +55,15 @@ extension GameState {
         guard let du = cUnit(defender) else { return false }
         let defenderTile = du.coord
         let attackerCiv = cCivId(attacker)
-        guard let added = spawnUnit(du.name, civId: attackerCiv, at: defenderTile), let ai = unitIndex(added.id) else { return false }
-        units[ai].movementLeft = 0
-        units[ai].health = 50
-        notify(attackerCiv, "An enemy [\(du.name)] has joined us!", category: .War, icons: [du.name], actions: [.unit(units[ai].coord, added.id)])
+        guard let added = spawnUnit(du.name, civId: attackerCiv, at: defenderTile) else { return false }
+        // Unciv holds the MapUnit placeUnitNearTile returned (addedUnit): once its own effects have destroyed or upgraded
+        // it (placedUnitIndex), its movement and health reach no unit, and its tile is where it was placed
+        let ai = placedUnitIndex(added)
+        if let ai { units[ai].movementLeft = 0; units[ai].health = 50 }
+        let addedAt = ai.map { units[$0].coord } ?? added.coord
+        notify(attackerCiv, "An enemy [\(du.name)] has joined us!", category: .War, icons: [du.name], actions: [.unit(addedAt, added.id)])
         notify(du.civId, "An enemy [\(cName(attacker))] has captured our [\(du.name)]", category: .War, icons: [cName(attacker), "War", du.name], coord: defenderTile)
-        if let placed = unit(added.id), placed.coord != defenderTile, let civilian = civilianUnitOn(defenderTile), civilian.civId != attackerCiv {
+        if addedAt != defenderTile, let civilian = civilianUnitOn(defenderTile), civilian.civId != attackerCiv {
             captureCivilianUnit(attacker, .unit(civilian.id))
         }
         return true
@@ -116,7 +119,7 @@ extension GameState {
         // `capturedUnit.updateVisibleTiles()`: the unit's own update, against the view it stored before the capture -
         // the same tiles unless it was moved or its new civ's sight differs, and then no civ view is stored
         // (MapUnit.kt:842); a barbarian captor's too
-        if unit(did) != nil { revealFromCurrentTile(did) }
+        if !supersededUnitIds.contains(did), unit(did) != nil { revealFromCurrentTile(did) }
     }
 
     /// Unciv MapUnit.capturedBy: out of the old owner's list (UnitManager.removeUnit and its updates), onto the end
@@ -157,7 +160,12 @@ extension GameState {
         guard let workerType = rs.unitOrder.compactMap({ rs.units[$0] }).first(where: { d in
             d.isCivilian && d.uniqueObjects.contains { $0.pattern == "Can build [] improvements on tiles" && $0.param(0) == "Land" }
         }) else { return nil }
-        return spawnUnit(workerType.name, civId: capturingCiv, at: position)?.coord
+        // Unciv BattleUnitCapture.kt:208 `placeUnitNearTile(position, workerTypeUnit, capturedUnit.id)`: the worker takes
+        // the settler's id (BaseUnit.newMapUnit: `unit.id = unitId ?: getNextUnitId()`), no new id is drawn. The battle's
+        // defender still names the destroyed settler (its MapUnitCombatant holds that object), so cUnit answers it
+        // from the graveyard until the capture's call chain ends.
+        supersededUnitIds.insert(unitId)
+        return spawnUnit(workerType.name, civId: capturingCiv, at: position, unitId: unitId)?.coord
     }
 
     /// Unciv UnitManager.removeUnit(unit) with updateCivInfo: the owner's stats for next turn (unit upkeep), its

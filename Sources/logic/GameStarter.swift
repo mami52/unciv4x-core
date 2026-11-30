@@ -35,7 +35,9 @@ extension GameState {
         let installed = Set(Ruleset.availableMods())
         s.mods.removeAll { !installed.contains($0) }
         if !Ruleset.baseRulesets.contains(s.baseRuleset) { s.baseRuleset = "Civ V - Vanilla" }
-        if s.seed == 0 { s.seed = UInt64.random(in: 1...UInt64.max) }
+        // Unciv MapGenerator.generateMap: `if (mapParameters.seed == 0L) mapParameters.seed = System.currentTimeMillis()`
+        // (MapGenerator.kt:154-155) - the clock's milliseconds, never a random negative Long
+        if s.seed == 0 { s.seed = UInt64(bitPattern: MapParameters.clockSeed()) }
         Ruleset.activate(mods: s.mods, baseRuleset: s.baseRuleset)   // Unciv: the game is played on the base ruleset it was set up with
         // Unciv: "Make sure that a valid game speed is loaded" - `speed = ruleset.speeds.keys.first()`
         if !Ruleset.shared.speeds.contains(where: { $0.name == s.speed }), let first = Ruleset.shared.speeds.first { s.speed = first.name }
@@ -43,13 +45,19 @@ extension GameState {
         remembered.mods = s.mods; remembered.baseRuleset = s.baseRuleset; remembered.speed = s.speed
         resolveMapParameters(&s)
         // (A world-wrap map's odd width is rounded down by the generator, as Unciv's TileMap does - mapSize keeps it.)
-        if s.randomNation, let pick = Ruleset.shared.majorNations.randomElement() { s.playerNation = pick.name }
         let rs = Ruleset.shared
         // Unciv GameStarter: "The MapGen needs to know what civs are in the game" - the civilizations and city-states are
         // chosen before the map is generated. They draw from their own stream, which map generation never touches, and
         // the game keeps that stream as it was before the choice.
         var rng = SeededRandom(seed: s.seed ^ 0xABCDEF)
         let gameRng = rng
+        // the measured start (tools/newgame, MeasureSetup): Unciv's gameId and GameStarter's own rng,
+        // `GameContext(gameInfo = gameInfo).stateBasedRandom("GameStarter")` (GameStarter.kt:48), every draw below in its order
+        if MeasureSetup.isOn {
+            MeasureSetup.reset()
+            if let g = MeasureSetup.gameId { s.gameId = g }
+            rng = mapGenGameRandom("GameStarter", gameHash: uncivMapGenGameHash(gameId: s.gameId, seed: s.seed))
+        }
         // Unciv GameStarter: an existing map is loaded first (MapSaver.loadMap) and the civilizations are chosen
         // with existingMap = true - the nations it has starting locations for go first. MapFileSelectTable: "Custom"
         // uses the chosen file, else a mod's preselected map, else the first map listed.
@@ -61,7 +69,10 @@ extension GameState {
         // setStartingLocationsTransients later still (GameStarter.kt:118) - so no nation is preferred for having a
         // location on the map: a Random seat draws from the whole pool and the city-states are a plain shuffle. Ours
         // took the map's nations first, so a city-state or a random major with a marked start was always in the game.
-        let civNamesWithStartingLocations: Set<String> = []
+        // Unciv 5.0.1 (9ea7e949c): `if (existingMap) tileMap.startingLocations.map { it.nation }.toSet()` - the loaded map's
+        // own list, read from GameStarter's `tileMap`, so the saved map's starting locations are honoured again: a Random
+        // seat takes a nation with a marked start first, and so do the city-states.
+        let civNamesWithStartingLocations: Set<String> = customMap == nil ? [] : Set(customStarts.map { $0.nation })
         // Unciv GameStarter.chooseCivilizations: chosen nations first, then random picks (humans before AI).
         let chosenPlayers = chooseCivilizations(&s, rng: &rng, rs: rs, civNamesWithStartingLocations: civNamesWithStartingLocations)
         // the map generation, the regions and the starting units only see the major civs; the Spectator seats become
@@ -78,7 +89,7 @@ extension GameState {
         }()
         // Unciv GameStarter.chooseCivilizations: city-states without "Will not be chosen for new games", shuffled, then
         // `.sortedByDescending { it.name in civNamesWithStartingLocations }  // please those with location first`
-        let csShuffled = rng.shuffled(rs.cityStateNations.filter { !$0.uniques.contains("Will not be chosen for new games") })
+        let csShuffled = MeasureSetup.seqShuffled("GameStarter:344", rs.cityStateNations.filter { !$0.uniques.contains("Will not be chosen for new games") }, &rng)
         let csNations: [NationDef] = Array((csShuffled.filter { civNamesWithStartingLocations.contains($0.name) } + csShuffled.filter { !civNamesWithStartingLocations.contains($0.name) }).prefix(csCount))
         var gen = MapGenerator(seed: s.seed)
         gen.mapType = s.mapType
@@ -96,8 +107,19 @@ extension GameState {
             // and on its own MapParameters: gameInfo.tileMap.mapParameters are the file's, the screen's map settings unused
             // (measured: a map file of Perlin, Sparse, Strategic Balance, Legendary Start, no ruins started from a screen of
             // Fractal and Abundant exports the file's)
-            if let p = custom.parameters { s.takeMapParameters(p) }
+            // the map keeps them as they are (GameMap.mapParameters) - the file's seed included, which ours does not play on:
+            // our RNGs keep the setup's `seed`, while Unciv's game never reads tileMap.mapParameters.seed (GameContext's
+            // chance conditionals hash the gameId first) - and its baseRuleset / mods (GameStarter.kt:78-79)
+            s.takeMapParameters(custom.parameters)
+            s.takeMapSizeAndWrap(of: map)   // its mapSize and worldWrap as well (GameSetupInfo.kt:17 clones them for a new game)
+            s.mapParametersBaseRuleset = custom.baseRuleset; s.mapParametersMods = custom.mods   // and its ruleset (the clone's too)
         } else {
+            // a generated map's tileMap.mapParameters are gameSetupInfo.mapParameters (GameState.init gives them to the map):
+            // no name, the setup's own seed, and the editor-only resource richness and mirroring at their defaults
+            // (MapParametersTable offers them only in the editor)
+            let d = GameSettings()
+            s.mapParametersName = d.mapParametersName; s.mapCreatedWithVersion = d.mapCreatedWithVersion
+            s.resourceRichness = d.resourceRichness; s.mirroring = d.mirroring
             // throws as Unciv's resolveAutoMapSize does (roundToInt of NaN) for an Auto map with no major civ and at
             // most two city-states - a lone Spectator - which NewGameScreen.startNewGame shows as a map it cannot make
             gen.mapSize = try uncivMapSize(&s, majorCivs: chosen.count, cityStates: csNations.count)
@@ -138,6 +160,42 @@ extension GameState {
         let allCivs: [StartCiv] = spectators.map { StartCiv(name: spectatorNation, isCityState: false, isHuman: $0.isHuman, isSpectator: true) }
             + chosen.map { StartCiv(name: $0.nation, isCityState: false, isHuman: $0.isHuman, isSpectator: false) }
             + csNations.map { StartCiv(name: $0.name, isCityState: true, isHuman: false, isSpectator: false) }
+        // Unciv CityStateFunctions.initCityState's draws from the GameStarter rng, in its order: personality, mercantile
+        // luxury, militaristic unit
+        func csDraws(_ nation: NationDef) -> (personality: String, resource: String?, uniqueUnit: String?) {
+            var personality = "Neutral", resource: String? = nil, uniqueUnit: String? = nil
+            // Unciv: the nation's own personality when it names one of the four, otherwise a draw
+            let personalities = ["Friendly", "Neutral", "Hostile", "Irrational"]
+            personality = personalities.contains(nation.personality ?? "") ? nation.personality! : (rng.pick(personalities) ?? "Neutral")
+            // Unciv initCityState: a city-state type with "Provides a unique luxury" picks one of the "Can only be created by Mercantile City-States" resources
+            if let t = nation.cityStateType, let type = rs.cityStateTypes[t], (type.friendBonusUniques + type.allyBonusUniques).contains(where: { Unique($0).pattern == "Provides a unique luxury" }) {
+                resource = rng.pick(rs.resourcesInOrder.filter { $0.uniqueObjects.contains { $0.pattern == "Can only be created by Mercantile City-States" } }.map { $0.name })   // ruleset.tileResources.values (CityStateFunctions.kt:32): TileResources.json order
+            }
+            // Unciv CityStateFunctions.initCityState: militaristic city-states pick a unique land military unit of a major civ that is not in the game (and not from the starting era or before).
+            if let t = nation.cityStateType, let type = rs.cityStateTypes[t], (type.friendBonusUniques + type.allyBonusUniques).contains(where: { Unique($0).pattern == "Provides military units every ≈[] turns" }) {
+                let inGame = Set(nations)   // usedMajorCivs: the majors in the game (the loop read them off state.civs)
+                let candidates = rs.unitOrder.compactMap { rs.units[$0] }.filter { u in   // `for (unit in ruleset.units.values)` (CityStateFunctions.kt:51): Units.json order
+                    guard let owner = u.uniqueTo, let n = rs.nations[owner], n.isMajor, !inGame.contains(owner) else { return false }
+                    guard u.isLand, !u.isCivilian, u.strength > 0 || u.rangedStrength > 0 else { return false }
+                    // Unciv availableInEra: IHasUniques.era - the latest era of every required technology (the legacy one and
+                    // the "Only available" / "Can only be built" <after discovering [..]> ones); none means available from the
+                    // start, so it is not eligible
+                    let eras = state.requiredTechs(requiredTech: u.requiredTech, uniques: u.uniqueObjects).compactMap { rs.techs[$0]?.era }.map { rs.eraIndex($0) }
+                    guard let era = eras.max(), era > startEraIdx else { return false }
+                    return true
+                }
+                uniqueUnit = rng.pick(candidates)?.name
+            }
+            return (personality, resource, uniqueUnit)
+        }
+        // the measured start (MeasureSetup) takes them where Unciv does: generateMap's addCivilizations draws them once and
+        // forgets the civilizations (GameStarter.kt:84-89), the second addCivilizations draws them again (kt:92-96), both
+        // before addCivStartingUnits' starting locations and units; ours otherwise draws them once, below
+        var measuredCsDraws: [String: (personality: String, resource: String?, uniqueUnit: String?)] = [:]
+        if MeasureSetup.isOn {
+            if customMap == nil { for n in csNations { _ = csDraws(n) } }
+            for n in csNations { measuredCsDraws[n.name] = csDraws(n) }
+        }
         var located: [String: HexCoord] = [:]
         if customMap == nil {
             let regions = MapRegions(map: map, rng: SeededRandom(seed: s.seed ^ 0x5EED), ruleset: rs, resourceSetting: s.resourceSetting, strategicBalance: s.strategicBalance, legendaryStart: s.legendaryStart, gameHash: uncivMapGenGameHash(gameId: s.gameId, seed: s.seed))
@@ -152,7 +210,8 @@ extension GameState {
             located = regions.startingLocations
             // Unciv GameStarter: "MapGen can silently fail to place some city states, so then we'll use the old fallback
             // method to place those" - every civ MapRegions placed keeps its one location through both passes
-            if allCivs.contains(where: { !$0.isSpectator && regions.startingLocations[$0.name] == nil }) {
+            // - and the measured start always, as Unciv's addCivStartingUnits (its draws come before the starting units')
+            if allCivs.contains(where: { !$0.isSpectator && regions.startingLocations[$0.name] == nil }) || MeasureSetup.isOn {
                 var marks: [String: [HexCoord]] = [:]
                 for c in allCivs { if let at = regions.startingLocations[c.name] { marks[c.name] = [at] } }
                 for (name, at) in try uncivCivStartingLocations(allCivs, map: map, marks: &marks, regions: regions, noStartBias: s.noStartBias, rng: &rng) { located[name] = at }
@@ -183,7 +242,8 @@ extension GameState {
         // Unciv draws the starting units' random picks from its GameStarter rng after every other draw of the start
         // (addCivStartingUnits comes last); ours, whose rng is not Unciv's, gives them a stream of their own so the
         // draws before them stay as they were
-        var unitRng = SeededRandom(seed: s.seed ^ 0x57A27)
+        // (the measured start: Unciv's own GameStarter rng, where the starting locations left it)
+        var unitRng = MeasureSetup.isOn ? rng : SeededRandom(seed: s.seed ^ 0x57A27)
         // Unciv GameStarter.addCivStartingUnits `settlerLikeUnits = ruleset.units.filter { it.value.isCityFounder() }`
         let settlerLike = Set(rs.unitOrder.filter { rs.units[$0]?.hasFoundCityUnique == true })
         // Unciv getStartingUnitsForEraAndDifficulty: Era.getStartingUnits (settlers, workers, military units by name),
@@ -237,16 +297,62 @@ extension GameState {
             }
             if let ci = state.civIndex(civId) { state.civs[ci].popupAlerts.removeAll() }
         }
+        // Unciv GameStarter: addCivilizations (GameStarter.kt:352-378) puts every civilization in the game, then
+        // gameInfo.setTransients (kt:114-122) builds each one's lastEraResourceUsedForBuilding / ForUnit with all of them
+        // in and none holding a unit, a policy or a technology yet, and only then addCivStartingUnits places the starting
+        // units and fires the start triggers (kt:124-126, 380-414), addCivPolicies and addCivTechs following. Ours made
+        // each civilization together with its units and triggers, so a major's maps were built with the earlier majors'
+        // units and triggers in and the later civilizations not yet there. The civilizations are made first now; ids still
+        // come from newId, so a civ's id no longer follows the units of the civs made before it (civ ids first, then units).
+        // Unciv addCivilizations (GameStarter.kt:354-360): the barbarians are the first civilization made, before the
+        // chosen players - so they take the first id here, and their maps are built with everyone's below
+        // ... only when the ruleset has the Barbarians nation (`ruleset.nations[Constants.barbarians] ?: skip`)
+        if s.barbarians && Ruleset.shared.nations[Names.barbarians] != nil { state.createBarbarianCiv() }
         var majorIds: [Int] = []
         for (i, nation) in nations.enumerated() {
             var civ = Civilization(id: state.newId(), nation: nation, isPlayer: chosen[i].isHuman)
-            if chosen[i].isHuman && !chosen[i].playerId.isEmpty { civ.playerUserId = chosen[i].playerId }
+            // Unciv addCivilizations: `civ.playerType = player.playerType; civ.playerId = player.playerId` for every major
+            // (GameStarter.kt:368-372) - an AI seat keeps the id its player had (a seat switched from Human to AI keeps it)
+            if !chosen[i].playerId.isEmpty { civ.playerUserId = chosen[i].playerId }
             civ.playerMinutesBeforeForceResign = s.minutesUntilForceResign   // Unciv addCivilizations: every major civ and spectator
             civ.startingLocation = starts[i]
             state.civs.append(civ)
             majorIds.append(civ.id)
+        }
+        // Unciv GameStarter.addCivilizations: every Spectator seat is a civilization (playerType, playerId,
+        // minutesUntilForceResign), with the whole map in view; no starting units, location or starting stats.
+        var spectatorIds: [(id: Int, isHuman: Bool)] = []
+        for seat in spectators {
+            var spec = Civilization(id: state.newId(), nation: "Spectator", isPlayer: seat.isHuman)
+            if !seat.playerId.isEmpty { spec.playerUserId = seat.playerId }
+            spec.explored = Set(map.tiles.map { $0.coord })
+            spec.playerMinutesBeforeForceResign = s.minutesUntilForceResign   // Unciv addCivilizations
+            state.civs.append(spec)
+            state.noteExplored(spec.id, spec.explored)
+            spectatorIds.append((spec.id, seat.isHuman))
+        }
+        // City-states: placed by MapRegions (or the fallback above), each founded immediately with a defender.
+        // Unciv addCivilizations → CityStateFunctions.initCityState for each (its draws from the GameStarter rng).
+        var csIds: [Int] = []
+        for (nation, start) in csPlacements {
+            var civ = Civilization(id: state.newId(), nation: nation.name, isPlayer: false)
+            civ.startingLocation = start
+            civ.isCityState = true; civ.cityStateType = nation.cityStateType
+            let draws = measuredCsDraws[nation.name] ?? csDraws(nation)
+            civ.cityStatePersonality = draws.personality; civ.cityStateResource = draws.resource; civ.cityStateUniqueUnit = draws.uniqueUnit
+            state.civs.append(civ)
+            csIds.append(civ.id)
+        }
+        // Unciv gameInfo.setTransients (GameStarter.kt:114-122): every civilization's lastEraResourceUsed maps, all of them in
+        // the game and none with a unit, a policy or a technology (the barbarians, made first, included). Its
+        // tileMap.setTransients comes first: Tile.setTerrainTransients gives a strategic tile without an amount its minor
+        // deposit (Tile.kt:855-859) before any starting unit, trigger or resource count
+        state.map.assignMissingDepositAmounts(rs)
+        for civId in (state.barbarianCivId.map { [$0] } ?? []) + majorIds + spectatorIds.map({ $0.id }) + csIds { state.setLastEraResourceUsedTransients(civId: civId) }
+        // Unciv addCivStartingUnits → determineStartingUnitsAndLocations: the majors' units and start triggers
+        for (i, civId) in majorIds.enumerated() {
+            guard let civ = state.civ(civId) else { continue }
             let start = starts[i]
-            let era = startEra
             // Unciv getStartingUnitsForEraAndDifficulty: Era.getStartingUnits (settlers, workers, military units) and
             // then the difficulty's bonus units, placed in that list order by placeStartingUnits.
             let bonus = chosen[i].isHuman ? diff.playerBonusStartingUnits : diff.aiMajorCivBonusStartingUnits
@@ -263,63 +369,19 @@ extension GameState {
                 startingUnits.append(one)
             }
             for name in startingUnits { if let u = try startingUnit(civ.id, name) { state.spawnUnit(u, civId: civ.id, at: start) } }
-            if let ci = state.civIndex(civ.id) {
-                for u in civ.nationDef?.uniqueObjects ?? [] where u.pattern == "Starts with []" || u.pattern == "Starts with [] adopted" {   // Unciv StartsWithPolicy (StartsWithTech is addCivTechs')
-                    if rs.techs[u.param(0)] != nil { continue }
-                    if let startPolicy = rs.policies[u.param(0)] {
-                        state.civs[ci].policies.insert(startPolicy.name)
-                        if let b = rs.policyBranchOf[startPolicy.name] { state.civs[ci].openBranches.insert(b) }
-                        // Unciv policies.adopt: the policy is adopted, so whatever it triggers happens now
-                        state.triggerUniques(startPolicy.uniqueObjects, civId: civ.id, cityId: nil, triggerText: "due to adopting [\(startPolicy.name)]", sourcePolicy: startPolicy.name)
-                    }
-                }
+            if state.civIndex(civ.id) != nil {
                 // Unciv GameStarter: `gameInfo.getGlobalUniques().uniqueObjects + civ.nation.uniqueObjects` - the
                 // global uniques FIRST - are triggered once at the start of the game
-                let startPool = rs.globalUniques + (civ.nationDef?.uniqueObjects ?? [])
+                let startPool = state.combinedGlobalUniques + (civ.nationDef?.uniqueObjects ?? [])
                 // `if (unique.hasTriggerConditional() || !unique.conditionalsApply(civ.state)) continue`, then
                 // `repeat(unique.getUniqueMultiplier(civ.state)) { triggerUnique(unique, civ, tile = startingLocation) }`
                 if !startPool.isEmpty { _ = state.triggerUniques(state.multiplied(startPool, UniqueContext(civId: civ.id)), civId: civ.id, cityId: nil, unitId: nil, triggerText: nil, tile: start) }
             }
             state.updateExploration(for: civ.id)
         }
-        // Unciv GameStarter.addCivilizations: every Spectator seat is a civilization (playerType, playerId,
-        // minutesUntilForceResign), with the whole map in view; no starting units, location or starting stats.
-        for seat in spectators {
-            var spec = Civilization(id: state.newId(), nation: "Spectator", isPlayer: seat.isHuman)
-            if !seat.playerId.isEmpty { spec.playerUserId = seat.playerId }
-            spec.explored = Set(map.tiles.map { $0.coord })
-            spec.playerMinutesBeforeForceResign = s.minutesUntilForceResign   // Unciv addCivilizations
-            state.civs.append(spec)
-            addCivTechs(spec.id, isHuman: seat.isHuman)   // Unciv addCivTechs: "add all techs to spectators"
-        }
-        // City-states: placed by MapRegions (or the fallback above), each founded immediately with a defender.
-        var csStarts: [HexCoord] = []
-        var csIds: [Int] = []
-        for (nation, start) in csPlacements {
-            var civ = Civilization(id: state.newId(), nation: nation.name, isPlayer: false)
-            civ.startingLocation = start
-            civ.isCityState = true; civ.cityStateType = nation.cityStateType
-            // Unciv: the nation's own personality when it names one of the four, otherwise a draw
-            let personalities = ["Friendly", "Neutral", "Hostile", "Irrational"]
-            civ.cityStatePersonality = personalities.contains(nation.personality ?? "") ? nation.personality! : (rng.pick(personalities) ?? "Neutral")
-            // Unciv initCityState: a city-state type with "Provides a unique luxury" picks one of the "Can only be created by Mercantile City-States" resources
-            if let t = nation.cityStateType, let type = rs.cityStateTypes[t], (type.friendBonusUniques + type.allyBonusUniques).contains("Provides a unique luxury") {
-                civ.cityStateResource = rng.pick(rs.resources.values.filter { $0.uniques.contains("Can only be created by Mercantile City-States") }.map { $0.name }.sorted())
-            }
-            // Unciv CityStateFunctions.initCityState: militaristic city-states pick a unique land military unit of a major civ that is not in the game (and not from the starting era or before).
-            if let t = nation.cityStateType, let type = rs.cityStateTypes[t], (type.friendBonusUniques + type.allyBonusUniques).contains(where: { $0.hasPrefix("Provides military units every") }) {
-                let inGame = Set(state.civs.map { $0.nation })
-                let candidates = rs.units.values.filter { u in
-                    guard let owner = u.uniqueTo, let n = rs.nations[owner], n.isMajor, !inGame.contains(owner) else { return false }
-                    guard u.isLand, !u.isCivilian, u.strength > 0 || u.rangedStrength > 0 else { return false }
-                    // Unciv availableInEra: no required technology means available from the start, so it is not eligible
-                    guard let tech = u.requiredTech, let era = rs.techs[tech]?.era, rs.eraIndex(era) > startEraIdx else { return false }
-                    return true
-                }.sorted { $0.name < $1.name }
-                civ.cityStateUniqueUnit = rng.pick(candidates)?.name
-            }
-            state.civs.append(civ)
-            csStarts.append(start)
+        // the city-states' units and start triggers
+        for (k, (nation, start)) in csPlacements.enumerated() {
+            guard k < csIds.count, let civ = state.civ(csIds[k]) else { continue }
             for raw in start.ring(radius: 3) where raw.distance(to: start) == 3 { let c = state.map.normalize(raw); if state.map[c]?.hasRuins == true { state.map[c]?.improvement = nil } }
             // Unciv getStartingUnitsForEraAndDifficulty then adjustStartingUnitsForCityStatesAndOneCityChallenge: a
             // city-state keeps one settler-like unit of its list (the city it founds on its own first turn) unless the
@@ -335,13 +397,31 @@ extension GameState {
             // city-state too has `gameInfo.getGlobalUniques().uniqueObjects + civ.nation.uniqueObjects` triggered once its
             // units are placed (none of the shipped rulesets' global or city-state uniques is an unconditional trigger;
             // a mod's would have reached only the majors in ours)
-            let csStartPool = rs.globalUniques + nation.uniqueObjects
+            let csStartPool = state.combinedGlobalUniques + nation.uniqueObjects
             if !csStartPool.isEmpty { _ = state.triggerUniques(state.multiplied(csStartPool, UniqueContext(civId: civ.id)), civId: civ.id, cityId: nil, unitId: nil, triggerText: nil, tile: start) }
-            csIds.append(civ.id)
         }
+        // Unciv GameStarter.addCivPolicies (kt:216-235), after addCivStartingUnits - every civ's start triggers - and
+        // before addCivTechs: for every civilization but the barbarians (city-states included), each StartsWithPolicy
+        // unique of forEachMatchingUnique whose policy is in the ruleset and not adopted yet is adopted through
+        // `freePolicies++; adopt(policy)`. Ours adopted it per major, before that civ's own start triggers, and never
+        // for a city-state. Spectators are not skipped (only the barbarians are) and come first.
+        for civId in spectatorIds.map({ $0.id }) + majorIds + csIds {
+            let startPolicies = state.civUniques(civId).filter { $0.pattern == "Starts with [] adopted" && state.conditionalsHold($0, UniqueContext(civId: civId)) }
+            for u in startPolicies {
+                guard let startPolicy = rs.policies[u.param(0)], let ci = state.civIndex(civId), !state.civs[ci].policies.contains(startPolicy.name) else { continue }
+                state.civs[ci].freePolicies += 1
+                _ = state.adopt(civId: civId, policy: startPolicy.name, ignoringRequirements: true)
+            }
+        }
+        // Unciv GameStarter.kt:114-135: gameInfo.setTransients() once every civilization is in, before addCivStartingUnits
+        // (with the start triggers), addCivPolicies and addCivTechs - Civilization.setTransients' CivInfoTransientCache.
+        // setTransients builds lastEraResourceUsedForBuilding / ForUnit in that state (kept until the first Next Turn's clone
+        // or a load builds them again): above, once every civilization is in and before any unit is placed.
         // Unciv GameStarter.addCivTechs runs after addCivStartingUnits and addCivPolicies, once every civilization is in
         // the game: each addTechnology(tech, false) moves the civ on through the eras - the Renaissance spy goes to every
         // alive major civilization when the first of them enters it
+        // Unciv getPlayersWithNations puts the spectators before the majors in gameInfo.civilizations: their techs come first
+        for spec in spectatorIds { addCivTechs(spec.id, isHuman: spec.isHuman) }   // Unciv addCivTechs: "add all techs to spectators"
         for (i, civId) in majorIds.enumerated() {
             addCivTechs(civId, isHuman: chosen[i].isHuman)
             // Unciv: nobody starts with a chosen technology — a human is asked, and the AI picks on its first turn
@@ -361,7 +441,12 @@ extension GameState {
         }
         for civId in csIds { if let ci = state.civIndex(civId) { state.civs[ci].clearNotifications() } }   // Unciv: a city-state picks its research on its own turn
         // Unciv: encampments are only placed by BarbarianManager.updateEncampments during the barbarian turn
-        if s.barbarians { state.createBarbarianCiv() }
+        if let b = state.barbarianCivId { state.declareBarbarianWars(b) }   // the barbarians, made first, are at war with everyone made after
+        // gameInfo.setTransients (GameStarter.kt:122) runs BackwardCompatibility.migrateGreatGeneralPools (GameInfo.kt:816) over
+        // every civilization, the barbarians too: each pointsForNextGreatGeneralCounter gets its "Great General": 200 first.
+        // Nothing between it and here touches the great general pools. Ours left them out until the first Next Turn's clone
+        // (never, in a run without one), and a great admiral's pool then went in first
+        state.migrateGreatGeneralPools()
         // Unciv GameStarter.addCivilizations: the barbarians go into gameInfo.civilizations first, then chosenPlayers in
         // their order - chooseCivilizations puts the Spectator first ("ensure Spectators always first players"), then the
         // major civs, then the city-states in the order they were drawn. Ours were built majors, Spectator, city-states,
@@ -386,9 +471,7 @@ extension GameState {
         // Unciv addPlayerIntros, after addCivTechs cleared the popups: the one-time greeting for every human whose
         // nation has intro text ("isNotEmpty should also exclude a spectator")
         for c in state.civs where c.isPlayer && !(c.nationDef?.startIntroPart1.isEmpty ?? true) { state.addAlert(c.id, .StartIntro) }
-        state.map.assignMissingDepositAmounts(rs, setting: s.resourceSetting, seed: s.seed)
         state.historyStartTurn = state.turn
-        state.recordTileHistoryChanges()
         for civ in state.civs { state.updateCivResources(civ.id) }   // the stored supply's first value
         // Unciv GameStarter.kt:152-155, the last step of a start that did not throw: `UncivGame.Current.settings.apply {
         // lastGameSetup = gameSetupInfo; save() }` - New game, Quickstart and an online game's creation alike; ours was
@@ -464,8 +547,21 @@ extension GameState {
         }
         let setupPlayers = players
         let majorNames = Set(rs.majorNations.map { $0.name })
-        var available = rng.shuffled(rs.majorNations.filter { !$0.uniques.contains("Will not be chosen for new games") }.map { $0.name })
         let chosenNames = Set(players.map { $0.chosenCiv })
+        var available: [String]
+        var preset: [String] = []
+        if MeasureSetup.isOn {
+            // the measured draw (tools/newgame) is Unciv's own: the pool in Nations.json order less the chosen nations,
+            // a Sequence shuffled (GameStarter.kt:260), the preset pool an Iterable shuffled (:267) - drawn even when
+            // empty - and a random seat takes `removeLast()` of each; reversed here, so removeFirst below takes the same
+            let pool = s.enableRandomNationsPool ? rs.nationOrder.filter { s.randomNationsPool.contains($0) && rs.nations[$0] != nil }
+                : rs.majorNations.filter { !$0.uniques.contains("Will not be chosen for new games") }.map { $0.name }
+            available = MeasureSetup.seqShuffled("GameStarter:260", pool.filter { !chosenNames.contains($0) }, &rng)
+            preset = MeasureSetup.shuffled("GameStarter:267", available.filter { civNamesWithStartingLocations.contains($0) }, &rng)
+            available.removeAll { civNamesWithStartingLocations.contains($0) }
+            available.reverse(); preset.reverse()
+        } else {
+        available = rng.shuffled(rs.majorNations.filter { !$0.uniques.contains("Will not be chosen for new games") }.map { $0.name })
         available.removeAll { chosenNames.contains($0) }
         // Unciv chooseCivilizations: with a pool enabled the pool *is* the list. If it runs dry, the remaining
         // random players are simply dropped - falling back to every nation lets civs in that were excluded.
@@ -475,10 +571,10 @@ extension GameState {
         }
         // Unciv presetRandomNationsPool: the random pool's nations the map has starting locations for, shuffled and
         // taken out of it - a random seat takes one of those first (`presetRandomNationsPool.removeLast()`)
-        var preset: [String] = []
         if !civNamesWithStartingLocations.isEmpty {
             preset = rng.shuffled(available.filter { civNamesWithStartingLocations.contains($0) })
             available.removeAll { civNamesWithStartingLocations.contains($0) }
+        }
         }
         // Unciv chooseCivilizations, randomNumberOfPlayers: the draw runs between min and max, both raised to the seats
         // that are not AI (`playerType === Human || chosenCiv === spectator`), so a human is never dropped. Above the
@@ -497,7 +593,7 @@ extension GameState {
                 extraRandomAIPlayers = desired - numberOfNonSpectatorPlayers
             } else if desired < numberOfNonSpectatorPlayers {
                 let extraPlayers = players.count - desired
-                let shuffledAI = rng.shuffled(players.indices.filter { !players[$0].isHuman })
+                let shuffledAI = MeasureSetup.shuffled("GameStarter:292", players.indices.filter { !players[$0].isHuman }, &rng)
                 let aiSeats = shuffledAI.filter { players[$0].chosenCiv == "Random" } + shuffledAI.filter { players[$0].chosenCiv != "Random" }
                 let selectedAIToSkip = Set(aiSeats.prefix(extraPlayers))
                 players = players.indices.filter { !selectedAIToSkip.contains($0) }.map { players[$0] }
@@ -529,7 +625,7 @@ extension GameState {
             result.append((preset.isEmpty ? available.removeFirst() : preset.removeFirst(), human, pid)); i += 1
         }
         // Unciv: nonrandom players first, then random; shufflePlayerOrder mixes everyone.
-        if s.shufflePlayerOrder { result = rng.shuffled(result) }
+        if s.shufflePlayerOrder { result = MeasureSetup.shuffled("GameStarter:323", result, &rng) }
         s.playerNation = result.first(where: { $0.isHuman })?.nation ?? result.first?.nation ?? rs.majorNations.first?.name ?? "Random"
         s.humanPlayers = max(1, result.filter { $0.isHuman }.count)
         s.opponentCount = result.count - s.humanPlayers
@@ -617,14 +713,21 @@ fileprivate func uncivCivStartingLocations(_ allCivs: [StartCiv], map: GameMap, 
     // shape and mapSize (a map saved without it falls back to what its grid stands for)
     let edgeSize = map.uncivSize ?? (map.hexRadius.map { UncivMapSize(radius: $0, shape: "Hexagonal") } ?? UncivMapSize(width: map.width, height: map.height, shape: "Rectangular"))
     func distanceFromEdge(_ c: HexCoord) -> Int { HexMath.distanceFromEdge(map.uncivPosition(c), mapSize: edgeSize, worldWrap: map.wrapX) }
-    let land = map.tiles.indices.filter { candidates.contains(map.tiles[$0].continent) }.map { (map.tiles[$0].coord, startScore(map.tiles[$0].coord)) }
+    // `startScores = HashMap<Tile, Float>(tileMap.values.size)` filled in tileList order, and getCandidateLand's
+    // `startScores.filter { … }` keeps that HashMap's walk: every Tile hashes to 1 in the reference (no hashCode of its
+    // own, -XX:hashCode=2), so the walk is JavaHash1Set's of the tileList - a treeified bin, not the tileList itself.
+    // getFreeTiles' stable sortedBy keeps it among equal scores, and the random picks index into it. Ours walked the
+    // tiles in our grid's order, so ties fell elsewhere and a fallback start (every city-state MapRegions could not
+    // place - most of them on a Tiny map) landed on another tile than Unciv's.
+    let tileList = map.uncivTileListOrder()
+    let land = JavaHash1Set.iterationOrder(tileList, initialCapacity: tileList.count).filter { candidates.contains(map.tiles[$0].continent) }.map { (map.tiles[$0].coord, startScore(map.tiles[$0].coord)) }
     // Unciv tileMap.naturalWonders: the natural wonders on this map
     let mapWonders = Set(map.tiles.compactMap { $0.naturalWonder })
     var byNation = marks
     // getCivsOrderedByAvailableLocations: shuffled ("Order should be random since it determines who gets best start"),
     // sorted by how hard the start is to find, then humans first ("More important for humans to get their start biases!")
     func orderedByAvailableLocations(_ civs: [StartCiv]) -> [StartCiv] {
-        let shuffled = rng.shuffled(civs)
+        let shuffled = MeasureSetup.shuffled("GameStarter:567", civs, &rng)
         return shuffled.enumerated().map { (pos, c) -> (Int, Int, Int, StartCiv) in
             let bias = regions.startBias(nation: c.name)
             let category = byNation[c.name] != nil ? 1   // `civ.civID in tileMap.startingLocationsByNation`: harshest requirements
@@ -640,7 +743,8 @@ fileprivate func uncivCivStartingLocations(_ allCivs: [StartCiv], map: GameMap, 
         let biases = regions.startBias(nation: c.name)
         if biases.contains(where: { mapWonders.contains($0) }) {
             // startPref wants Natural wonder neighbor: `sortedByDescending { startScores[it] }.firstOrNull()` over every tile
-            if let wonder = map.tiles.filter({ t in t.naturalWonder.map { biases.contains($0) } ?? false }).max(by: { startScore($0.coord) < startScore($1.coord) }) {
+            // `tileMap.values.asSequence()…sortedByDescending { startScores[it] }.firstOrNull()`: the first best in tileList order
+            if let wonder = map.uncivTileListOrder().map({ map.tiles[$0] }).filter({ t in t.naturalWonder.map { biases.contains($0) } ?? false }).max(by: { startScore($0.coord) < startScore($1.coord) }) {
                 return wonder.coord
             }
         }

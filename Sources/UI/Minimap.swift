@@ -13,7 +13,7 @@ struct MinimapView: View {
     @State private var liveSize = UserSettings.minimapSize
     @State private var dragStartSize: Int? = nil
     static func width(forSize size: Int) -> CGFloat { 90 + CGFloat(size) * 7 }
-    private var maximizedWidth: CGFloat { UIScreen.main.bounds.width * 0.8 }
+    private var maximizedWidth: CGFloat { Theme.windowSize.width * 0.8 }
 
     /// Unciv Minimap.createMinimapTiles + MinimapTileUtil.spreadOutMinimapTiles: the minimap's tiles - the map's tiles in
     /// tileMap.values order, those outside the civ's ExploredRegion left out - each with the top left corner it is drawn at.
@@ -26,20 +26,24 @@ struct MinimapView: View {
         /// Minimap distance of one latitude step (half a row)
         var latStep: CGFloat { cell * CGFloat(3).squareRoot() / 4 }
     }
-    private func layout(_ s: GameState, region: ExploredRegion?) -> Layout {
+    /// `region`: the shown civ's ExploredRegion (createMinimapTiles' `civInfo?.exploredRegion`); `humanRegion`: the same
+    /// only for a human civ (4.22.17 6b43652a1, Minimap.exploredRegion: "Don't use AI exploredRegion in case some glitch
+    /// passes us an AI civInfo"), which sizes the tiles and gives the left side
+    private func layout(_ s: GameState, region: ExploredRegion?, humanRegion: ExploredRegion?) -> Layout {
         let map = s.map
         let p = map.exploredRegionParameters
         var out = Layout()
-        // Unciv Minimap.calcTileSize: the region's getWidth (columns) and getHeight (latitude steps), the whole map without one
+        // Unciv Minimap.calcTileSize: the region's getWidth (columns) and getHeight (latitude steps) - `if
+        // (exploredRegion?.isEmpty() == false)` - the whole map without one or with an empty one
         let cols: CGFloat, rows: CGFloat
-        if let r = region { cols = CGFloat(r.getWidth(p)); rows = CGFloat(r.getHeight() + 1) / 2 }
+        if let r = humanRegion, !r.isZero { cols = CGFloat(r.getWidth(p)); rows = CGFloat(r.getHeight() + 1) / 2 }
         else { cols = CGFloat(map.width); rows = CGFloat(map.height) }
         let cell = min(width / (cols * 0.75 + 0.25), width * 0.9 / ((rows + 0.5) * 0.866))
         out.cell = cell; out.height = cell * (rows + 0.5) * 0.866
         // createMinimapTiles: a tile left of exploredRegion.getMinimapLeft lies across the map edge and moves right by the pad,
         // so the two explored strips of a world-wrap map sit side by side
         let pad = p.rectangularMap ? CGFloat(p.mapWidth - 1) * cell * 0.75 : CGFloat(p.mapSizeRadius) * cell * 1.5
-        let leftSide = region.map { CGFloat($0.minimapLeft(tileSize: Float(cell))) } ?? -.greatestFiniteMagnitude
+        let leftSide = humanRegion.map { CGFloat($0.minimapLeft(tileSize: Float(cell))) } ?? -.greatestFiniteMagnitude
         var raw: [(HexCoord, CGFloat, CGFloat)] = []
         let order = map.uncivOrder.isEmpty ? Array(map.tiles.indices) : map.uncivOrder
         for idx in order where !map.missing.contains(idx) {
@@ -70,7 +74,7 @@ struct MinimapView: View {
         // Unciv MinimapHolder.rebuildIfSizeChanged: `civInfo.takeUnless { selectedGameView.spectatorMode }` - a spectating
         // player's minimap shows the whole map, anyone else's only the ExploredRegion of the civ it shows.
         let region: ExploredRegion? = s.player.isSpectator ? nil : viewer.exploredRegion
-        let lay = layout(s, region: region)
+        let lay = layout(s, region: region, humanRegion: viewer.isPlayer ? region : nil)
         let cell = lay.cell, height = lay.height
         // Unciv MinimapHolder.shouldShowMapButtons: minimapSize > 0 and the minimap wider or taller than 100; while maximized
         // Unciv's minimapSize is the closest size to the stage, so the buttons show
@@ -100,6 +104,35 @@ struct MinimapView: View {
                     cityDiscs.append((rect, (major ? 1.667 : 1.25) * cell * 0.95, n))
                 }
             }
+            // Unciv MinimapTile.updateBorders (in the borderLayer, between the tiles and the city circles): every revealed
+            // tile with an owner - water too - gets, towards each neighbour owned by another civ or by none, a white dot
+            // stretched to half the tile's width and an eighth of it thick, centred on the shared edge, turned along it, in
+            // the owner's inner colour. (The neighbour's side is taken from the longitude/latitude steps, so a tile across
+            // the edge of a world-wrap map gets its border on the right side.)
+            let centers = Dictionary(lay.tiles.map { ($0.coord, CGPoint(x: $0.origin.x + cell * 0.95 / 2, y: $0.origin.y + cell * 0.85 / 2)) }, uniquingKeysWith: { a, _ in a })
+            for (c, _) in lay.tiles where explored.contains(c) {
+                guard let tile = map[c], let ownerId = tile.ownerCivId, let n = s.civ(ownerId)?.nationDef, let center = centers[c] else { continue }
+                let ll = map.longitudeLatitude(c)
+                for nb in map.neighbors(of: c) where map[nb]?.ownerCivId != ownerId {
+                    let nll = map.longitudeLatitude(nb)
+                    var dLong = nll.longitude - ll.longitude
+                    if abs(dLong) > 1 { dLong = dLong > 0 ? -1 : 1 }   // the neighbour across the map's wrap edge
+                    let dLat = nll.latitude - ll.latitude
+                    guard abs(dLat) <= 2 else { continue }
+                    let dx = -CGFloat(dLong) * 0.75 * cell, dy = -CGFloat(dLat) * lay.latStep
+                    let len = max(0.001, (dx * dx + dy * dy).squareRoot())
+                    let ux = dx / len, uy = dy / len            // towards the neighbour
+                    let mid = CGPoint(x: center.x + dx / 2, y: center.y + dy / 2)
+                    let half = cell / 4, thick = cell / 16      // the edge: half the tile's width long, an eighth thick
+                    var seg = Path()
+                    seg.move(to: CGPoint(x: mid.x - uy * half - ux * thick, y: mid.y + ux * half - uy * thick))
+                    seg.addLine(to: CGPoint(x: mid.x + uy * half - ux * thick, y: mid.y - ux * half - uy * thick))
+                    seg.addLine(to: CGPoint(x: mid.x + uy * half + ux * thick, y: mid.y - ux * half + uy * thick))
+                    seg.addLine(to: CGPoint(x: mid.x - uy * half + ux * thick, y: mid.y + ux * half + uy * thick))
+                    seg.closeSubpath()
+                    ctx.fill(seg, with: .color(Color(uiColor: UIColor(rgb: n.innerColor ?? [0, 0, 0]))))
+                }
+            }
             for (rect, size, n) in cityDiscs {
                 let disc = CGRect(x: rect.midX - size / 2, y: rect.midY - size / 2, width: size, height: size)
                 ctx.fill(Path(ellipseIn: disc), with: .color(Color(uiColor: UIColor(rgb: n.outerColor))))
@@ -109,7 +142,6 @@ struct MinimapView: View {
         .frame(width: width, height: height)
         .overlay { MinimapCameraFrame(viewport: controller.scene.viewport, map: map, originX: lay.originX, originY: lay.originY, cell: cell, latStep: lay.latStep) }
         .background(RoundedRectangle(cornerRadius: 6).fill(Theme.panelDark.opacity(0.9)))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.hairline, lineWidth: 1))
         .contentShape(Rectangle())
         .onTapGesture { p in
             // Unciv MinimapHolder.getMaximizeToggleButton: a map this small is not touchable itself, the whole holder is
@@ -124,7 +156,7 @@ struct MinimapView: View {
                 controller.setCenterPosition(hit.coord); controller.refresh(full: false)
             }
             // Unciv MinimapHolder: while maximized, `minimap.onClick { maximized = false }` - a tap on the map puts it back.
-            if controller.minimapMaximized { controller.minimapMaximized = false }
+            if controller.minimapMaximized { Audio.shared.play("click"); controller.minimapMaximized = false }   // onClick's Click
         }
         // Unciv MinimapHolder.ResizeDragListener: dragging the minimap (it sits in the bottom right corner) sets the closest
         // size to the drag point, 0...30, saved when the drag ends; not while maximized
@@ -136,20 +168,32 @@ struct MinimapView: View {
         }.onEnded { _ in
             if dragStartSize != nil { UserSettings.minimapSize = liveSize; dragStartSize = nil }
         })
-        // Unciv MinimapHolder.getCornerHandleIcon: the Corner image top left while not maximized and the map is big enough
+        // Unciv MinimapHolder.getWrappedMinimap puts a white frame 5 wide round the map; Unciv 4X's own (20 Oct): a thin
+        // glass rim
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .padding(3)
+        .glassCard(radius: 11, opacity: 0.55)
+        // Unciv MinimapHolder.rebuild stacks the corner handle and the maximize toggle over that outer wrapper, not over the
+        // map inside it: `stack.addInTable(getCornerHandleIcon()).size(20f).pad(8f).top().left()` - the Corner image (the
+        // white quarter disc of the resize drag) while not maximized and the map is big enough, not touchable
         .overlay(alignment: .topLeading) {
             if !controller.minimapMaximized && showButtons {
-                ArtIcon(name: "Corner", folder: "OtherIcons", fallback: "arrow.up.left", size: 14).padding(4).allowsHitTesting(false)
+                ArtIcon(name: "Corner", folder: "OtherIcons", fallback: "arrow.up.left", size: Theme.stage(20)).padding(Theme.stage(8)).allowsHitTesting(false)
             }
         }
-        // Unciv MinimapHolder.getMaximizeToggleButton: the button only when shouldShowMapButtons
-        .overlay(alignment: .bottomTrailing) {
+        // Unciv MinimapHolder.getMaximizeToggleButton, only when shouldShowMapButtons: the bare OtherIcons/Increase or Reduce
+        // image, no backing, `size(20f).pad(8f)` in a table `size(40f)` that is the click area, at the bottom right - the top
+        // right with "Enable using display cutout areas" (`if (settings.androidCutout) Align.topRight else
+        // Align.bottomRight`) - Theme.stage
+        .overlay(alignment: UserSettings.useDisplayCutout ? .topTrailing : .bottomTrailing) {
             if showButtons {
                 Button { controller.minimapMaximized.toggle() } label: {
-                    Image(systemName: controller.minimapMaximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 11)).foregroundStyle(Theme.gold)
-                        .padding(3).background(Circle().fill(Theme.panelDark.opacity(0.9)))
-                }.buttonStyle(.plain).padding(2)
+                    ArtIcon(name: controller.minimapMaximized ? "Reduce" : "Increase", folder: "OtherIcons",
+                            fallback: controller.minimapMaximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", size: Theme.stage(20))
+                        .padding(Theme.stage(8))
+                        .frame(width: Theme.stage(40), height: Theme.stage(40), alignment: UserSettings.useDisplayCutout ? .topTrailing : .bottomTrailing)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.uncivPlain)
             }
         }
     }

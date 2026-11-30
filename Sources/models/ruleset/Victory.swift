@@ -47,7 +47,9 @@ extension GameState {
         for v in rs.victories where v.name != "Neutral" && settings.victoryTypes.contains(v.name) {
             if v.milestones.allSatisfy({ milestoneCompleted($0, by: c) }) { return v.name }
         }
-        if civUniques(c.id).contains(where: { $0.pattern == "Triggers victory" }) { return "Neutral" }
+        // `civInfo.hasUnique(UniqueType.TriggersVictory)` - in the civ's state, so its conditionals must hold: a mod's
+        // "Triggers victory <after discovering [Radio]>" made ours declare a Neutral victory at turn 1 (trig scenario)
+        if civUniques(c.id).contains(where: { $0.pattern == "Triggers victory" && conditionalsHold($0, UniqueContext(civId: c.id)) }) { return "Neutral" }
         return nil
     }
 
@@ -99,6 +101,8 @@ struct VictoryRecord: Codable, Equatable {
 }
 
 struct VictoryDef: Decodable, Identifiable {
+    /// Unciv ICivilopediaText.civilopediaText - the mod checker reads it (checkCivilopediaText)
+    var civilopediaText: [CivilopediaLine] = []
     var id: String { name }
     let name: String
     let victoryScreenHeader: String
@@ -111,7 +115,9 @@ struct VictoryDef: Decodable, Identifiable {
     static let defaultDefeatString = "You have been defeated. Your civilization has been overwhelmed by its many foes. But your people do not despair, for they know that one day you shall return - and lead them forward to victory!"
     /// Unciv Victory.hiddenInVictoryScreen (vanilla: Time); GameInfo.getEnabledVictories drops these.
     let hiddenInVictoryScreen: Bool
-    private enum CodingKeys: String, CodingKey { case name, victoryScreenHeader, milestones, requiredSpaceshipParts, victoryString, defeatString, hiddenInVictoryScreen }
+    /// Unciv RulesetObject.uniques - only the mod checker reads them (addVictoryTypeErrors)
+    let uniques: [String]
+    private enum CodingKeys: String, CodingKey { case name, victoryScreenHeader, milestones, requiredSpaceshipParts, victoryString, defeatString, hiddenInVictoryScreen, uniques, civilopediaText }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
@@ -121,6 +127,8 @@ struct VictoryDef: Decodable, Identifiable {
         victoryString = try c.decodeIfPresent(String.self, forKey: .victoryString) ?? VictoryDef.defaultVictoryString
         defeatString = try c.decodeIfPresent(String.self, forKey: .defeatString) ?? VictoryDef.defaultDefeatString
         hiddenInVictoryScreen = try c.decodeIfPresent(Bool.self, forKey: .hiddenInVictoryScreen) ?? false
+        uniques = try c.decodeIfPresent([String].self, forKey: .uniques) ?? []
+        civilopediaText = (try? c.decodeIfPresent([CivilopediaLine].self, forKey: .civilopediaText)) ?? []
     }
 }
 

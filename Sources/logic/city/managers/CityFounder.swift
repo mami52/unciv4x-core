@@ -79,10 +79,8 @@ extension GameState {
         // Unciv UnitActionsFromUniques.getFoundCityAction: `if (hasActionModifiers) activateSideEffects(unit, unique)
         // else unit.destroy()` - the G&K Settler's "<by consuming this unit>" makes it unit.consume(), with its
         // "upon expending" triggers, then MapUnit.destroy().
-        let actionModifiers: Set<String> = ["by consuming this unit", "for [] movement", "requires [] movement", "for all movement", "[] times", "once",
-                                            "after which this unit is consumed", "[] additional time(s)", "costs [] stats", "costs [] []", "removing the [] promotion/status"]
         if let foundUnique = unit.def.uniqueObjects.first(where: { $0.pattern == "Founds a new city" || $0.pattern == "Founds a new puppet city" }),
-           foundUnique.conditionals.contains(where: { actionModifiers.contains($0.pattern) }) {
+           hasActionModifiers(foundUnique) {
             activateActionSideEffects(unitId: unitId, unique: foundUnique)
         } else {
             destroyUnit(unitId)
@@ -138,6 +136,9 @@ extension GameState {
             updateExploration(for: civId); updateCivResources(civId)   // updateOurTiles
             invalidateHappiness(civId)
             updateCityStats(cityId, reason: "CityFounder:reset")
+            // Unciv takeOwnership's last step (CityExpansionManager.kt:210): the palace comes later (addStartingBuildings),
+            // so even a first city's centre is recorded as a regular one ("R")
+            recordTakeOwnership(center)
         }
         for n in map.tilesWithin(center, radius: 1) where n != center && map[n]?.ownerCivId == nil {
             takeOwnership(cityId: cityId, n)
@@ -151,7 +152,7 @@ extension GameState {
         if rs.improvements["City center"] != nil {
             map.update(center) { $0.improvement = "City center"; $0.pillaged = false }
             for j in civs.indices where civs[j].isMajor && civs[j].isAlive && !isDefeated(civs[j]) && (civs[j].id == civId || visibleTiles(for: civs[j].id).contains(center)) {
-                civs[j].lastSeenImprovement[center] = "City center"
+                civs[j].setLastSeenImprovement(center, "City center")   // setImprovement's updateVisibility (TileImprovementFunctions.kt:206)
             }
             updateCityStats(cityId, reason: "CityFounder:setImprovement")
             updateCivResources(civId)
@@ -181,7 +182,7 @@ extension GameState {
         }
         for b in startingEra.settlerBuildings where rs.buildings[b] != nil {
             // Unciv getEquivalentBuilding: the nation's replacement stands in for the building it replaces
-            let own = rs.buildings.values.first { $0.replaces == b && $0.uniqueTo == civs[ci].nation }?.name ?? b
+            let own = rs.buildingOrder.lazy.compactMap({ self.rs.buildings[$0] }).first { $0.replaces == b && $0.uniqueTo == civs[ci].nation }?.name ?? b   // cache.uniqueBuildings: ruleset order
             if let cx = cityIndex(cityId), canProduce(.building(own), in: cities[cx]) { addBuilding(cityIndex: cx, own, tryAddFreeBuildings: false) }   // Unciv: `if (uniqueBuilding.isBuildable(city.cityConstructions))`
         }
         tryAddFreeBuildings(civId)   // Unciv addStartingBuildings ends in civConstructions.tryAddFreeBuildings()
@@ -189,6 +190,8 @@ extension GameState {
         // addStartingBuildings - until then the new city has no disabled constructions and automatic specialists.
         if let cx = cityIndex(cityId) {
             cities[cx].disabledConstructions = civs[ci].isPlayer ? civs[ci].disabledCivConstructions : []
+            // `disabledConstructions.clear()` then `addAll(civ.disabledCityConstructions)` (City.kt:92-96): the civ's walk order
+            cities[cx].disabledConstructionsOrder = javaInsertionKeys(civs[ci].disabledCivConstructionsOrder, cities[cx].disabledConstructions)
             resetSpecialistsControl(cityIndex: cx)
         }
         // Unciv: TriggerUponFoundingCity - the civ's uniques (cities included), then the settler's own

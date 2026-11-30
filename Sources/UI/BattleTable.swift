@@ -9,9 +9,19 @@ fileprivate func trNum(_ n: Int) -> String { Translations.shared.numberTr(n) }
 
 /// Unciv BattleTable (bottom bar): attacker vs defender, their strength, the named modifiers, the health both would keep, and an Attack button.
 struct BattleTableView: View {
+    @Environment(\.stageWidth) private var stageWidth
+    /// Our modifier columns (140 each, a design of this port) cover the unit table's close button on the iPhone SE's
+    /// stage (~700 wide at Small; other phones 730 and up); 12 narrower there (decided 19 Oct), the descriptions cut sooner
+    private var modifierColumnWidth: CGFloat { stageWidth > 0 && stageWidth < 720 ? 128 : 140 }
     @ObservedObject var controller: GameController
     let attacker: Unit
     let target: HexCoord
+    /// Unciv 4X's own: the strength modifiers folded away until asked for
+    @State private var showModifiers = false
+    /// The nuke's defender list's natural height, and how tall it may grow before it scrolls (a design of this port: some
+    /// seven rows, which keeps the card and its NUKE button on a landscape phone's screen)
+    @State private var nukeVictimsHeight: CGFloat = 0
+    private static let nukeVictimsMaxHeight: CGFloat = 154
 
     /// Unciv BattleTable.update: a nuclear weapon draws simulateNuke, an air unit told to sweep draws simulateAirsweep, anything else simulateBattle.
     private var isNuke: Bool { attacker.def.uniqueObjects.contains { $0.pattern == "Nuclear weapon of Strength []" } }
@@ -23,10 +33,16 @@ struct BattleTableView: View {
             else if isAirSweep { airSweepTable }
             else { battleTable }
         }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panelDark.opacity(0.95)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.8), lineWidth: 1.5))
-        .overlay(alignment: .topTrailing) { Button { controller.battleTarget = nil; controller.refresh(full: false) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.gold) }.offset(x: 6, y: -6) }
+        // Unciv 4X's own card (20 Oct): dark and translucent, no white frame
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.62)))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.1), lineWidth: 0.5))
+        .overlay(alignment: .topTrailing) {   // Unciv addRoundCloseButton: `isVisible = false` only - the target stays (BattleTable.kt:106-108)
+            Button { controller.battleTableHidden = true } label: {
+                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.cream.opacity(0.8))
+                    .frame(width: 16, height: 16).background(Circle().fill(Color.black.opacity(0.75)))
+            }.offset(x: 5, y: -5)
+        }
         .frame(maxWidth: 320)
     }
 
@@ -47,42 +63,37 @@ struct BattleTableView: View {
         let ranged = s.cIsRanged(a)
         // Unciv BattleTable.simulateBattle: the ranged icon for the defender only when both sides fight at range, and not
         // for a city or an embarked unit
-        let attackIcon = ranged ? "🏹" : "⚔️"
-        let defenceIcon = ranged && s.cIsRanged(d) && !d.isCity && !(defender.map { s.isEmbarked($0) } ?? false) ? "🏹" : "⚔️"
+        let attackIcon = ranged ? "‡" : "†"   // Fonts.rangedStrength / Fonts.strength
+        let defenceIcon = ranged && s.cIsRanged(d) && !d.isCity && !(defender.map { s.isEmbarked($0) } ?? false) ? "‡" : "†"
         // Unciv: attacker.getAttackModifiers(defender, tileToAttackFrom); defender.getDefenceModifiers(...) unless a city
         let attackMods = s.getAttackModifiers(a, d, tileToAttackFrom: from).entries
         let defenceMods = d.isCity ? [] : s.getDefenceModifiers(a, d, tileToAttackFrom: from).entries
-        VStack(spacing: 5) {
+        // Unciv 4X's own layout (20 Oct): the two sides facing each other with their final strengths large (the base
+        // strength small beside it once a modifier applies), the health bars and losses under them, and the modifiers
+        // folded behind a small button beside Attack - Unciv lists every modifier in two columns
+        let hasMods = !attackMods.isEmpty || !defenceMods.isEmpty
+        let aBase = s.combatantAttackingStrength(a, defender: d), dBase = s.combatantDefendingStrength(d, attacker: a)
+        let aFinal = Stats.roundToInt(Double(s.getAttackingStrength(a, d, tileToAttackFrom: from)))
+        let dFinal = Stats.roundToInt(Double(s.getDefendingStrength(a, d, tileToAttackFrom: from)))
+        VStack(spacing: 6) {
             // Unciv ICombatant.getName: a unit's name (not the one the player gave it), a city's name
-            HStack(spacing: 8) {
-                combatant(name: attacker.name, icon: attacker.name, folder: "UnitIcons", civ: s.civ(attacker.civId))
-                Text("⚔️").font(.system(size: 12))
-                if let c = city { combatant(name: c.name, icon: "", folder: "", civ: s.civ(c.civId)) }
-                else if let du = defender { combatant(name: du.name, icon: du.name, folder: "UnitIcons", civ: s.civ(du.civId)) }
+            HStack(alignment: .center, spacing: 10) {
+                side(name: attacker.name, icon: attacker.name, civ: s.civ(attacker.civId))
+                Spacer(minLength: 4)
+                // Unciv BattleTable: ICombatant.getAttackingStrength / getDefendingStrength before any modifier, and once
+                // one applies getFinalAttackingStrength / getFinalDefendingStrength from the same tile, roundToInt
+                strength(hasMods ? aFinal : aBase, base: hasMods ? aBase : nil, icon: attackIcon)
+                Text("vs").font(.system(size: 9, weight: .medium)).foregroundStyle(Theme.creamDim)
+                strength(hasMods ? dFinal : dBase, base: hasMods ? dBase : nil, icon: defenceIcon)
+                Spacer(minLength: 4)
+                if let c = city { side(name: c.name, icon: "", civ: s.civ(c.civId)) }
+                else if let du = defender { side(name: du.name, icon: du.name, civ: s.civ(du.civId)) }
             }
             if let p = preview {
-                // Unciv BattleTable: ICombatant.getAttackingStrength / getDefendingStrength, the Int strength before any modifier
-                HStack(spacing: 12) {
-                    Text(trNum(s.combatantAttackingStrength(a, defender: d)) + attackIcon).font(Theme.caption.bold())
-                    Text(trNum(s.combatantDefendingStrength(d, attacker: a)) + defenceIcon).font(Theme.caption.bold())
-                }
-                HStack(alignment: .top, spacing: 8) {
-                    modifiers(attackMods)
-                    if !defenceMods.isEmpty { modifiers(defenceMods) } else { Spacer().frame(width: 100) }
-                }
-                // Unciv BattleTable: once any modifier applies, a second row shows getFinalAttackingStrength /
-                // getFinalDefendingStrength from the same tile, roundToInt
-                if !attackMods.isEmpty || !defenceMods.isEmpty {
-                    Rectangle().fill(Theme.goldDim).frame(width: 220, height: 1)
-                    HStack(spacing: 12) {
-                        Text(trNum(Stats.roundToInt(Double(s.getAttackingStrength(a, d, tileToAttackFrom: from)))) + attackIcon).font(Theme.caption.bold())
-                        Text(trNum(Stats.roundToInt(Double(s.getDefendingStrength(a, d, tileToAttackFrom: from)))) + defenceIcon).font(Theme.caption.bold())
-                    }
-                }
                 // Unciv BattleTable, from Battle.addXp: ForeignMapUnitView.hasReachedMaxXPFromBarbarians is
                 // promotions.totalXpProduced() >= maxXPfromBarbarians - the XP spent on promotions counts too
                 if s.civ(s.cCivId(d))?.isBarbarian == true, attacker.totalXpProduced >= s.rs.constants.maxXPfromBarbarians {
-                    Text(L("Cannot gain more XP from Barbarians")).font(Theme.small).foregroundStyle(Theme.creamDim)
+                    Text(L("Cannot gain more XP from Barbarians")).font(.system(size: 9)).foregroundStyle(Theme.creamDim)
                 }
                 // Unciv BattleTable: melee attacks on a civilian or a defeated city show the outcome instead of damage.
                 // `defenderIsCivilian` needs a MapUnitCombatantView - on a city centre the defender is the city, whatever
@@ -90,10 +101,10 @@ struct BattleTableView: View {
                 let defenderIsCivilian = s.cIsCivilian(d)
                 if !ranged && (defenderIsCivilian || (d.isCity && s.cIsDefeated(d))) {
                     let defeatedText = !defenderIsCivilian ? "Occupied!" : ((defender.map { s.unitHasUnique($0, "Uncapturable") } ?? false) ? "" : "Captured!")
-                    if !defeatedText.isEmpty { Text(L(defeatedText)).font(Theme.caption).foregroundStyle(Theme.gold) }
+                    if !defeatedText.isEmpty { Text(L(defeatedText)).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.gold) }
                 }
                 else {
-                    if !d.isCity && p.hasExtraRangedAttack { Text(L("Will perform an extra ranged attack")).font(Theme.small).foregroundStyle(Theme.creamDim) }
+                    if !d.isCity && p.hasExtraRangedAttack { Text(L("Will perform an extra ranged attack")).font(.system(size: 9)).foregroundStyle(Theme.creamDim) }
                     // Unciv BattleTable: calculateDamageTo…(randomnessFactor 1f / 0f), capped at the remaining health;
                     // the average is `values.average().roundToInt()` of the two capped losses
                     let aHealth = attacker.health, dHealth = s.cHealth(d)
@@ -102,19 +113,68 @@ struct BattleTableView: View {
                     let aMax = min(aHealth, p.maxDamageToAttacker), aMin = min(aHealth, p.minDamageToAttacker)
                     let aAvg = Stats.roundToInt(Double(aMin + aMax) / 2), dAvg = Stats.roundToInt(Double(dMin + dMax) / 2)
                     HStack(spacing: 12) {
-                        healthBar(max: 100, current: aHealth, minLeft: aHealth - aMax, maxLeft: aHealth - aMin)
-                        healthBar(max: dMaxHealth, current: dHealth, minLeft: dHealth - dMax, maxLeft: dHealth - dMin, mirror: true)
-                    }
-                    HStack(spacing: 12) {
-                        Text(L(aMax == 0 ? "\(aHealth)" : aMin == aMax ? "\(aHealth) → \(aHealth - aMax) (\(aAvg))" : "\(aHealth) → \(aHealth - aMax)-\(aHealth - aMin) (~\(aAvg))")).font(Theme.small)
-                        Text(L(dMin == dMax ? "\(dHealth) → \(dHealth - dMax) (\(dAvg))" : "\(dHealth) → \(dHealth - dMax)-\(dHealth - dMin) (~\(dAvg))")).font(Theme.small)
+                        VStack(alignment: .leading, spacing: 2) {
+                            healthBar(max: 100, current: aHealth, minLeft: aHealth - aMax, maxLeft: aHealth - aMin)
+                            Text(L(aMax == 0 ? "\(aHealth)" : aMin == aMax ? "\(aHealth) → \(aHealth - aMax) (\(aAvg))" : "\(aHealth) → \(aHealth - aMax)-\(aHealth - aMin) (~\(aAvg))")).font(.system(size: 9, weight: .medium)).foregroundStyle(Theme.creamDim)
+                        }
+                        VStack(alignment: .trailing, spacing: 2) {
+                            healthBar(max: dMaxHealth, current: dHealth, minLeft: dHealth - dMax, maxLeft: dHealth - dMin, mirror: true)
+                            Text(L(dMin == dMax ? "\(dHealth) → \(dHealth - dMax) (\(dAvg))" : "\(dHealth) → \(dHealth - dMax)-\(dHealth - dMin) (~\(dAvg))")).font(.system(size: 9, weight: .medium)).foregroundStyle(Theme.creamDim)
+                        }
                     }
                 }
             }
-            Button(L("Attack")) { controller.pendingMove = nil; controller.attackBattleTarget(fromAttackButton: true) }   // Unciv BattleTable: the overlay was one of attacking
-                // Unciv BattleTable: the attack button only `if (worldScreen.canChangeState)` - never for a spectator, who may select anyone's unit
-                // Unciv BattleTable: without an attackableTileView (attacker.canAttack() and getAttackableEnemies) the button is greyed out
-                .buttonStyle(ThemedButtonStyle(destructive: true, compact: true)).disabled(!controller.isMyTurn || controller.state.player.isSpectator || controller.isProcessing || !controller.attackable.contains(target))
+            if showModifiers && hasMods {
+                HStack(alignment: .top, spacing: 8) {
+                    modifiers(attackMods)
+                    if !defenceMods.isEmpty { modifiers(defenceMods) } else { Spacer().frame(width: 100) }
+                }
+                .transition(.opacity)
+            }
+            HStack(spacing: 8) {
+                if hasMods {
+                    Button { withAnimation(.easeOut(duration: 0.15)) { showModifiers.toggle() } } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "slider.horizontal.3").font(.system(size: 10, weight: .semibold))
+                            Text("\(attackMods.count + defenceMods.count)").font(.system(size: 10, weight: .semibold))
+                            Image(systemName: showModifiers ? "chevron.up" : "chevron.down").font(.system(size: 8, weight: .bold))
+                        }
+                        .foregroundStyle(Theme.creamDim)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                    }.buttonStyle(.uncivPlain)
+                }
+                Spacer(minLength: 0)
+                // Unciv BattleTable: the attack button only `if (worldScreen.canChangeState)` (isPlayersTurn && !spectator, BattleTable.kt:283,
+                // WorldScreen.kt:130) - not there at all otherwise (another's turn, the next turn being played, a spectator)
+                if controller.isMyTurn && !controller.isProcessing && !controller.state.player.isSpectator {
+                    Button(L("Attack")) { controller.pendingMove = nil; controller.attackBattleTarget(fromAttackButton: true) }   // Unciv BattleTable: the overlay was one of attacking
+                        // Unciv BattleTable: without an attackableTileView (attacker.canAttack() and getAttackableEnemies) the button is greyed out
+                        .buttonStyle(ThemedButtonStyle(destructive: true, compact: true)).disabled(!controller.attackable.contains(target))
+                }
+            }
+        }
+    }
+
+    /// One side of the fight: the portrait (a unit's icon on its civ's colour, a city's nation portrait - BattleTable.getIcon)
+    /// with the name small under it
+    private func side(name: String, icon: String, civ: Civilization?) -> some View {
+        VStack(spacing: 2) {
+            if !icon.isEmpty {
+                ZStack {
+                    Circle().fill(civ?.nationDef.map { Color(uiColor: UIColor(rgb: $0.outerColor)) } ?? .gray)
+                    ArtIcon(name: icon, folder: "UnitIcons", fallback: "person.fill", size: 18)
+                }.frame(width: 26, height: 26)
+            } else if let c = civ { NationBadge(nation: c.nationDef, size: 26) }
+            Text(verbatim: L(name)).font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.cream).lineLimit(1).frame(maxWidth: 74)
+        }
+    }
+
+    /// A side's strength large, its base strength small and struck through before it when a modifier changed it
+    private func strength(_ value: Int, base: Int?, icon: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            if let base, base != value { Text(trNum(base)).font(.system(size: 9, weight: .medium)).foregroundStyle(Theme.creamDim).strikethrough(color: Theme.creamDim) }
+            InlineIcons.text(trNum(value) + icon, size: 14).font(.system(size: 17, weight: .bold)).foregroundStyle(Theme.cream)
         }
     }
 
@@ -124,11 +184,26 @@ struct BattleTableView: View {
         let s = controller.state
         let victims = nukeVictims(s)
         VStack(spacing: 5) {
-            combatant(name: attacker.name, icon: attacker.name, folder: "UnitIcons", civ: s.civ(attacker.civId))   // ICombatant.getName
-            // Unciv tryGetDefenderAtTile(includeFriendly = true): friend and foe alike are listed under the blast
-            ForEach(Array(victims.enumerated()), id: \.offset) { _, v in
-                combatant(name: v.name, icon: v.icon, folder: "UnitIcons", civ: s.civ(v.civId))
+            // Unciv BattleTable.simulateNuke: the attacker's name in one cell, the defenders' a column in the next, then
+            // `addSeparator().pad(0f)` (BattleTable.kt:356-376)
+            HStack(alignment: .top, spacing: 8) {
+                combatant(name: attacker.name, icon: attacker.name, folder: "UnitIcons", civ: s.civ(attacker.civId))   // ICombatant.getName
+                // Unciv tryGetDefenderAtTile(includeFriendly = true): friend and foe alike are listed under the blast,
+                // left-aligned in a scroll pane since 4.22.18 (245d6d2d8, createModifiersScroll(defenderRows, leftAligned =
+                // true)) so a huge blast radius cannot push the NUKE button off-screen (BattleTable.update clamps the table
+                // to the stage and the pane gives way). Ours scrolls once the list is taller than nukeVictimsMaxHeight.
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(victims.enumerated()), id: \.offset) { _, v in
+                            combatant(name: v.name, icon: v.icon, folder: "UnitIcons", civ: s.civ(v.civId))
+                        }
+                    }
+                    .background(GeometryReader { g in Color.clear.preference(key: NukeVictimsHeightKey.self, value: g.size.height) })
+                }
+                .frame(height: min(nukeVictimsHeight, Self.nukeVictimsMaxHeight))
+                .onPreferenceChange(NukeVictimsHeightKey.self) { nukeVictimsHeight = $0 }
             }
+            Rectangle().fill(Theme.goldDim).frame(width: 220, height: 1)
             Button(L("NUKE")) { controller.pendingMove = nil; controller.attackBattleTarget() }
                 // Unciv BattleTable.simulateNuke: `!isPlayersTurn || !attackerView.canAttack() || !canNuke` greys the button
                 // out - MapUnit.canAttack is false without movement left (hasMovement), then attacksThisTurn < maxAttacksPerTurn;
@@ -149,12 +224,13 @@ struct BattleTableView: View {
         VStack(spacing: 5) {
             HStack(spacing: 8) {
                 combatant(name: attacker.name, icon: attacker.name, folder: "UnitIcons", civ: s.civ(attacker.civId))   // ICombatant.getName
-                Text("⚔️").font(.system(size: 12))
                 Text("???").font(Theme.caption.bold())
             }
+            // Unciv BattleTable.simulateAirsweep: `addSeparator().pad(0f)` under the names (BattleTable.kt:430)
+            Rectangle().fill(Theme.goldDim).frame(width: 220, height: 1)
             HStack(spacing: 12) {
-                Text(trNum(Int(base.rounded())) + "🏹").font(Theme.caption.bold())
-                Text("???🏹").font(Theme.caption.bold())
+                InlineIcons.text(trNum(Int(base.rounded())) + "‡", size: 12).font(Theme.caption.bold())
+                InlineIcons.text("???‡", size: 12).font(Theme.caption.bold())
             }
             HStack(alignment: .top, spacing: 8) {
                 modifiers(mods)
@@ -185,20 +261,29 @@ struct BattleTableView: View {
 
     private func combatant(name: String, icon: String, folder: String, civ: Civilization?) -> some View {
         HStack(spacing: 4) {
-            if let c = civ { NationBadge(nation: c.nationDef, size: 18) }
-            if !icon.isEmpty { ArtIcon(name: icon, folder: folder, fallback: "person.fill", size: 18) }
-            Text(L(name)).font(Theme.caption.bold()).lineLimit(1)
+            // Unciv BattleTable.getIcon: a unit's UnitIconGroup - its icon on a circle of its civ's colour - and a city's
+            // nation portrait, one icon either way (BattleTable.kt:138-140)
+            if !icon.isEmpty {
+                ZStack {
+                    Circle().fill(civ?.nationDef.map { Color(uiColor: UIColor(rgb: $0.outerColor)) } ?? .gray)
+                    ArtIcon(name: icon, folder: folder, fallback: "person.fill", size: 14)
+                }.frame(width: 20, height: 20)
+            } else if let c = civ { NationBadge(nation: c.nationDef, size: 20) }
+            Text(verbatim: L(name)).font(Theme.caption.bold()).lineLimit(1)
         }
     }
     private func modifiers(_ list: [(String, Int)]) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             ForEach(Array(list.enumerated()), id: \.offset) { _, m in
                 HStack(spacing: 3) {
-                    Text(m.1 > 0 ? "+\(m.1)%" : "\(m.1)%").font(.system(size: 9, weight: .bold)).foregroundStyle(m.1 > 0 ? Theme.good : Theme.danger)
-                    Text(L(m.0)).font(.system(size: 9)).lineLimit(1)
+                    // Unciv BattleTable.getModifierTable: a green ⬆ or red ⬇ first, then "{percentage} {description}" in
+                    // the label colour (BattleTable.kt:148-154)
+                    Image(systemName: m.1 > 0 ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill").font(.system(size: 7, weight: .bold)).foregroundStyle(m.1 > 0 ? Theme.good : Theme.danger)
+                    // the description's tr() with its icons: "vs [X]" for a "vs X" key, the key itself otherwise
+                    InlineIcons.text((m.1 > 0 ? "+\(m.1)% " : "\(m.1)% ") + FontRulesetIcons.showing { L(m.0.hasPrefix("vs ") ? "vs [\(m.0.dropFirst(3))]" : m.0) }, size: 9).font(.system(size: 9)).lineLimit(1)
                 }
             }
-        }.frame(width: 140, alignment: .leading)
+        }.frame(width: modifierColumnWidth, alignment: .leading)
     }
     /// Unciv BattleTableHelpers.getHealthBar
     private func healthBar(max: Int, current: Int, minLeft: Int, maxLeft: Int, mirror: Bool = false) -> some View {
@@ -257,14 +342,14 @@ struct CityPanel: View {
             // Unciv UnitTable: the idle buttons on either side of the city's name too
             HStack(spacing: 6) {
                 IdleUnitArrow(controller: controller, previous: true)
-                Button { if controller.isMyTurn && city.civId == s.playerId { controller.showRenameCity = true } } label: { Text(city.health < s.cityMaxHealth(city) ? "\(L(city.name)) (\(city.health))" : L(city.name)).font(Theme.caption.bold()) }.buttonStyle(.plain)
+                Button { if controller.isMyTurn && city.civId == s.playerId { controller.showRenameCity = true } } label: { Text(city.health < s.cityMaxHealth(city) ? "\(L(city.name)) (\(city.health))" : L(city.name)).font(Theme.caption.bold()) }.buttonStyle(.uncivPlain)
                 IdleUnitArrow(controller: controller, previous: false)
             }
             HStack { Text(L("Strength")).font(Theme.small); Spacer(); Text(trNum(Int(s.cityStrength(city).rounded()))).font(Theme.small.bold()) }
             HStack { Text(L("Bombard strength")).font(Theme.small); Spacer(); Text(trNum(Int((s.cityStrength(city, attacking: true) * 0.75).rounded()))).font(Theme.small.bold()) }
         }
-        .padding(8).frame(width: 190)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panelDark.opacity(0.95)))
+        .padding(8).notNarrowerThanContent(190)   // 190 wide, more where the arrows and the name need it
+        .glassCard(radius: 14)   // Unciv 4X's own glass card (20 Oct)
         // Unciv UnitTable: a tap on the table centres the map on the city (CityPresenter.position; setCenterPosition,
         // selectUnit = false)
         .contentShape(Rectangle())
@@ -276,6 +361,10 @@ struct CityPanel: View {
 /// Unciv BattleTable.update with a selected city: simulateBattle(cityCombatant, defender, attacker.getTile()) against
 /// tryGetDefender - TileView.getCombatant, the visible unit (a city is no target) - and a Bombard button.
 struct CityBattleTableView: View {
+    @Environment(\.stageWidth) private var stageWidth
+    /// Our modifier columns (140 each, a design of this port) cover the unit table's close button on the iPhone SE's
+    /// stage (~700 wide at Small; other phones 730 and up); 12 narrower there (decided 19 Oct), the descriptions cut sooner
+    private var modifierColumnWidth: CGFloat { stageWidth > 0 && stageWidth < 720 ? 128 : 140 }
     @ObservedObject var controller: GameController
     let city: City
     let target: HexCoord
@@ -284,13 +373,22 @@ struct CityBattleTableView: View {
         VStack(spacing: 5) {
             if let d = controller.visibleCombatant(at: target), !d.isCity { simulateBattle(s, d) }
             // Unciv BattleTable: attackableTileView only when the city can attack and the tile is bombardable
-            Button(L("Bombard")) { controller.bombardBattleTarget() }
-                .buttonStyle(ThemedButtonStyle(destructive: true, compact: true)).disabled(!controller.isMyTurn || controller.isProcessing || !controller.attackable.contains(target))
+            // (the same `if (worldScreen.canChangeState)` as Attack, BattleTable.kt:283)
+            if controller.isMyTurn && !controller.isProcessing && !controller.state.player.isSpectator {
+                Button(L("Bombard")) { controller.bombardBattleTarget() }
+                    .buttonStyle(ThemedButtonStyle(destructive: true, compact: true)).disabled(!controller.attackable.contains(target))
+            }
         }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panelDark.opacity(0.95)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.8), lineWidth: 1.5))
-        .overlay(alignment: .topTrailing) { Button { controller.battleTarget = nil; controller.refresh(full: false) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.gold) }.offset(x: 6, y: -6) }
+        // Unciv 4X's own card (20 Oct): dark and translucent, no white frame
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.62)))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.1), lineWidth: 0.5))
+        .overlay(alignment: .topTrailing) {   // Unciv addRoundCloseButton: `isVisible = false` only - the target stays (BattleTable.kt:106-108)
+            Button { controller.battleTableHidden = true } label: {
+                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.cream.opacity(0.8))
+                    .frame(width: 16, height: 16).background(Circle().fill(Color.black.opacity(0.75)))
+            }.offset(x: 5, y: -5)
+        }
         .frame(maxWidth: 320)
     }
 
@@ -302,19 +400,20 @@ struct CityBattleTableView: View {
         let from = city.coord
         let defender = s.cUnit(d)
         // Unciv: the ranged icon for the defender when it is ranged and not embarked (a city always attacks at range)
-        let defenceIcon = s.cIsRanged(d) && !(defender.map { s.isEmbarked($0) } ?? false) ? "🏹" : "⚔️"
+        let defenceIcon = s.cIsRanged(d) && !(defender.map { s.isEmbarked($0) } ?? false) ? "‡" : "†"
         let attackMods = s.getAttackModifiers(a, d, tileToAttackFrom: from).entries
         let defenceMods = s.getDefenceModifiers(a, d, tileToAttackFrom: from).entries
         HStack(spacing: 8) {
-            Text(L(city.name)).font(Theme.caption.bold())   // Unciv getCombatantName().toLabel()
-            Text("⚔️").font(.system(size: 12))
-            if let du = defender { Text(L(du.name)).font(Theme.caption.bold()).lineLimit(1) }   // ICombatant.getName
+            Text(verbatim: L(city.name)).font(Theme.caption.bold())   // Unciv getCombatantName().toLabel()
+            if let du = defender { Text(verbatim: L(du.name)).font(Theme.caption.bold()).lineLimit(1) }   // ICombatant.getName
         }
+        // Unciv BattleTable.simulateBattle: `addSeparator().pad(0f)` under the two names (BattleTable.kt:190)
+        Rectangle().fill(Theme.goldDim).frame(width: 220, height: 1)
         // Unciv BattleTable: raw strength on top (CityCombatant.getAttackingStrength, the defender's getDefendingStrength),
         // the named modifiers under it, and once any applies the strength they add up to below
         HStack(spacing: 12) {
-            Text(trNum(s.combatantAttackingStrength(a, defender: d)) + "🏹").font(Theme.caption.bold())
-            Text(trNum(s.combatantDefendingStrength(d, attacker: a)) + defenceIcon).font(Theme.caption.bold())
+            InlineIcons.text(trNum(s.combatantAttackingStrength(a, defender: d)) + "‡", size: 12).font(Theme.caption.bold())
+            InlineIcons.text(trNum(s.combatantDefendingStrength(d, attacker: a)) + defenceIcon, size: 12).font(Theme.caption.bold())
         }
         HStack(alignment: .top, spacing: 8) {
             if !attackMods.isEmpty { modifiers(attackMods) } else { Spacer().frame(width: 100) }
@@ -323,8 +422,8 @@ struct CityBattleTableView: View {
         if !attackMods.isEmpty || !defenceMods.isEmpty {
             Rectangle().fill(Theme.goldDim).frame(width: 220, height: 1)
             HStack(spacing: 12) {
-                Text(trNum(Stats.roundToInt(Double(s.getAttackingStrength(a, d, tileToAttackFrom: from)))) + "🏹").font(Theme.caption.bold())
-                Text(trNum(Stats.roundToInt(Double(s.getDefendingStrength(a, d, tileToAttackFrom: from)))) + defenceIcon).font(Theme.caption.bold())
+                InlineIcons.text(trNum(Stats.roundToInt(Double(s.getAttackingStrength(a, d, tileToAttackFrom: from)))) + "‡", size: 12).font(Theme.caption.bold())
+                InlineIcons.text(trNum(Stats.roundToInt(Double(s.getDefendingStrength(a, d, tileToAttackFrom: from)))) + defenceIcon, size: 12).font(Theme.caption.bold())
             }
         }
         // Unciv BattleTable: calculateDamageToDefender / calculateDamageToAttacker with randomnessFactor 1f and 0f, capped
@@ -349,10 +448,19 @@ struct CityBattleTableView: View {
         VStack(alignment: .leading, spacing: 1) {
             ForEach(Array(list.enumerated()), id: \.offset) { _, m in
                 HStack(spacing: 3) {
-                    Text(m.1 > 0 ? "+\(m.1)%" : "\(m.1)%").font(.system(size: 9, weight: .bold)).foregroundStyle(m.1 > 0 ? Theme.good : Theme.danger)
-                    Text(L(m.0)).font(.system(size: 9)).lineLimit(1)
+                    // Unciv BattleTable.getModifierTable: a green ⬆ or red ⬇ first, then "{percentage} {description}" in
+                    // the label colour (BattleTable.kt:148-154)
+                    Image(systemName: m.1 > 0 ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill").font(.system(size: 7, weight: .bold)).foregroundStyle(m.1 > 0 ? Theme.good : Theme.danger)
+                    // the description's tr() with its icons: "vs [X]" for a "vs X" key, the key itself otherwise
+                    InlineIcons.text((m.1 > 0 ? "+\(m.1)% " : "\(m.1)% ") + FontRulesetIcons.showing { L(m.0.hasPrefix("vs ") ? "vs [\(m.0.dropFirst(3))]" : m.0) }, size: 9).font(.system(size: 9)).lineLimit(1)
                 }
             }
-        }.frame(width: 140, alignment: .leading)
+        }.frame(width: modifierColumnWidth, alignment: .leading)
     }
+}
+
+/// BattleTableView's nuke defender list: its natural height, so its scroll pane is only as tall as the rows need
+private struct NukeVictimsHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

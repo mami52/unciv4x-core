@@ -9,11 +9,11 @@ extension GameState {
     func cityStateAttacked(_ cs: Int, by attacker: Int) {
         guard let c = civ(cs), c.isCityState, let a = civ(attacker), !a.isCityState else { return }
         let aggressor = a.numMinorCivsAttacked >= 2, warmonger = a.numMinorCivsAttacked >= 4
-        // Unciv CityStateFunctions.kt:644-645: `GameContext(civInfo, attacker)` → civInfo = saldirilan sehir devleti, otherCiv = saldiran.
+        // Unciv CityStateFunctions.kt:644-645: `GameContext(civInfo, attacker)` → civInfo = the attacked city-state, otherCiv = the attacker.
         var attackRng = stateBasedRandom("CityStateFunctions.cityStateAttacked", civId: cs, otherCivId: attacker)
         if warmonger { becomeWary(cs, of: attacker) } else if aggressor && attackRng.nextBoolean() { becomeWary(cs, of: attacker) }   // Unciv :654 `rng.nextBoolean()`
         if aggressor {
-            // Unciv CityStateFunctions.kt:670-671: makeOtherCityStatesWaryOfAttacker ayni baglamdan AYRI bir uretec kurar.
+            // Unciv CityStateFunctions.kt:670-671: makeOtherCityStatesWaryOfAttacker builds a SEPARATE generator from the same context.
             var waryRng = stateBasedRandom("CityStateFunctions.makeOtherCityStatesWaryOfAttacker", civId: cs, otherCivId: attacker)
             for other in cityStates where other.id != cs && ally(of: other.id) != attacker && other.metCivs.contains(attacker) && !other.quests.contains(where: { $0.name == "Conquer City State" && $0.target == String(cs) }) {   // Unciv: skip city-states that want us dead
                 // Unciv: the chance depends on Proximity (Neighbors / Close / Far / Distant), +50 if already at war with the attacker.
@@ -215,7 +215,7 @@ extension GameState {
     }
     /// Unciv getCityStateInfluenceRestingPoint
     func cityStateRestingPoint(_ major: Int, _ cs: Int) -> Double {
-        civUniques(major).filter { $0.pattern == "Resting point for Influence with City-States is increased by []" }.reduce(0.0) { $0 + $1.double(0) } + religionRestingPoint(major: major, cityState: cs)
+        civUniques(major).filter { $0.pattern == "Resting point for Influence with City-States is increased by []" && conditionalsHold($0, UniqueContext(civId: major)) }.reduce(0.0) { $0 + $1.double(0) } + religionRestingPoint(major: major, cityState: cs)
             + (civ(major)?.protectedCityStates.contains(cs) == true ? 10 : 0) - (hasFlag(cs, major, "WaryOf") ? 20 : 0)
     }
 
@@ -224,11 +224,14 @@ extension GameState {
         guard let c = civ(cs), let m = civ(major), influence(of: major, with: cs) > cityStateRestingPoint(major, cs) else { return 0 }
         let decrement = c.cityStatePersonality == "Hostile" ? 1.5 : (m.numMinorCivsAttacked >= 2 ? 2 : 1)
         // Unciv modifierPercent is a Float, and so is the product
-        var pct: Float = civUniques(major).filter { $0.pattern == "[]% City-State Influence degradation" }.reduce(0) { $0 + Float($1.double(0)) }
+        // `otherCiv.forEachMatchingUnique(CityStateInfluenceDegradation)`: in the civ's state, conditionals checked - Civ6-mod's
+        // America "[-25]% City-State Influence degradation <if [Monarchy] is constructed>" (ours took it unbuilt, t=39)
+        let majorCtx = UniqueContext(civId: major)
+        var pct: Float = civUniques(major).filter { $0.pattern == "[]% City-State Influence degradation" && conditionalsHold($0, majorCtx) }.reduce(0) { $0 + Float($1.double(0)) }
         if let r = m.religionName, let cap = capital(of: cs), majorityReligion(of: cap) == r { pct -= 25 }
         // Unciv `gameInfo.civilizations.filter { it.isMajorCiv() && it != otherCiv }`: no isDefeated filter - a
         // conquered civ that completed Patronage still speeds everyone's decay (its policies are never cleared)
-        for rival in civs where rival.isMajor && rival.id != major { pct += civUniques(rival.id).filter { $0.pattern == "Influence of all other civilizations with all city-states degrades []% faster" }.reduce(0) { $0 + Float($1.double(0)) } }
+        for rival in civs where rival.isMajor && rival.id != major { pct += civUniques(rival.id).filter { $0.pattern == "Influence of all other civilizations with all city-states degrades []% faster" && conditionalsHold($0, UniqueContext(civId: rival.id)) }.reduce(0) { $0 + Float($1.double(0)) } }
         return Double(Float(max(0, decrement)) * (1 + max(-100, pct) / 100))
     }
 
@@ -273,7 +276,7 @@ extension GameState {
             guard let cs = civ(id), cs.isCityState, !isDefeated(cs), let typeName = cs.cityStateType, let type = rs.cityStateTypes[typeName] else { continue }
             // Unciv CityStateType.allyBonusUniqueMap / friendBonusUniqueMap: `Unique(it, UniqueTarget.CityState, name)` - the
             // source is the city-state TYPE ("Maritime"), which the city's stat details list the bonus under, not the
-            // city-state (the state dump's CTREE, a test game, turn 23: Thebes' "City-States > Maritime", ours "> Mombasa")
+            // city-state (SX dump's CTREE, scen3 atomic turn 23: Thebes' "City-States > Maritime", ours "> Mombasa")
             if isAlly(major, of: cs.id) { out += type.allyBonusUniques.map { Unique($0).from(.cityState, typeName) } }
             else if influence(of: major, with: cs.id) >= GameState.friendThreshold { out += type.friendBonusUniques.map { Unique($0).from(.cityState, typeName) } }
         }
@@ -281,7 +284,7 @@ extension GameState {
         // wrote them, with the city-state as their source, and multiplies their stats where they are counted - a city's
         // getStatsFromUniquesBySource (CityStats.kt:210-218) and getGlobalStatsFromUniques' "City-States" row
         // (CivInfoStatsForNextTurn.kt:347-352). Rebuilding the unique from its scaled stats lost that source, so the
-        // happiness breakdown filed Siam's city-state happiness under no name (a state comparison, a test game, turn 50).
+        // happiness breakdown filed Siam's city-state happiness under no name (SX dump, scen2 raging turn 50).
         return out
     }
 
@@ -295,15 +298,17 @@ extension GameState {
         if pick == nil {
             let counts = resourceCounts(patron)
             let options = buildableUnits(for: city).filter { $0.isLand && !$0.isCivilian && $0.uniqueTo == nil && resourceRequirementsPerTurn(requiredResource: $0.requiredResource, uniques: $0.uniqueObjects, ctx: UniqueContext(civId: patron)).allSatisfy { (counts[$0.key] ?? 0) >= $0.value } }   // Unciv: no resource quota exceeded
-            // Unciv CityStateFunctions.kt:145 — caller dizesi Unciv'de de "giveGreatPersonToPatron" (kopyala-yapistir hatasi, aynen korunur).
+            // Unciv CityStateFunctions.kt:145 - the caller string is "giveGreatPersonToPatron" in Unciv too (a copy-paste slip, kept as it is).
             var g = stateBasedRandom("CityStateFunctions.giveGreatPersonToPatron", civId: cs, otherCivId: patron)
             pick = g.pick(options)
         }
         guard let def = pick, let gifted = spawnUnit(def.name, civId: patron, at: city.coord) else { return }
-        if let gi = unitIndex(gifted.id) {
-            addConstructionBonuses(unitIndex: gi, city: csCap)   // Unciv: bonuses from Barracks etc. as if built in the city-state capital
-            units[gi].xp += giftedUnitXP(patron)
-        }
+        // Unciv's placedUnit: the destroyed MapUnit once its own effects have upgraded it away (its promotions still fire
+        // their triggers on it), nothing once they destroyed it
+        let held = HeldUnit(id: gifted.id, gen: 0)
+        addConstructionBonuses(held, city: csCap)   // Unciv: bonuses from Barracks etc. as if built in the city-state capital
+        let extraXP = giftedUnitXP(patron)
+        updateHeld(held) { $0.xp += extraXP }
         notify(patron, "[\(csCiv.nation)] gave us a [\(def.name)] as gift near [\(city.name)]!", category: .Units, icons: [csCiv.nation, def.name], actions: [.unit(gifted.coord, gifted.id), .location(city.coord)], coord: city.coord)   // MapUnitAction(placedUnit): where it was placed
     }
 
@@ -379,15 +384,35 @@ extension GameState {
         let recent = civ(cityState)?.civFlags["RecentlyBullied"] ?? 0   // Unciv getRecentBullyingCountdown: a CIV flag (startTurnFlags)
         if recent > 10 { m.append(("Very recently paid tribute", -300)) } else if recent > 0 { m.append(("Recently paid tribute", -40)) }
         if influence(of: major, with: cityState) < -30 { m.append(("Influence below -30", -300)) }
-        if !requireWholeList && m.reduce(0, { $0 + $1.1 }) < -200 { return m }
+        // Unciv 5.0.1 (0b78aaeb3): the early exits no longer assume the default constants (they were `sum < -200` and
+        // `sum < -100`). Both constants bound their bonuses for ranked civs when the Int multiplications below fit; a
+        // matching intimidation unique (fcbde4152) can add to those bonuses, so it requires the full calculation.
+        let globalTributeModifier = rs.constants.tributeGlobalModifier, localTributeModifier = rs.constants.tributeLocalModifier
         let alive = majorCivs.filter { $0.isAlive }
+        let numAlive = max(alive.count, 1)
+        let intimidationPattern = "Units are []% more effective at intimidating City-States"
+        // Unciv `demandingCiv.hasUnique(UniqueType.CityStateEasilyIntimidatedByForce)`: with the civ's own state
+        func easilyIntimidated() -> Bool { civUniques(major).contains { $0.pattern == intimidationPattern && conditionalsHold($0, UniqueContext(civId: major)) } }
+        func sum32() -> Int { Int(m.reduce(Int32(0)) { $0 &+ Int32(truncatingIfNeeded: $1.1) }) }   // Kotlin Int `values.sum()`
+        let int32Max = Int(Int32.max)
+        let checkEarlyExit = !requireWholeList
+            && globalTributeModifier >= 0 && localTributeModifier >= 0
+            && globalTributeModifier * numAlive <= int32Max   // Kotlin Long products: the constants are 32-bit Ints, ours 64-bit
+            && 4 * localTributeModifier <= int32Max
+        if checkEarlyExit
+            && sum32() + globalTributeModifier + localTributeModifier < 0
+            && alive.contains(where: { $0.id == major })
+            && !easilyIntimidated() { return m }
         // Unciv sortedByDescending: stable, ties keep the civilizations' order - and no key taken for a lone major
         // (getStatForRanking(Force) caches the strength)
         let byForce = sortedDescendingStable(alive) { statForRanking($0, "Force") }
         let forceRank = byForce.firstIndex { $0.id == major } ?? -1
-        let numAlive = max(alive.count, 1)
-        m.append(("Military Rank", rs.constants.tributeGlobalModifier * (numAlive - forceRank) / numAlive))
-        if !requireWholeList && m.reduce(0, { $0 + $1.1 }) < -100 { return m }
+        // Kotlin Int arithmetic: the product wraps at 32 bits
+        m.append(("Military Rank", Int(Int32(truncatingIfNeeded: globalTributeModifier) &* Int32(truncatingIfNeeded: numAlive - forceRank) / Int32(truncatingIfNeeded: numAlive))))
+        if checkEarlyExit
+            && sum32() + localTributeModifier < 0
+            && forceRank >= 0
+            && !easilyIntimidated() { return m }
         // Unciv: `(tileMap.tileMatrix.size / 10).coerceIn(5, 10)` - the span of the tiles' hex x, not max(width, height)
         let bullyRange = min(10, max(5, uncivTileMatrixSize / 10))
         let inRange = map.tilesWithin(cap.coord, radius: bullyRange).filter { $0 != cap.coord }
@@ -395,8 +420,21 @@ extension GameState {
         var forceNear = 0, csForce = Int(powf(Float(cityStrength(cap)), 1.5))
         for c in inRange { for u in units(at: c) where u.isMilitary && !u.def.isAir { if u.civId == major { forceNear += unitForceEvaluation(u) } else if u.civId == cityState { csForce += unitForceEvaluation(u) } } }
         let ratio = Float(forceNear) / Float(csForce)
-        let local = rs.constants.tributeLocalModifier
-        m.append(("Military near City-State", ratio > 3 ? local : ratio > 2 ? local * 4 / 5 : ratio > 1.5 ? local * 3 / 5 : ratio > 1 ? local * 2 / 5 : ratio > 0.5 ? local / 5 : 0))
+        let local = Int32(truncatingIfNeeded: localTributeModifier)   // Kotlin Int: `localTributeModifier * 4/5` wraps at 32 bits
+        m.append(("Military near City-State", Int(ratio > 3 ? local : ratio > 2 ? local &* 4 / 5 : ratio > 1.5 ? local &* 3 / 5 : ratio > 1 ? local &* 2 / 5 : ratio > 0.5 ? local / 5 : 0)))
+        // Unciv 5.0.1 (fcbde4152) CityStateEasilyIntimidatedByForce, BNW's Gunboat Diplomacy: in CivV's CvMinorCivAI.cpp the
+        // military bonus from gunboats is based on both the global and the local military score, so the modifier applies
+        // to their sum. Float sums, `.toInt()` at the end.
+        if easilyIntimidated() {
+            var dreadfulMilitaryModifier: Float = 0
+            for u in civUniques(major) where u.pattern == intimidationPattern && conditionalsHold(u, UniqueContext(civId: major)) {
+                dreadfulMilitaryModifier += (Float(u.param(0)) ?? 0) / 100
+            }
+            var potentialDreadFromMilitary: Float = 0
+            if let rank = m.first(where: { $0.0 == "Military Rank" }) { potentialDreadFromMilitary += Float(rank.1) }
+            if let near = m.first(where: { $0.0 == "Military near City-State" }) { potentialDreadFromMilitary += Float(near.1) }
+            m.append(("From Uniques", kotlinToInt(potentialDreadFromMilitary * dreadfulMilitaryModifier)))
+        }
         return m
     }
 
@@ -444,7 +482,7 @@ extension GameState {
     /// Unciv "Gift Improvement": resource tiles of the city-state that still lack their improvement (200 gold each).
     func giftableImprovementTiles(of cityState: Int, by major: Int) -> [(HexCoord, String, String)] {
         var out: [(HexCoord, String, String)] = []
-        // c.tiles bir Set<HexCoord>: dönen liste her açılışta başka sırada çıkıyordu.
+        // c.tiles is a Set<HexCoord>: the returned list came out in a different order on every launch.
         for c in cities(of: cityState) { for t in c.tiles.sorted(by: { ($0.q, $0.r) < ($1.q, $1.r) }).compactMap({ map[$0] }) {
             guard let r = t.resource, let def = rs.resources[r], def.resourceType != "Bonus", (def.revealedBy == nil || (civ(cityState)?.techs.contains(def.revealedBy!) ?? false)) else { continue }
             let improvers = rs.resourceImprovements[r] ?? []
@@ -512,7 +550,9 @@ extension GameState {
         let csName = civs[ci].nation, majorName = civs[mi].nation
         let notificationLocation = capital(of: cityState)?.coord
         notify(major, "We have married into the ruling family of [\(csName)], bringing them under our control.", category: .Diplomacy, icons: [csName, "Diplomacy", majorName], coord: notificationLocation)
-        for other in civs where other.id != major && !other.isBarbarian {
+        // Unciv `for (civ in civInfo.gameInfo.civilizations.filter { it != otherCiv })` (CityStateFunctions.kt:399-403): the
+        // barbarians too - addNotification drops an AI civ's, after the NOTIFLOG line
+        for other in civs where other.id != major {
             notify(other.id, "[\(majorName)] has married into the ruling family of [\(csName)], bringing them under their control.", category: .Diplomacy, icons: [csName, "Diplomacy", majorName], coord: notificationLocation)
         }
         for u in units(of: cityState) where unit(u.id)?.civId == cityState { giftUnitTo(u.id, recipient: major) }
@@ -523,6 +563,33 @@ extension GameState {
         }
         for c in cities(of: cityState) {
             spiesFlee(fromCity: c.id, cityName: c.name, reason: .takenOver)   // SpyFleeReason.CityTakenOverByMarriage
+            moveToCiv(cityId: c.id, newCiv: major)
+            if let idx = cityIndex(c.id) { cities[idx].isPuppet = true }   // "Human players get a popup that allows them to annex instead"
+        }
+        destroyCiv(cityState, notificationLocation: notificationLocation)
+    }
+
+    /// Unciv CityStateFunctions.hostileTakeover (4.22.18, d97039db3 #15925, the "[] takes over the City-State owning the
+    /// tile it's standing on" unit trigger): diplomaticMarriage without its conditions and its price - the major and
+    /// then every other civ are told, the city-state's units are gifted, the cities it founded forget their founder,
+    /// each of its cities goes through moveToCiv and becomes a puppet, and the city-state is destroyed. No diplomatic
+    /// penalty (Unciv's is commented out).
+    func hostileTakeover(cityState: Int, by major: Int) {
+        guard let mi = civIndex(major), let ci = civIndex(cityState) else { return }
+        let csName = civs[ci].nation, majorName = civs[mi].nation
+        let notificationLocation = capital(of: cityState)?.coord   // Unciv `civInfo.getCapital()!!.location`
+        notify(major, "We have bought the City-State of [\(csName)], bringing them under our control!", category: .Diplomacy, icons: [csName, "Diplomacy", majorName], coord: notificationLocation)
+        for other in civs where other.id != major {
+            notify(other.id, "[\(majorName)] has bought the City-State of [\(csName)], bringing them under their control.", category: .Diplomacy, icons: [csName, "Diplomacy", majorName], coord: notificationLocation)
+        }
+        for u in units(of: cityState) where unit(u.id)?.civId == cityState { giftUnitTo(u.id, recipient: major) }
+        // "Make sure this CS can never be liberated"
+        for i in cities.indices where cities[i].originalOwner == cityState {
+            cities[i].originalOwner = -1
+            cities[i].isOriginalCapital = false
+        }
+        for c in cities(of: cityState) {
+            spiesFlee(fromCity: c.id, cityName: c.name, reason: .takenOver)   // SpyFleeReason.CityBought
             moveToCiv(cityId: c.id, newCiv: major)
             if let idx = cityIndex(c.id) { cities[idx].isPuppet = true }   // "Human players get a popup that allows them to annex instead"
         }
@@ -571,7 +638,7 @@ extension GameState {
 
     /// Unciv turnsForGreatPersonFromCityState: (37 + rand 7) × speed.
     /// Unciv CityStateFunctions.kt:124: `(37 + civInfo.state.stateBasedRandom("CityStateFunctions.turnsForGreatPersonFromCityState").nextInt(7)) * speed.modifier`.
-    /// `civInfo` cagri yerinde (TurnManager.kt:137) bayragi tutan BUYUK civ'dir, sehir devleti degil.
+    /// At the call site (TurnManager.kt:137) `civInfo` is the MAJOR civ holding the flag, not the city-state.
     func turnsForGreatPersonFromCityState(_ civId: Int) -> Int {
         var g = stateBasedRandom("CityStateFunctions.turnsForGreatPersonFromCityState", civId: civId)
         return Int(Double(37 + g.nextInt(below: 7)) * speed.modifier)
@@ -586,7 +653,7 @@ extension GameState {
         var g = stateBasedRandom("CityStateFunctions.giveGreatPersonToPatron", civId: cs, otherCivId: patron)
         // Unciv NextTurnAutomation.getForeignCityNearCapital: the first of the patron's cities at the least aerial distance
         guard let gp = g.pick(giftable), let csCap = capital(of: cs), let city = foreignCityNearCapital(of: cs, foreignCiv: patron)?.city else { return }
-        if ProcessInfo.processInfo.environment["DUMP_GPCITY"] != nil {
+        if ProcEnv["DUMP_GPCITY"] != nil {
             print("GPGIFTE t=\(turn) \(civ(cs)?.nation ?? "?") -> \(civ(patron)?.nation ?? "?") gp=\(gp) city=\(city.name)")
         }
         guard let placed = spawnUnit(gp, civId: patron, at: city.coord) else { return }

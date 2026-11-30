@@ -5,11 +5,18 @@
 import Foundation
 
 /// The complete, serialisable game state plus all rules queries that read it.
-/// Unciv ThreatManager.ClosestEnemyTileData - a mutable object held by reference in the cache.
+/// Unciv AutomationCache.ClosestEnemyTileData (ThreatManager.ClosestEnemyTileData up to 4.22.1) - a mutable object held by reference in the cache.
 final class ThreatClosestEnemyTileData {
     var distanceSearched: Int
     var tilesWithEnemies: [(tile: HexCoord, distance: Int)]
     init(_ distanceSearched: Int, _ tilesWithEnemies: [(tile: HexCoord, distance: Int)]) { self.distanceSearched = distanceSearched; self.tilesWithEnemies = tilesWithEnemies }
+}
+
+/// A java.util.HashMap or HashSet of the game as a GameInfo.clone left it (GameState.uncivMapTables): the length of the
+/// table the clone sized for it and the keys in the order the clone put them in.
+struct UncivMapTable: Equatable {
+    var table: Int
+    var order: [String]
 }
 
 final class GameState: Codable {
@@ -27,16 +34,38 @@ final class GameState: Codable {
     var reachCache: [Int: (Int, HexCoord, Set<HexCoord>)] = [:]
     var enemyProximityCache: [ProximityKey: Set<HexCoord>] = [:]
     var electionsHeldCount = 0, revoltSpawnCount = 0   // transient autoplay diagnostics (not saved)
+    /// Unciv GameInfo.isUpToDate (@Transient, GameInfo.kt:177): whether this online game is known to be the server's latest.
+    /// WorldScreen's init (WorldScreen.kt:218-219) lets nobody act in an online game that is not - `isPlayersTurn = false //
+    /// until we're up to date`, the Next Turn button "Waiting for [civ]..." (NextTurnAction.kt:44-51) - and only a newer
+    /// game from the server (loadLatestMultiplayerState, a download: MultiplayerServer.kt:178) opens a screen that may.
+    /// Unciv's starts false and is set by a download, by the upload of a new online game (NewGameScreen.kt:370), by the
+    /// resume of an autosave the server has nothing newer than (Multiplayer.kt:264-272) and on the Next Turn clone when one
+    /// human is left alive (WorldScreen.kt:686-690); the undo checkpoint takes the shown game's (UndoHandler.kt:24). Ours
+    /// starts true, which every download and every new online game keeps, and is set false where Unciv's stays false: a
+    /// game opened from Load game - its list, the clipboard or a custom location (LoadGameScreen.markNotUpToDate) - or by
+    /// Quickload (QuickSave.load → UncivGame.loadGame), the Quickstart of a remembered online setup (MainMenuView.quickstart),
+    /// and the Next Turn clone with more than one human alive (GameController.uploadTurn). Not saved.
+    var isUpToDate = true
     /// Unciv GameInfo.unitNamesTaken: a historical name is used once (UniqueTriggerActivation OneTimeUnitGetsName). A
     /// saved field there, so ours is saved too - a load, the undo checkpoint, the online download and the Next Turn clone
     /// all come back through init(from:); a save from before it has none (Unciv's `ArrayList<String>()` default).
-    var unitNamesTaken: Set<String> = []
+    var unitNamesTaken: [String] = []
     /// Unciv UnitManager.nextPotentiallyDueAt (per civ id): where the "Next unit" round-robin continues in the civ's
     /// unit list. Only that button moves it, so an AI's stays 0; UnitManager.addUnit/removeUnit turn the list to start
     /// there and reset it (rotateCivUnitsToNextDue). A private field Unciv never saves: 0 after a load. Not saved.
-    var nextPotentiallyDueAt: [Int: Int] = [:]
+    /// Unciv 5.0.1 (3943b280b): the cycling moved to the UI. UnitManager has no nextPotentiallyDueAt any more and its
+    /// list is never turned; WorldScreen keeps `lastCycledUnit` - "the unit cycleThroughDueUnits returned last - the next
+    /// search starts after it" - a MapUnitView, which no longer matches any unit once Next Turn (or a load) has made new
+    /// MapUnit objects, so the search then starts at 0. Ours is that unit's id, kept here rather than in the controller
+    /// so that it is cleared with the other per-clone transients (uncivNextTurnTransients). Not saved.
+    var lastCycledUnitId: Int? = nil
     var turn: Int = 1
     var nextId: Int = 1
+    /// Unciv GameInfo.lastUnitId (GameInfo.kt:119, saved): a game read from an Unciv save keeps Unciv's MapUnit.id for
+    /// every unit and numbers new ones with getNextUnitId's `++lastUnitId` (GameInfo.kt:224-226), so an online game
+    /// handed back and forth keeps its unit ids (notification MapUnitActions, AttackRecorder). nil for a game started
+    /// here: its units are numbered from `nextId` as they always were.
+    var lastUnitId: Int? = nil
     var outcome: GameOutcome? = nil
     var rng: SeededRandom
     var combatTrace: [(String, Double)]? = nil   // transient: filled by combatModifiers()
@@ -44,6 +73,21 @@ final class GameState: Codable {
     /// destroyed defender for its health (0), civ, tile and name after `takeDamage` killed it. Units removed
     /// by `destroyUnit` are kept here, as they were at that moment, so a Combatant can still answer. Transient.
     var battleGraveyard: [Int: Unit] = [:]
+    /// The same for NextTurnAutomation.automateUnits (4.22.15): its `unitsAtStart` keeps every MapUnit object, and each
+    /// re-sort asks getUnitPriority of a destroyed one too - on its last tile, through the pass's AutomationCache.
+    /// Emptied when a pass starts; `destroyUnit` adds to it. Transient.
+    var automationPassGraveyard: [Int: Unit] = [:]
+    /// Ids a captured settler's worker took over (Unciv placeUnitNearTile(..., capturedUnit.id)): while the capture's
+    /// call chain runs, a Combatant with that id is still the destroyed settler (`cUnit` reads the graveyard). Transient.
+    var supersededUnitIds: Set<Int> = []
+    /// Unciv UnitUpgradeManager.performUpgrade destroys the MapUnit and places the new one under the same id
+    /// (UnitUpgradeManager.kt:96-99); whoever still holds the old MapUnit goes on acting on that destroyed object - the
+    /// placement that fired its own "[This Unit] upgrades for free" (UnitManager.kt:114-128, which then returns it), and
+    /// BaseUnit.construct's addConstructionBonuses after that (BaseUnit.kt:370-381) - so what it does to the unit reaches
+    /// that destroyed object. Per id: the MapUnits upgrades have destroyed since the id was last placed, in order, each as
+    /// the effects on it since have left it (see HeldUnit, upgradeGhost, placedUnitIndex). Transient: read only within the
+    /// call chains that hold them.
+    var upgradeReplacements: [Int: [Unit]] = [:]
     /// Unciv MapUnit.isPreparingAirSweep() (action == AirSweep) while AirInterception.airSweep fights. Transient.
     var airSweepingUnitId: Int? = nil
     /// Unciv Battle.automateCityConquer decides whether to liberate BEFORE the city changes hands; the
@@ -53,7 +97,19 @@ final class GameState: Codable {
     /// Unciv DiplomacyManager.trades, whole, for the Trades overview (TradeRecord)
     var tradeRecords: [TradeRecord] = []
     var unVoteTurn: Int = 0
-    var diplomaticVictoryVotesCast: [Int: Int] = [:]   // Unciv GameInfo.diplomaticVictoryVotesCast: voter -> chosen civ (-1 = abstained)
+    var diplomaticVictoryVotesCast: [Int: Int] = [:] {   // Unciv GameInfo.diplomaticVictoryVotesCast: voter -> chosen civ (-1 = abstained)
+        didSet { votesCastOrder = javaInsertionOrder(votesCastOrder, old: oldValue, new: diplomaticVictoryVotesCast) }
+    }
+    /// The order diplomaticVictoryVotesCast (a HashMap, GameInfo.kt:124) got its voters in, for the walk the export writes -
+    /// from the last clone's walk on (GameState.adoptCloneTables), so it is saved with the game
+    var votesCastOrder: [Int] = []
+    /// The order GameInfo.religions (a HashMap, GameInfo.kt:109) got its names in - foundPantheon's `religions[beliefName]`
+    /// (ReligionManager.kt:148), foundReligion's `religions[name]` (:483), a file's own order on import - for the walk the
+    /// Unciv file writes. Saved: GameInfo.clone puts the names in again one by one in the old walk (GameInfo.kt:205), a
+    /// table of 16 as before, so the order a clone keeps is this one.
+    var religionsOrder: [String] = []
+    /// GameInfo.religions' put of a new pantheon or religion (religionsOrder)
+    func noteReligionFounded(_ name: String) { if !religionsOrder.contains(name) { religionsOrder.append(name) } }
     var diplomaticVictoryVotesProcessed = false
     var victoryData: VictoryRecord? = nil   // Unciv GameInfo.victoryData: winner, victory type and turn
     var oneMoreTurnMode = false   // Unciv GameInfo.oneMoreTurnMode: keep playing after a victory, no further victory checks
@@ -65,7 +121,13 @@ final class GameState: Codable {
     /// Guards the stats refresh that a resource change triggers, so the breakdown it computes - which reads the
     /// resources again - cannot re-enter it.
     var resourceStatsUpdateInProgress = false
-    var civUniquesCache: [Int: [Unique]] = [:]
+    /// civUniques' memo: the civ's uniques as gathered (`base`) and multiplied in the civ's own context (`multiplied`)
+    var civUniquesCache: [Int: CivUniquePools] = [:]
+    /// Unciv `MapUnit.cache.state` (a GameContext) and its `relevantCity by lazy`: per unit, the city its state froze at
+    /// the first read, with the tile and owner the state was built on. Dropped wherever Unciv builds a new state
+    /// (updateUnitUniquesCache = cache.updateUniques; a move to another tile = moveThroughTile/putInTile; a new owner).
+    /// Not saved: a loaded game builds every unit's state afresh (MapUnit.setTransients), as Unciv's does.
+    var unitStateCities: [Int: UnitStateCity] = [:]
     /// Unciv CityReligionManager.followers (transient, per city id): see `followers(of:)`. Not saved.
     var religionFollowersCache: [Int: [String: Int]] = [:]
     /// Unciv `followers` is a Counter too: its insertion order (the pressures walk, then each extra citizen appended) is what getMajorityReligionName breaks a tie with.
@@ -95,15 +157,19 @@ final class GameState: Codable {
     /// (epochsAutoplay, where the player is played as an AI) or this game's AutoPlay turn in progress - the viewing civ while
     /// AutoPlay automates it. Never the civs of the clone a turn is played on: Unciv compares the world screen's own civ
     /// object (`selectedGameView.civView.getCiv() == this`, Civilization.kt:426), which the clone's are not.
-    var automatingPlayer: Bool { epochsAutoplay || autoPlayTurnInProgress }
-    /// Unciv `Civilization.isAIOrAutoPlaying()` (Civilization.kt:422-427), asked of the civ: an AI; every civ in the
-    /// headless run (epochsAutoplay, `gameInfo.isSimulation()`'s counterpart: the player is played as an AI); otherwise
+    var automatingPlayer: Bool { epochsAutoplay || autoPlayTurnInProgress || isSimulation }
+    /// Unciv GameInfo.isSimulation(): `turns < DebugUtils.SIMULATE_UNTIL_TURN` - the Debug tab's "Simulate until turn",
+    /// under which the turn's walk plays every human as an AI too and isAIOrAutoPlaying holds for every civ. (Its
+    /// `turns < simulateMaxTurns && simulateUntilWin` half belongs to Unciv's Simulation harness, which ours does not have.)
+    var isSimulation: Bool { uncivTurns < debugSimulateUntilTurn }
+    /// Unciv `Civilization.isAIOrAutoPlaying()` (Civilization.kt:422-427), asked of the civ: an AI; every civ under
+    /// `gameInfo.isSimulation()` (isSimulation) and in the headless run (epochsAutoplay: the player is played as an AI); otherwise
     /// only the world screen's viewing civ - `selectedGameView.civView.getCiv() == this`, the player of this game - while
     /// AutoPlay plays its turn on it (autoPlayTurnInProgress). A hot-seat human AutoPlay does not automate is a human
     /// meanwhile, and no civ of the clone a turn is walked on counts (its civs are not the world screen's).
     func isAIOrAutoPlaying(_ civId: Int) -> Bool {
         guard let c = civ(civId) else { return true }
-        if !c.isPlayer || epochsAutoplay { return true }
+        if !c.isPlayer || epochsAutoplay || isSimulation { return true }
         return autoPlayTurnInProgress && civId == playerId
     }
     /// Unciv `worldScreen.autoPlay.isAutoPlaying()` (AutoPlay.kt:68, `turnsToAutoPlay > 0 || autoPlayTurnInProgress`), which
@@ -115,6 +181,15 @@ final class GameState: Codable {
     // (Sites whose Unciv counterpart asks only `isHuman()` / `isAI()` / `isCurrentPlayer()` - which AutoPlay never changes -
     // ask `epochsAutoplay` alone: in the headless run the player is an AI, under AutoPlay it stays a human.)
     var religionFollowersOrderCache: [Int: [String]] = [:]
+    /// Unciv ReligionManager.foundPantheon creates the pantheon religion (`Religion(beliefName, gameInfo, civInfo)`) and
+    /// registers it BEFORE adding the pressure, while its belief is only added afterwards (chooseBeliefs →
+    /// religion.addBeliefs): during that pressure loop the religion exists, has its founding civ and holds no belief.
+    /// Ours names a pantheon by `pantheonBelief`, set after the loop - this carries the founder in between.
+    var pantheonInFounding: (civId: Int, name: String)? = nil
+    /// The city whose stats computeStats(hypothetical:) is computing - Unciv's `city.clone()` in ConstructionAutomation
+    /// (computeCityBaseline, getStatDifferenceFromBuilding). The clone is a new object, never a key of
+    /// civ.cache.citiesConnectedToCapitalToMediums, so its City.isConnectedToCapital() (City.kt:237) is false.
+    var hypotheticalCityId: Int? = nil
     /// Unciv Religion.buildingsPurchasableByBeliefs (`by lazy`, per religion name): fixed at the first read after a
     /// load or after the last human Next Turn (WorldScreen.nextTurn clones GameInfo, which makes new Religion objects -
     /// uncivNextTurnTransients), so a belief added since (enhancing, free beliefs) does not show in it. Not saved.
@@ -172,14 +247,9 @@ final class GameState: Codable {
     /// city automation queues do not touch it, so the turn spends the yields it had when the turn began.
     /// We used to recompute on demand and emulate one axis of that staleness; this is the cache itself.
     var storedCityStats: [Int: CityStats] = [:]
-    /// Unciv City.neighboringCities is `by lazy` and `@delegate:Transient`: the list is built the first time a
-    /// city is asked for it and then FROZEN for the life of that City object - it does not notice cities founded
-    /// or explored later, and it comes back only when a save is loaded. Ours recomputed it on every call, so
-    /// France counted 14 neighbouring foreign cities where Unciv still counted 5, and `tryPrepare` was deciding
-    /// which cities to defend from a different list.
-    var neighboringCitiesCache: [Int: [Int]] = [:]
-    /// The City objects Unciv's lazy `neighboringCities` lists still hold after the city was destroyed: frozen as
-    /// they were at destruction (their civ is whoever razed them). Transient, like the lists themselves.
+    /// A destroyed city's City object as Unciv's remaining references to it still see it: frozen as it was at
+    /// destruction (its civ is whoever razed it). Transient. (Up to Unciv 4.22.1 the lazy `City.neighboringCities` lists
+    /// held them too; 4.22.10's getNeighboringCities() reads only the living cities.)
     var destroyedCitySnapshots: [Int: City] = [:]
     /// Unciv MapUnit.viewableTiles is a stored set, recomputed by updateVisibleTiles only when the unit is put on a
     /// tile, promoted, captured, upgraded or loaded - never when the terrain around it changes. A forest cleared
@@ -203,18 +273,22 @@ final class GameState: Codable {
     /// turn records its ranking history. So while a civ is taking its turn it reads LAST turn's strength - the
     /// unit its city finished this morning is not in the number yet. We recomputed it on every call.
     var militaryMightCache: [Int: Int] = [:]
-    /// Unciv Civilization.threatManager.distanceToClosestEnemyTiles: per civ, keyed by tile; cleared only in
-    /// TurnManager.startTurn. Transient, as in Unciv.
+    /// Unciv AutomationCache.distanceToClosestEnemyTiles (4.22.15; Civilization.threatManager's up to 4.22.1), keyed by
+    /// tile - here per civ as well. Scoped by withFreshAutomationCache, as Unciv hands each automation entry its own
+    /// AutomationCache. Transient, as in Unciv.
     var threatManagerCache: [Int: [HexCoord: ThreatClosestEnemyTileData]] = [:]
     /// Unciv TileMap.tileMatrix.size, sized once in setTransients; keyed on the map's grid so a replaced map
     /// recomputes it. Transient.
     var uncivTileMatrixSizeCache: (width: Int, height: Int, missing: Int, size: Int)? = nil
+    /// Unciv CivInfoTransientCache.lastEraResourceUsedForBuilding / ForUnit per civ id, built by setTransients
+    /// (setLastEraResourceUsedTransients) and read by allowSpendingResource. Transient.
+    var lastEraResourceUsedCache: [Int: LastEraResourceUsed] = [:]
 
     func goldTrace(_ civId: Int, _ amount: Double, caller: String = #function) {
-        if ProcessInfo.processInfo.environment["GOLDX"] != nil, amount != 0 { print("GOLDX t=\(turn) \(civ(civId)?.nation ?? "?") \(amount) by=\(caller)") }
+        if ProcEnv["GOLDX"] != nil, amount != 0 { print("GOLDX t=\(turn) \(civ(civId)?.nation ?? "?") \(amount) by=\(caller)") }
     }
 
-    private enum CodingKeys: String, CodingKey { case settings, map, civs, cities, units, turn, nextId, outcome, rng, deals, tradeRecords, unVoteTurn, currentHumanIndex, pendingOffers, pendingDemands, encampments, historyStartTurn, attackEvents, currentTurnStartTime, diplomaticVictoryVotesCast, diplomaticVictoryVotesProcessed, oneMoreTurnMode, victoryData, unitNamesTaken, diplomacyTurnDoneThisRound }
+    private enum CodingKeys: String, CodingKey { case settings, map, civs, cities, units, turn, nextId, lastUnitId, outcome, rng, deals, tradeRecords, unVoteTurn, currentHumanIndex, pendingOffers, pendingDemands, encampments, historyStartTurn, attackEvents, currentTurnStartTime, diplomaticVictoryVotesCast, diplomaticVictoryVotesProcessed, oneMoreTurnMode, victoryData, unitNamesTaken, diplomacyTurnDoneThisRound, religionsOrder, votesCastOrder }
     var pendingDemands: [DemandRequest] = []
     /// Unciv GameInfo.historyStartTurn: the first turn the replay can show.
     var historyStartTurn: Int = 1
@@ -240,6 +314,15 @@ final class GameState: Codable {
     /// Tile.setOwningCity(city) change it, and TileMap.setNeutralTransients rebuilds it on load. So a civ that
     /// upgrades another's neutral Road to Railroad joins it while the first builder stays in it until the next load.
     var neutralRoads: [Int: Set<HexCoord>] = [:]
+    /// Unciv's undo checkpoint (UndoHandler.recordCheckpoint, `worldScreen.gameInfo.clone()`) SHARES each city's
+    /// lockedTiles HashSet with the live game (City.clone `toReturn.lockedTiles = lockedTiles`, City.kt:198), a set the
+    /// live game changes in place (lockTile / unlockTile / clearWorkedTiles, City.kt:393-414) until
+    /// reassignPopulation(resetLocked = true) gives the city a new one (City.kt:461-464) - the checkpoint then keeps the
+    /// old set as it stood. Non-nil while GameController holds a checkpoint (rememberForUndo / clearUndo): by city id,
+    /// the locked set the first such reset since the checkpoint left behind (assignWorkers; shareWithUndoCheckpoint).
+    /// Transient.
+    var undoRetiredLockedTiles: [Int: LockedTilesSet]? = nil
+    struct LockedTilesSet { var tiles: Set<HexCoord>; var order: [HexCoord]; var table: Int }
     var encampments: [Encampment] = []
     var pendingOffers: [TradeOffer] = []
     /// Unciv bumps gameInfo.turns when the player cycle wraps, so every civ plays a round already carrying the new
@@ -261,6 +344,12 @@ final class GameState: Codable {
     /// turn is played on (GameController.endTurn) - the only original that stays shown after the clone has played, when
     /// its upload fails. Not saved.
     var sharedTradeOffers: SharedTradeOffers? = nil
+    /// The game's HashMaps and HashSets as its last GameInfo.clone made them - WorldScreen.nextTurn's (nextTurnCloneCarry) or
+    /// the undo checkpoint's - by the map's own name (UncivSave.hashMapWalks): the table the clone sized for what each held
+    /// and the order it put the keys in, which the export walks them in from then on. Unciv's clones copy them with Java
+    /// putAll or HashMap(map) into a table of tableSizeFor(ceil(n / 0.75)) - 4 buckets for two keys - where the game's own
+    /// puts and a load's start at 16. Not saved: a load (libGDX, put after put) starts every map at 16 again.
+    var uncivMapTables: [String: UncivMapTable] = [:]
     // Transient per-turn AI caches (not saved).
     /// Unciv Civilization.workerAutomationCache: one WorkerAutomation per civ, remade when the turn number moves on
     var workerAutomationCaches: [Int: WorkerAutomationState] = [:]
@@ -268,10 +357,15 @@ final class GameState: Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         settings = try c.decode(GameSettings.self, forKey: .settings)
         map = try c.decode(GameMap.self, forKey: .map)
+        // a save from before the map kept its MapParameters: the setup's, which its tileMap.mapParameters were written from
+        if !map.hasOwnParameters { map.mapParameters = settings.mapParameters(for: map, seed: settings.legacyMapParametersSeed) }
         // Saves from before Tile.continent carry no ids: Unciv GameStarter's "saved map without continent data" -
         // assignContinents(Ensure), which only counts the stored ids when there are any
         map.assignContinents(.ensure)
         civs = try c.decode([Civilization].self, forKey: .civs)
+        // Unciv GameInfo.clone (the Next Turn clone, WorldScreen.nextTurn) and a load put every diplomaticModifiers HashMap
+        // in a new table, in the old one's walk (DiplomacyManager.clone: `diplomaticModifiers.putAll(...)`)
+        for i in civs.indices { civs[i].reputOpinions() }
         // Saves from before techsInProgress kept a single science pool for the current tech.
         for i in civs.indices where civs[i].scienceStored > 0 {
             if civs[i].techsInProgress.isEmpty, let cur = civs[i].currentTech { civs[i].techsInProgress[cur] = Int(civs[i].scienceStored) }
@@ -292,6 +386,7 @@ final class GameState: Codable {
         units = try c.decode([Unit].self, forKey: .units)
         turn = try c.decode(Int.self, forKey: .turn)
         nextId = try c.decode(Int.self, forKey: .nextId)
+        lastUnitId = try c.decodeIfPresent(Int.self, forKey: .lastUnitId)
         outcome = try c.decodeIfPresent(GameOutcome.self, forKey: .outcome)
         rng = try c.decode(SeededRandom.self, forKey: .rng)
         deals = try c.decodeIfPresent([Deal].self, forKey: .deals) ?? []
@@ -301,10 +396,23 @@ final class GameState: Codable {
         diplomaticVictoryVotesProcessed = try c.decodeIfPresent(Bool.self, forKey: .diplomaticVictoryVotesProcessed) ?? false
         oneMoreTurnMode = try c.decodeIfPresent(Bool.self, forKey: .oneMoreTurnMode) ?? false
         victoryData = try c.decodeIfPresent(VictoryRecord.self, forKey: .victoryData)
-        unitNamesTaken = Set(try c.decodeIfPresent([String].self, forKey: .unitNamesTaken) ?? [])   // a save from before it has none
+        unitNamesTaken = try c.decodeIfPresent([String].self, forKey: .unitNamesTaken) ?? []   // a save from before it has none
+        religionsOrder = try c.decodeIfPresent([String].self, forKey: .religionsOrder) ?? []
+        votesCastOrder = try c.decodeIfPresent([Int].self, forKey: .votesCastOrder) ?? []
         pendingOffers = try c.decodeIfPresent([TradeOffer].self, forKey: .pendingOffers) ?? []
         pendingDemands = try c.decodeIfPresent([DemandRequest].self, forKey: .pendingDemands) ?? []
         encampments = try c.decodeIfPresent([Encampment].self, forKey: .encampments) ?? []
+        // Unciv GameInfo.setTransients: removeMissingModReferences before any transient reads the ruleset (GameInfo.kt:739,
+        // tileMap.setTransients after it) - a save naming a unit type the ruleset no longer has stopped the app in
+        // orderUnitsAsTileTransients (MapUnit.def). Nothing to take out on a clone or an undo restore of a game in play.
+        removeMissingModReferences()
+        // an older save's per-city CreatesOneImprovement claim becomes the tile's marker (Unciv's form)
+        for i in cities.indices where cities[i].reservedImprovementTile != nil {
+            if let t = cities[i].reservedImprovementTile, !cities[i].reservedImprovement.isEmpty, rs.improvements[cities[i].reservedImprovement] != nil {
+                markForCreatesOneImprovement(at: t, cities[i].reservedImprovement)
+            }
+            cities[i].reservedImprovementTile = nil; cities[i].reservedImprovement = ""
+        }
         // A Next Turn clone (nextTurnClone) is decoded on the turn's own thread while the world screen still shows the
         // original: it leaves the two globals alone, and GameController hands them over when the clone becomes the game
         let isNextTurnClone = decoder.userInfo[GameState.nextTurnCloneKey] as? Bool == true
@@ -325,6 +433,14 @@ final class GameState: Codable {
         if !isNextTurnClone && decoder.userInfo[GameState.sharedNeutralRoadsKey] as? Bool != true { setOwningCityTransients() }
         setNeutralTransients()   // Unciv GameInfo.setTransients: tileMap.setNeutralTransients(), after the owners are known
         legacyResearchAgreementCosts()
+        // Saves from before passableImpassables kept the units and filters gained (everEarnedUnits), asked against the
+        // civ's crossing uniques on every move: the terrains of those whose unit was gained are the ones Unciv keeps
+        for i in civs.indices where !civs[i].everEarnedUnits.isEmpty {
+            for q in computeCivUniques(civs[i].id) where q.pattern == "Land units may cross [] tiles after the first [] is earned" && civs[i].everEarnedUnits.contains(q.param(1)) {
+                civs[i].passableImpassables.insert(q.param(0))
+            }
+            civs[i].everEarnedUnits = []
+        }
         // Unciv GameInfo.setTransients → TileMap.setTransients: every civ's unit list is rebuilt from the tiles - on a load,
         // on WorldScreen.nextTurn's clone, on the undo checkpoint's restore
         orderUnitsAsTileTransients()
@@ -340,13 +456,14 @@ final class GameState: Codable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(settings, forKey: .settings); try c.encode(map, forKey: .map); try c.encode(civs, forKey: .civs)
         try c.encode(cities, forKey: .cities); try c.encode(units, forKey: .units); try c.encode(turn, forKey: .turn)
-        try c.encode(nextId, forKey: .nextId); try c.encodeIfPresent(outcome, forKey: .outcome); try c.encode(rng, forKey: .rng)
+        try c.encode(nextId, forKey: .nextId); try c.encodeIfPresent(lastUnitId, forKey: .lastUnitId); try c.encodeIfPresent(outcome, forKey: .outcome); try c.encode(rng, forKey: .rng)
         try c.encode(deals, forKey: .deals); try c.encode(tradeRecords, forKey: .tradeRecords); try c.encode(unVoteTurn, forKey: .unVoteTurn); try c.encode(currentHumanIndex, forKey: .currentHumanIndex); try c.encode(pendingOffers, forKey: .pendingOffers)
         try c.encode(pendingDemands, forKey: .pendingDemands); try c.encode(encampments, forKey: .encampments)
         try c.encode(historyStartTurn, forKey: .historyStartTurn); try c.encode(attackEvents, forKey: .attackEvents)
         try c.encode(currentTurnStartTime, forKey: .currentTurnStartTime)
         try c.encode(diplomaticVictoryVotesCast, forKey: .diplomaticVictoryVotesCast); try c.encode(diplomaticVictoryVotesProcessed, forKey: .diplomaticVictoryVotesProcessed); try c.encode(oneMoreTurnMode, forKey: .oneMoreTurnMode); try c.encodeIfPresent(victoryData, forKey: .victoryData)
-        try c.encode(unitNamesTaken.sorted(), forKey: .unitNamesTaken)   // sorted: the file does not depend on the Set's hashing
+        try c.encode(unitNamesTaken, forKey: .unitNamesTaken)   // Unciv's ArrayList: the order the names were taken
+        try c.encode(religionsOrder, forKey: .religionsOrder); try c.encode(votesCastOrder, forKey: .votesCastOrder)
         try c.encode(diplomacyTurnDoneThisRound.sorted(), forKey: .diplomacyTurnDoneThisRound)
     }
 
@@ -354,10 +471,18 @@ final class GameState: Codable {
 
     init(settings: GameSettings, map: GameMap, rng: SeededRandom) {
         self.settings = settings; self.map = map; self.civs = []; self.cities = []; self.units = []; self.rng = rng
+        // Unciv GameStarter: a generated map's tileMap.mapParameters are the setup's (`mapParameters.clone()`); a map that
+        // has its own - a map file's, a save's, the editor's - keeps them ("Don't override the map parameters")
+        if !map.hasOwnParameters { self.map.mapParameters = settings.mapParameters(for: map) }
         registerCoastalLookup()
     }
 
     func newId() -> Int { defer { nextId += 1 }; return nextId }
+    /// A new unit's id: Unciv GameInfo.getNextUnitId (`++lastUnitId`) in a game that came from an Unciv save, else `newId()`.
+    func newUnitId() -> Int {
+        if let last = lastUnitId { lastUnitId = last + 1; return last + 1 }
+        return newId()
+    }
 
     // MARK: lookups
     var humans: [Civilization] { civs.filter { $0.isPlayer } }
@@ -388,12 +513,16 @@ final class GameState: Codable {
             unitsByTile.removeAll(keepingCapacity: true)
             for (i, u) in units.enumerated() { unitsByTile[u.coord, default: []].append(i) }
             // Unciv Tile.getUnits: militaryUnit, then civilianUnit, then airUnits - not the order the units were made in.
-            // (Our air units keep the global order; Unciv's list is in the order they landed.)
+            // The airUnits list is in the order they landed (putInTile appends): Unit.landSeq. Two jets and three
+            // bombers in a nuked city died in the list's order (large12 t=336, Nuke.doNukeExplosionForTile).
             for (c, idx) in unitsByTile where idx.count > 1 {
                 func rank(_ u: Unit) -> Int { u.def.isAir ? 2 : u.isCivilian ? 1 : 0 }
                 unitsByTile[c] = idx.enumerated().sorted { a, b in
-                    let ra = rank(units[a.element]), rb = rank(units[b.element])
-                    return ra != rb ? ra < rb : a.offset < b.offset
+                    let ua = units[a.element], ub = units[b.element]
+                    let ra = rank(ua), rb = rank(ub)
+                    if ra != rb { return ra < rb }
+                    if ra == 2 && ua.landSeq != ub.landSeq { return ua.landSeq < ub.landSeq }
+                    return a.offset < b.offset
                 }.map { $0.element }
             }
             unitIndexGen = visGen
@@ -413,11 +542,14 @@ final class GameState: Codable {
         let order = map.uncivTileListOrder()
         var rank = [Int](repeating: Int.max, count: map.tiles.count)
         for (r, i) in order.enumerated() where i >= 0 && i < rank.count { rank[i] = r }
-        let keyed = units.enumerated().map { (i, u) -> (tile: Int, slot: Int, i: Int) in
+        // a loaded game's units landed before any made from here on (Unit.landSeq is a process-wide counter)
+        if let top = units.map({ $0.landSeq }).max(), top > Unit.landSeqCounter { Unit.landSeqCounter = top }
+        let keyed = units.enumerated().map { (i, u) -> (tile: Int, slot: Int, seq: Int, i: Int) in
             let tile = map.index(of: u.coord).map { rank[$0] } ?? Int.max
-            return (tile, u.def.isAir ? 2 : u.isCivilian ? 1 : 0, i)
+            let air = u.def.isAir
+            return (tile, air ? 2 : u.isCivilian ? 1 : 0, air ? u.landSeq : 0, i)   // a tile's airUnits in landing order
         }
-        let sorted = keyed.sorted { a, b in a.tile != b.tile ? a.tile < b.tile : a.slot != b.slot ? a.slot < b.slot : a.i < b.i }
+        let sorted = keyed.sorted { a, b in a.tile != b.tile ? a.tile < b.tile : a.slot != b.slot ? a.slot < b.slot : a.seq != b.seq ? a.seq < b.seq : a.i < b.i }
         if sorted.enumerated().contains(where: { $0.offset != $0.element.i }) { units = sorted.map { units[$0.i] } }
     }
     /// Unciv `Civilization.cities`: the civ's own list, in its own order.
@@ -437,7 +569,18 @@ final class GameState: Codable {
         for i in civs.indices { civs[i].cityIds.removeAll { $0 == cityId } }
     }
 
-    func capital(of civId: Int) -> City? { cities.first { $0.civId == civId && $0.isCapital } ?? cities(of: civId).first }
+    /// Unciv Civilization.getCapital(): `cities.firstOrNull { it.isCapital() } ?: cities.firstOrNull()` - the first in the
+    /// civ's OWN list (Civilization.kt:416). While moveCapitalTo hands the Palace over both cities hold one, and the old
+    /// capital stays the capital until its own is removed - the game-wide list's order is not the civ's (captures append).
+    func capital(of civId: Int) -> City? {
+        guard let ci = civIndex(civId) else { return nil }
+        let ids = civs[ci].cityIds
+        var best: City? = nil, bestRank = Int.max
+        for c in cities where c.civId == civId && c.isCapital {
+            if let r = ids.firstIndex(of: c.id), r < bestRank { best = c; bestRank = r }
+        }
+        return best ?? cities(of: civId).first
+    }
 
     func areAtWar(_ a: Int, _ b: Int) -> Bool { a != b && (civ(a)?.isAtWar(with: b) ?? false) }
 
@@ -569,6 +712,21 @@ extension GameState {
         }
     }
 
+    /// Forgets the order the HashMaps' keys went in (javaInsertionOrder) - for a game read from an Unciv file, whose maps were
+    /// filled in JSONSerialization's order; importGame then gives them the file's (importHashMapOrders), and a key with
+    /// none is written sorted, before what is put afterwards
+    func resetJavaInsertionOrders() {
+        for i in civs.indices {
+            civs[i].civFlagsOrder = []; civs[i].techsInProgressOrder = []; civs[i].diploFlagsOrder = [:]
+            civs[i].unitsKilledOrder = []; civs[i].unitsKilledInnerOrder = [:]; civs[i].lastSeenImprovementOrder = []
+            civs[i].freeBuildingsOrder = []; civs[i].freeStatBuildingsOrder = []; civs[i].freeSpecificBuildingsOrder = []
+            civs[i].unitsToKillPutOrder = []; civs[i].individualQuestCountdownOrder = []; civs[i].proximityOrder = []
+        }
+        for i in cities.indices { cities[i].flagsOrder = []; cities[i].defaultPromotionsOrder = []; cities[i].useDefaultPromotionsOrder = [] }
+        for i in units.indices { units[i].abilityToTimesUsedOrder = []; units[i].statusesOrder = [] }
+        votesCastOrder = []; religionsOrder = []
+    }
+
     /// Unciv PolicyManager / TechManager / CityConstructions.setTransients, run on every load and on every Next Turn's
     /// clone: policyUniques and techUniques are filled walking the `HashSet<String>` of adoptedPolicies and
     /// techsResearched, and builtBuildingObjects is rebuilt from the builtBuildings set the same way - one copy each, so
@@ -578,6 +736,19 @@ extension GameState {
     /// imported again, so a Socialism maintenance sum or a tie between specialists walked another order than Unciv's.
     /// javaHashMapOrder sorts stably by bucket and our lists are in insertion order, so two names sharing a bucket keep
     /// their order, as HashSet.addAll (the clone) and the save reader's one-by-one add do.
+    /// Unciv BackwardCompatibility.migrateGreatGeneralPools (BackwardCompatibility.kt:60-66), run by every setTransients - a
+    /// load and every Next Turn's clone: the counter's "Great General" raised to the old pointsForNextGreatGeneral, or that
+    /// field set to the counter's. Changes no requirement (the counter is read with 200 for a missing key); the Unciv file
+    /// carries the field (GreatPersonManager.pointsForNextGreatGeneral)
+    func migrateGreatGeneralPools() {
+        for i in civs.indices {
+            let counter = civs[i].pointsForNextGreatGeneralCounter["Great General"] ?? 0
+            if civs[i].pointsForNextGreatGeneral >= counter {
+                if civs[i].pointsForNextGreatGeneral != 0 { civs[i].pointsForNextGreatGeneralCounter["Great General"] = civs[i].pointsForNextGreatGeneral }
+            } else { civs[i].pointsForNextGreatGeneral = counter }
+        }
+    }
+
     func reapplyJavaHashSetOrders() {
         for i in civs.indices {
             civs[i].techUniqueOrder = civs[i].isBarbarian ? Civilization.ordered([], civs[i].techs) : javaHashMapOrder(civs[i].orderedTechs)
@@ -604,6 +775,10 @@ extension GameState {
     func uncivNextTurnTransients() {
         orderUnitsAsTileTransients()                                // UnitManager.unitList, rebuilt from the tiles
         for i in cities.indices where cities[i].hasJustBeenConquered { cities[i].hasJustBeenConquered = false }   // @Transient, not in City.clone
+        // EspionageManager.dismissedShouldMoveSpies is @Transient and EspionageManager.clone does not copy it: every Next Turn
+        // clone and every undo restore asks for the idle spies again. Ours kept the dismissal for good, so after an undo (or
+        // any later turn) the Next Turn button went on to Next unit (human sweep g11, turns 8-9)
+        for i in civs.indices where civs[i].dismissedShouldMoveSpies { civs[i].dismissedShouldMoveSpies = false }
         map.resetCoastAdjacency()                                   // Tile._isAdjacentToCoast (by lazy): fresh Tile objects
         // TechManager.researchedTechnologies: setTransients rebuilds it from the techsResearched set, one entry per tech,
         // so the repeats of a continually researched tech only count within this next turn
@@ -611,7 +786,7 @@ extension GameState {
         // City.unitToPromotions (shared by City.clone) keeps pointing at this turn's MapUnits, which the clone no longer
         // plays: every saved default promotion freezes as its unit stands now.
         freezeSavedUnitPromotions()
-        neighboringCitiesCache = [:]; destroyedCitySnapshots = [:]  // City.neighboringCities (by lazy): fresh City objects
+        destroyedCitySnapshots = [:]                                // fresh City objects
         religionBuildingsPurchasableCache = [:]                     // Religion.buildingsPurchasableByBeliefs (by lazy): Religion.clone()
         happinessCache = [:]                                        // CivInfoStatsForNextTurn: `var happiness = 0`
         for i in civs.indices { civs[i].statsForNextTurn = Stats() } // ...and `var statsForNextTurn = Stats()`
@@ -621,9 +796,9 @@ extension GameState {
         hasActiveEnemyMovementPenalty = [:]                         // Civilization.hasActiveEnemyMovementPenalty = false
         viewableInvisibleUnitsTilesCache = [:]                      // Civilization.viewableInvisibleUnitsTiles
         militaryMightCache = [:]                                    // Civilization.cachedMilitaryMight = -1
-        threatManagerCache = [:]                                    // Civilization.threatManager = ThreatManager(this)
+        threatManagerCache = [:]                                    // no AutomationCache outlives its automation call
         workerAutomationCaches = [:]                                // Civilization.workerAutomationCache = null
-        nextPotentiallyDueAt = [:]                                  // UnitManager.nextPotentiallyDueAt = 0
+        lastCycledUnitId = nil                                      // UnitManager.nextPotentiallyDueAt = 0; 5.0.1 (3943b280b): WorldScreen.lastCycledUnit points at the old MapUnit
         pathfindingCache = [:]                                      // MapUnit.movement: a fresh PathfindingCache
         unitCannotEnterOceanTiles = [:]                             // MapUnit.cache = MapUnitCache(this)
         religionFollowersCache = [:]; religionFollowersOrderCache = [:]   // CityReligionManager.followers (a transient Counter)
@@ -632,15 +807,29 @@ extension GameState {
         updateAllHasOpenBorders()
         // Civilization.setTransients: PolicyManager, TechManager and every city's CityConstructions walk their HashSets
         reapplyJavaHashSetOrders()
+        migrateGreatGeneralPools()   // GameInfo.setTransientsInner (GameInfo.kt:816), before the civs' own setTransients
+        // TechManager.clone: `techsResearched.addAll(techsResearched)` into a new HashSet() - the barbarians' walk in a table of 16
+        for i in civs.indices { if let w = civs[i].barbarianTechsWalk { civs[i].barbarianTechsWalk = javaHashMapOrder(w) } }
+        // CityConstructions.clone's `inProgressConstructions.putAll(...)`: the clone's table and order are adoptCloneTables'
+        // GreatPersonManager.clone: `longCountGPPool.toHashSet()` - the walk so far into a table sized by what is left
+        for i in civs.indices where !civs[i].longCountGPPool.isEmpty {
+            civs[i].longCountGPPool = javaHashMapOrder(civs[i].longCountGPPool, tableLength: civs[i].longCountGPPoolTable)
+            civs[i].longCountGPPoolTable = kotlinToHashSetTableLength(civs[i].longCountGPPool.count)
+        }
         // Civilization.setTransients → City.setTransients → CityReligionManager.setTransients: updateNumberOfFollowers(false)
         for city in cities { _ = followers(of: city) }
         // civInfo.setTransients → CityExpansionManager.setTransients: every owned tile's setOwningCity (the road owner), on
         // the neutralRoads carried over, with the road owners the tiles were saved with (the decoder leaves them so)
         setOwningCityTransients()
+        // ...and, each civ's cities set, Civilization.setTransients lets go of the worked tiles another civ owns
+        releaseForeignWorkedTiles()
+        // ...and last CivInfoTransientCache.setTransients (Civilization.kt:1001): lastEraResourceUsedForBuilding / ForUnit
+        setLastEraResourceUsedTransients()
         // TileMap.setNeutralTransients: the clone keeps the very same neutralRoads set (`toReturn.neutralRoads =
         // neutralRoads`), and each tile no city owns is added to its road owner's again - nothing is taken out
         addNeutralTransients()
         updateCivilizationState()
+        // (Unciv 4.22.4 #15644 removed guaranteeUnitPromotions from GameInfo.setTransients: no promotions are re-added here)
     }
 
     /// Marks a decode as WorldScreen.nextTurn's clone (see init(from:)).
@@ -653,11 +842,99 @@ extension GameState {
     /// neutralRoads` (the very set; setNeutralTransients only adds to it). (GameInfo.clone's `unitNamesTaken.addAll` and
     /// the civs whose DiplomacyManager.nextTurn already ran this round come with the saved fields now.) Taken on the main
     /// thread together with the encoded game.
+    ///
+    /// And what the tables GameInfo.clone sizes for the game's HashMaps and HashSets are worked out from (`sourceTables`,
+    /// the original's uncivMapTables): putAll into a fresh HashMap makes a table for what the map holds, the old walk's
+    /// order its keys' order. The walk is the encoded game's - its saved orders and these tables - so nextTurnClone works
+    /// it out from the decoded copy on the turn's own thread (UncivSave.cloneMapTables, a whole export's walk: 
+    /// cloneTablesSelfTest checks it is the original's), not on the main thread while the world screen waits.
     struct NextTurnCloneCarry {
         let neutralRoads: [Int: Set<HexCoord>]
+        let sourceTables: [String: UncivMapTable]
     }
     var nextTurnCloneCarry: NextTurnCloneCarry {
-        NextTurnCloneCarry(neutralRoads: neutralRoads)
+        NextTurnCloneCarry(neutralRoads: neutralRoads, sourceTables: uncivMapTables)
+    }
+    /// A GameInfo.clone's maps (UncivSave.cloneMapTables of the game cloned): the tables the export walks them in from now
+    /// on, and each city's in-progress constructions in the order CityConstructions.clone put them in
+    /// (`inProgressConstructions.putAll`, CityConstructions.kt:113) - the walk of the original's map - those added since
+    /// after them as the game adds them (City.inProgressOrder).
+    ///
+    /// Every other map whose put order the game keeps (javaInsertionOrder) starts from that walk too: the clone put its keys in
+    /// that order, so inside a bucket a key the game removes and puts again goes after the rest - HashMap.remove then put.
+    /// Ours kept the clone's order ahead of the game's own (UncivSave.cloneAwareWalk), so such a key stayed where the clone
+    /// had put it.
+    func adoptCloneTables(_ tables: [String: UncivMapTable]) {
+        uncivMapTables = tables
+        func lead<K: Hashable>(_ walked: [K], _ order: [K]) -> [K] { let w = Set(walked); return walked + order.filter { !w.contains($0) } }
+        for i in cities.indices {
+            let id = uncivCityId(cities[i].id)
+            if let t = tables["city:\(id)/cityConstructions/inProgressConstructions"] { cities[i].inProgressOrder = lead(t.order, cities[i].inProgressOrder) }
+            cities[i].inProgressPeak = 0   // the clone's putAll: a table for what the map holds
+            if let t = tables["city:\(id)/flagsCountdown"] { cities[i].flagsOrder = lead(t.order, cities[i].flagsOrder) }
+            // the HashSets inside the free building maps (toHashSet, CityConstructions.kt:102): the clone's walk first
+            if let t = tables["city:\(id)/cityConstructions/freeBuildingsProvidedFromThisCity/\(id)"] {
+                cities[i].freeBuildingsProvidedFromThisCity = lead(t.order.filter { cities[i].freeBuildingsProvidedFromThisCity.contains($0) }, cities[i].freeBuildingsProvidedFromThisCity)
+            }
+            cities[i].freeBuildingsFromThisCityCleared = false
+        }
+        var civIdByName: [String: Int] = [:]
+        for c in civs { civIdByName[c.nation] = c.id }
+        func ids(_ names: [String]) -> [Int] { names.compactMap { civIdByName[$0] } }
+        var cityIdByUnciv: [String: Int] = [:]
+        for c in cities { cityIdByUnciv[uncivCityId(c.id)] = c.id }
+        let frame = UncivSave.Frame.forMap(map)
+        for i in civs.indices {
+            let p = "civ:\(civs[i].nation)/"
+            if let t = tables[p + "flagsCountdown"] { civs[i].civFlagsOrder = lead(t.order, civs[i].civFlagsOrder) }
+            if let t = tables[p + "proximity"] { civs[i].proximityOrder = lead(ids(t.order), civs[i].proximityOrder) }
+            if let t = tables[p + "tech/techsInProgress"] { civs[i].techsInProgressOrder = lead(t.order, civs[i].techsInProgressOrder) }
+            if let t = tables[p + "civConstructions/freeBuildings"] { civs[i].freeBuildingsOrder = lead(t.order.compactMap { cityIdByUnciv[$0] }, civs[i].freeBuildingsOrder) }
+            if let t = tables[p + "civConstructions/freeStatBuildingsProvided"] { civs[i].freeStatBuildingsOrder = lead(t.order, civs[i].freeStatBuildingsOrder) }
+            if let t = tables[p + "civConstructions/freeSpecificBuildingsProvided"] { civs[i].freeSpecificBuildingsOrder = lead(t.order, civs[i].freeSpecificBuildingsOrder) }
+            // the HashSets inside them (CivConstructions.clone's toHashSet, CivConstructions.kt:54-56): the clone's walk first
+            for (cityId, names) in civs[i].freeBuildingsOfCities {
+                guard let t = tables[p + "civConstructions/freeBuildings/\(uncivCityId(cityId))"] else { continue }
+                let led = lead(t.order.filter { names.contains($0) }, names)
+                if led != names { civs[i].freeBuildingsOfCities[cityId] = led }
+            }
+            for (stat, ids) in civs[i].freeStatBuildingsProvided {
+                guard let t = tables[p + "civConstructions/freeStatBuildingsProvided/\(stat)"] else { continue }
+                let led = lead(t.order.compactMap { cityIdByUnciv[$0] }.filter { ids.contains($0) }, ids)
+                if led != ids { civs[i].freeStatBuildingsProvided[stat] = led }
+            }
+            for (building, ids) in civs[i].freeSpecificBuildingsProvided {
+                guard let t = tables[p + "civConstructions/freeSpecificBuildingsProvided/\(building)"] else { continue }
+                let led = lead(t.order.compactMap { cityIdByUnciv[$0] }.filter { ids.contains($0) }, ids)
+                if led != ids { civs[i].freeSpecificBuildingsProvided[building] = led }
+            }
+            if let t = tables[p + "questManager/unitsToKillForCiv"] { civs[i].unitsToKillPutOrder = lead(ids(t.order), civs[i].unitsToKillPutOrder) }
+            if let t = tables[p + "questManager/individualQuestCountdown"] { civs[i].individualQuestCountdownOrder = lead(ids(t.order), civs[i].individualQuestCountdownOrder) }
+            for attacker in Array(civs[i].unitsKilledFromCiv.keys) {
+                guard let n = civ(attacker)?.nation, let t = tables[p + "questManager/unitsKilledFromCiv/" + n] else { continue }
+                civs[i].unitsKilledInnerOrder[attacker] = lead(ids(t.order), civs[i].unitsKilledInnerOrder[attacker] ?? [])
+            }
+            for other in Array(civs[i].diploFlags.keys) {
+                guard let n = civ(other)?.nation, let t = tables[p + "diplomacy/\(n)/flagsCountdown"] else { continue }
+                civs[i].diploFlagsOrder[other] = lead(t.order, civs[i].diploFlagsOrder[other] ?? [])
+            }
+            civs[i].lastSeenImprovementPeak = 0   // the clone's putAll: a table for what the map holds
+            civs[i].diploFlagsPeak = [:]
+            if let t = tables[p + "lastSeenImprovement"] {
+                let walked: [HexCoord] = t.order.compactMap { k in
+                    let v = k.trimmingCharacters(in: CharacterSet(charactersIn: "()")).split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+                    guard v.count == 2 else { return nil }
+                    let o = frame.ours(x: v[0], y: v[1]); return HexCoord.fromOffset(col: o.col, row: o.row)
+                }
+                civs[i].lastSeenImprovementOrder = lead(walked, civs[i].lastSeenImprovementOrder)
+            }
+        }
+        for i in units.indices {
+            let p = "unit:\(units[i].id)/"
+            if let t = tables[p + "abilityToTimesUsed"] { units[i].abilityToTimesUsedOrder = lead(t.order, units[i].abilityToTimesUsedOrder) }
+            if let t = tables[p + "statusMap"] { units[i].statusesOrder = lead(t.order, units[i].statusesOrder) }
+        }
+        if let t = tables["game/diplomaticVictoryVotesCast"] { votesCastOrder = lead(ids(t.order), votesCastOrder) }
     }
 
     /// Unciv WorldScreen.nextTurn: `val gameInfoClone = originalGameInfo.clone()` - here the saved fields decoded from the
@@ -670,6 +947,8 @@ extension GameState {
         decoder.userInfo[nextTurnCloneKey] = true
         let clone = try decoder.decode(GameState.self, from: data)
         clone.neutralRoads = carry.neutralRoads
+        clone.uncivMapTables = carry.sourceTables   // the original's, for the walk the clone's putAll copies
+        clone.adoptCloneTables(UncivSave.cloneMapTables(clone))
         return clone
     }
 
@@ -684,15 +963,93 @@ extension GameState {
     /// saved road owner's set (Tile.kt:884-899), then setNeutralTransients adds each unowned tile to its road owner's
     /// (GameInfo.kt:789-790) - a set rebuilt from scratch would drop what neither pass touches. Without it, a copy with
     /// its own set (the self-tests' copies).
-    static func restoreUndoCheckpoint(_ data: Data, sharing live: [Int: Set<HexCoord>]? = nil) -> GameState? {
-        guard let live else { return try? JSONDecoder().decode(GameState.self, from: data) }
+    ///
+    /// The checkpoint is a GameInfo.clone as Next Turn's is, and restoreCheckpoint runs the whole of its setTransients
+    /// (GameInfo.kt:714-813) before UncivGame.loadGame: what the clone starts afresh, the open borders, the civs'
+    /// setTransients (letting go of the worked tiles another civ owns, Civilization.kt:989-994), the neutral roads,
+    /// updateCivilizationState - uncivNextTurnTransients and GameInfo.kt:807. Ours ran the
+    /// road and lastEraResourceUsed passes only: a city taken since the checkpoint left the loser's cities working its
+    /// tiles, and every city's stats, the resources and the capital connections stayed as the decode left them until
+    /// something asked. `sharedWithCheckpoint` runs on the restored game first: what Unciv's clone shares with the live
+    /// game (GameController.undo: City.clone's unitToPromotions), as it stands when setTransients reads it.
+    ///
+    /// `tables`: the live game's uncivMapTables when the checkpoint was taken - the maps the checkpoint's clone copied were
+    /// in those tables, and the restored game holds them as that clone sized them (adoptCloneTables)
+    static func restoreUndoCheckpoint(_ data: Data, sharing live: [Int: Set<HexCoord>]? = nil, tables: [String: UncivMapTable] = [:], sharedWithCheckpoint: (GameState) -> Void = { _ in }) -> GameState? {
+        guard let live else {
+            let restored = try? JSONDecoder().decode(GameState.self, from: data)
+            restored?.setLastEraResourceUsedTransients()   // preActionGameInfo.setTransients → Civilization.setTransients
+            return restored
+        }
         let decoder = JSONDecoder()
         decoder.userInfo[sharedNeutralRoadsKey] = true
         guard let restored = try? decoder.decode(GameState.self, from: data) else { return nil }
         restored.neutralRoads = live
-        restored.setOwningCityTransients()
-        restored.addNeutralTransients()
+        sharedWithCheckpoint(restored)
+        restored.uncivNextTurnTransients()   // preActionGameInfo.setTransients() (UndoHandler.kt:20-25)
+        // the checkpoint's own clone (UndoHandler: `preActionGameInfo = gameInfo.clone()`), of the game as it was then
+        restored.uncivMapTables = tables
+        restored.adoptCloneTables(UncivSave.cloneMapTables(restored))
         return restored
+    }
+
+    /// GameController.undo's `sharedWithCheckpoint`, run by the live game on the restored one: what Unciv's checkpoint
+    /// (a GameInfo.clone) shares with the live game, as the live game left it. City.clone (City.kt:185-218) shares
+    /// unitShouldUseSavedPromotion and unitToPromotions - the maps as they are now, their records frozen on the units
+    /// undone - and tiles, workedTiles and lockedTiles (City.kt:196-198). Of the three sets only lockedTiles is changed in
+    /// place (lockTile / unlockTile / clearWorkedTiles, City.kt:393-414): the restored city gets the live city's locked
+    /// set (its walk and table with it), or the one a reset since the checkpoint left behind (undoRetiredLockedTiles).
+    /// Every change to tiles or workedTiles gives the live city a new set (withItem / withoutItem / hashSetOf, City.kt:402,
+    /// 408, 412, 463; CityExpansionManager.kt:156, 191; CityFounder.kt:63; CollectionExtensions.kt:56-82), so the
+    /// checkpoint's sets of those two stay as they were taken - the decoded ones. A city the live game no longer has keeps
+    /// the checkpoint's locked set.
+    func shareWithUndoCheckpoint(_ restored: GameState) { undoCheckpointShares()(restored) }
+
+    /// shareWithUndoCheckpoint in two halves: what the live game shares, taken now on the thread that owns the live game
+    /// (the main thread: the saved promotions frozen, each city's maps and locked set as they stand), and the closure that
+    /// puts it into the restored game wherever the restore runs (GameController.undo: on the undo's own thread, as Unciv's
+    /// restoreCheckpoint runs the checkpoint's setTransients in Concurrency.run).
+    func undoCheckpointShares() -> (GameState) -> Void {
+        freezeSavedUnitPromotions()
+        struct Shared {
+            let useDefault: Set<String>, useDefaultOrder: [String]
+            let defaults: [String: SavedUnitPromotions], defaultsOrder: [String]
+            let locked: LockedTilesSet
+        }
+        var byCity: [Int: Shared] = [:]
+        for now in cities {
+            let locked = undoRetiredLockedTiles?[now.id] ?? LockedTilesSet(tiles: now.lockedTiles, order: now.lockedTilesOrder, table: now.lockedTilesTable)
+            byCity[now.id] = Shared(useDefault: now.useDefaultPromotions, useDefaultOrder: now.useDefaultPromotionsOrder,
+                                    defaults: now.defaultPromotions, defaultsOrder: now.defaultPromotionsOrder, locked: locked)
+        }
+        return { restored in
+            for ci in restored.cities.indices {
+                let id = restored.cities[ci].id
+                guard let now = byCity[id] else { continue }
+                // the very maps (City.clone `toReturn.unitShouldUseSavedPromotion = unitShouldUseSavedPromotion`), their put order too
+                restored.cities[ci].useDefaultPromotions = now.useDefault
+                restored.cities[ci].useDefaultPromotionsOrder = now.useDefaultOrder
+                restored.cities[ci].defaultPromotions = now.defaults
+                restored.cities[ci].defaultPromotionsOrder = now.defaultsOrder
+                let locked = now.locked
+                let shared = restored.cities[ci].workedTilesAreLockedTiles
+                let workedBefore = restored.cities[ci].workedTiles
+                restored.cities[ci].lockedTiles = locked.tiles
+                restored.cities[ci].lockedTilesOrder = locked.order
+                restored.cities[ci].lockedTilesTable = locked.table
+                // A checkpoint city whose workedTiles WAS its lockedTiles (reassignPopulation's `workedTiles = lockedTiles`,
+                // City.kt:466) shares that one HashSet with the live game in both fields: a tile the live game locks or
+                // unlocks since is worked or not in the restored city too, the set's walk and table the live set's
+                if shared {
+                    restored.cities[ci].workedTiles = restored.lockedTilesWalk(restored.cities[ci])
+                    restored.cities[ci].workedTilesTable = locked.table
+                    restored.cities[ci].workedTilesAreLockedTiles = true
+                    let workedNow = Set(restored.cities[ci].workedTiles)
+                    for t in workedBefore where !workedNow.contains(t) && restored.map[t]?.workingCityId == id { restored.map[t]?.workingCityId = nil }
+                    for t in restored.cities[ci].workedTiles where !workedBefore.contains(t) { restored.map[t]?.workingCityId = id }
+                }
+            }
+        }
     }
 
     /// Unciv WorldScreen.nextTurn's job on the clone: setTransients, then `gameInfoClone.nextTurn(progressBar, true)` -

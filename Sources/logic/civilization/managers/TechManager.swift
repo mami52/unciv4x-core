@@ -13,14 +13,20 @@ extension GameState {
         guard let currentIndex = rs.eras.firstIndex(where: { $0.name == currentEra }), currentIndex > previousEraIndex else { return }
         if showNotification && !civ.isSpectator { notify(civId, "You have entered the [\(currentEra)]!", category: .General, icons: ["Science"]) }
         if showNotification && civ.isMajor {
-            for other in civs where other.isAlive && other.id != civId && (other.metCivs.contains(civId) || other.isSpectator) { notify(other.id, "[\(civ.nation)] has entered the [\(currentEra)]!", category: .General, icons: [civ.nation, "Science"]) }
+            // Unciv getKnownCivsWithSpectators: the civs in our diplomacy map - a Spectator only once it has met us (it meets
+            // everyone it sees, CivInfoTransientCache); ours told every Spectator, so one that had met nobody yet heard of a
+            // starting unit's ruin tech ("[Greece] has entered the [Ancient era]!" in a new game)
+            for other in civs where other.isAlive && other.id != civId && other.metCivs.contains(civId) { notify(other.id, "[\(civ.nation)] has entered the [\(currentEra)]!", category: .General, icons: [civ.nation, "Science"]) }
         }
         if showNotification && !civ.isSpectator {
             for branch in rs.policyBranches where branch.era == currentEra && canOpenBranch(civ, branch) { notify(civId, "[\(branch.name)] policy branch unlocked!", category: .General, icons: ["Culture"], actions: [.policy(branch.name)]) }
         }
         for era in rs.eras[(previousEraIndex + 1)...currentIndex] {
-            if era.uniques.contains("Every major Civilization gains a spy once a civilization enters this era") { grantGlobalEraSpies(enteredBy: civId, era: era.name) }
-            let eraUniques = era.uniques.map(Unique.init).filter { !$0.conditionals.contains { $0.pattern.hasPrefix("upon ") } }
+            // Unciv: `for (unique in era.uniqueObjects) { if (hasTriggerConditional || !conditionalsApply(civInfo.state)) continue;
+            // repeat(getUniqueMultiplier(civInfo.state)) { triggerUnique(...) } }` - the era's global spies among them
+            // (OneTimeGlobalSpiesWhenEnteringEra is a case of getTriggerFunction, in the era's own unique order)
+            let state = UniqueContext(civId: civId)
+            let eraUniques = multiplied(era.uniques.map(Unique.init).filter { !hasTriggerConditional($0) && conditionalsHold($0, state) }, state)
             if !eraUniques.isEmpty { triggerUniques(eraUniques, civId: civId, cityId: nil, triggerText: "due to entering the [\(era.name)]") }
             triggerConditionalUniques(civId: civId, cityId: nil, triggerText: "due to entering the [\(era.name)]") { $0.pattern == "upon entering the []" && $0.param(0) == era.name }
         }
@@ -38,10 +44,12 @@ extension GameState {
         func replacement(_ name: String) -> String? {
             guard let def = rs.units[name], def.obsoleteTech == tech else { return name }
             guard let up = def.upgradesTo else { return name }
-            return (rs.units.values.first { $0.replaces == up && $0.uniqueTo == civ.nation } ?? rs.units[up])?.name
+            return (rs.unitOrder.lazy.compactMap({ self.rs.units[$0] }).first { $0.replaces == up && $0.uniqueTo == civ.nation } ?? rs.units[up])?.name   // cache.uniqueUnits: ruleset order
         }
         var touched: [String: [City]] = [:]   // obsolete unit -> cities whose queue changed (Unciv unitUpgrades)
-        for i in cities.indices where cities[i].civId == civId {
+        // Unciv `for (city in civInfo.cities) city.cityConstructions.transformQueue(..)`: the civ's own city order (a captured
+        // city at its end), which is also the order each notification lists its cities in (human sweep t19, Egypt t90)
+        for i in cities(of: civId).compactMap({ cityIndex($0.id) }) {
             let before = cities[i]
             if case .unit(let n) = cities[i].currentProduction ?? .building("") {
                 // Unciv transformQueue only renames the queue entry: the old unit's work stays under its own name in
@@ -56,7 +64,10 @@ extension GameState {
             if cities[i].currentProduction == nil { advanceProductionQueue(cityId: cities[i].id) }
         }
         // Unciv: "[unit] has become obsolete and was removed from the queue in [city]!" / "[city] changed production from [unit] to [newUnit]"
-        for (unit, list) in touched.sorted(by: { $0.key < $1.key }) {
+        // Unciv `unitUpgrades = obsoleteUnits.keys.associateWith { .. }`: obsoleteUnits is a LinkedHashMap filled while walking
+        // `ruleset.units.entries`, so the notifications come in the ruleset's unit order (Pikeman before Crossbowman at
+        // Rifling), not by name (human sweep v2, Siam at turn 132)
+        for (unit, list) in touched.sorted(by: { (rs.unitOrderIndex[$0.key] ?? Int.max, $0.key) < (rs.unitOrderIndex[$1.key] ?? Int.max, $1.key) }) {
             // Unciv: "for mid-turn free tech picks ... it should happen immediately so the hammers from the obsolete
             // unit are guaranteed to go to the upgraded unit" - validateInProgressConstructions for every city whose
             // queue changed. Ours never ran it here, so a Crossbowman's 60 hammers were still parked under the
@@ -71,13 +82,18 @@ extension GameState {
     }
 
     // MARK: tech
+    /// In Unciv's ruleset.technologies order (Ruleset.techOrder) - the order its callers walk `technologies.values` in
+    /// (OneTimeFreeTechRuins UniqueTriggerActivation.kt:593, CityStateFunctions.kt:573); it was (column, row), which only
+    /// a Techs.json listing every column in row order makes the same.
     func researchableTechs(for civ: Civilization) -> [TechDef] {
-        rs.techs.values.filter { t in
+        var order: [String: Int] = [:]
+        for (i, n) in rs.techOrder.enumerated() { order[n] = i }
+        return rs.techs.values.filter { t in
             (!civ.techs.contains(t.name) || t.uniques.contains("Can be continually researched")) && t.prerequisites.allSatisfy { civ.techs.contains($0) }
                 // Unciv TechManager.canBeResearched: not isUnresearchable
                 && !t.uniqueObjects.contains { $0.pattern == "Only available" && !conditionalsHold($0, UniqueContext(civId: civ.id)) }
                 && !t.uniqueObjects.contains { $0.pattern == "Unavailable" && conditionalsHold($0, UniqueContext(civId: civ.id)) }
-        }.sorted { ($0.column, $0.row) < ($1.column, $1.row) }
+        }.sorted { (order[$0.name] ?? Int.max) < (order[$1.name] ?? Int.max) }
     }
 
     /// Unciv TechManager.getScienceModifier: `1 + researched / remaining.toFloat() * 0.3f`, all in Float.
@@ -187,10 +203,13 @@ extension GameState {
 
     /// Unciv TechManager.addScience
     func addScience(civId: Int, _ scienceGet: Int, sciencePerTurn: Double? = nil) {
-        guard let i = civIndex(civId), let current = civs[i].currentTech, let def = rs.techs[current] else { return }
+        guard let i = civIndex(civId) else { return }
+        // Unciv 4.22.8 (#15714): with no current research the points go to overflowScience instead of being lost
+        guard let current = civs[i].currentTech else { civs[i].overflowScience += scienceGet; return }
+        guard let def = rs.techs[current] else { return }
         civs[i].techsInProgress[current] = researchOfTech(civs[i], current) + scienceGet
         let cost = Int(techCost(def, for: civs[i]))
-        if ProcessInfo.processInfo.environment["TECHCHOICE_CIV"] == civs[i].nation { print("TECHSCIE t=\(turn) \(current) +\(scienceGet) progress=\(civs[i].techsInProgress[current] ?? -1) cost=\(cost) overflow=\(civs[i].overflowScience)") }
+        if ProcEnv["TECHCHOICE_CIV"] == civs[i].nation { print("TECHSCIE t=\(turn) \(current) +\(scienceGet) progress=\(civs[i].techsInProgress[current] ?? -1) cost=\(cost) overflow=\(civs[i].overflowScience)") }
         guard let progress = civs[i].techsInProgress[current], progress >= cost else { return }
         civs[i].overflowScience += limitOverflowScience(i, progress - cost, sciencePerTurn: sciencePerTurn)
         addTechnology(civId: civId, tech: current)
@@ -222,7 +241,7 @@ extension GameState {
         let isNewTech = civs[i].techs.insert(tech).inserted
         if !isNewTech { researchedTechnologyRepeats[civId, default: [:]][tech, default: 0] += 1 }   // researchedTechnologies.withItem(newTech)
         if GameState.evlogOn { ev(civId, "TECH", EvLog.name(tech)) }   // EVLOG: Unciv techsResearched.add
-        if ProcessInfo.processInfo.environment["TECHCHOICE_CIV"] == civs[i].nation { print("TECHADDE t=\(turn) \(tech) gold=\(civs[i].gold) " + Thread.callStackSymbols.dropFirst(1).prefix(6).map { String($0.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).first ?? "") }.joined(separator: " < ")) }
+        if ProcEnv["TECHCHOICE_CIV"] == civs[i].nation { print("TECHADDE t=\(turn) \(tech) gold=\(civs[i].gold) " + Thread.callStackSymbols.dropFirst(1).prefix(6).map { String($0.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).first ?? "") }.joined(separator: " < ")) }
         if !def.uniques.contains("Can be continually researched") {
             if civs[i].currentTech == tech { civs[i].currentTech = civs[i].techQueue.isEmpty ? nil : civs[i].techQueue.removeFirst() }
             civs[i].techQueue.removeAll { $0 == tech }
@@ -332,7 +351,10 @@ extension GameState {
         if showNotification, civ(civId)?.isSpectator != true { notify(civId, "Research of [\(tech)] has completed!", category: .General, icons: ["StatIcons/Science"], actions: [.tech(tech)]) }
         if isNew { addAlert(civId, .TechResearched, tech) }   // Unciv addTechnology: popup only for a newly researched tech
         // Unciv addTechnology: the MayanGainGreatPerson unique whose tech this is announces the Long Count.
-        if let u = longCountUnique(civId), u.param(1) == tech { notify(civId, "You have unlocked [The Long Count]!", category: .General, icons: ["Maya"], actions: [.civilopedia("Nation/The Maya")]) }
+        // Unciv TechManager.addTechnology (TechManager.kt:353-356): `addNotification("You have unlocked [The Long Count]!",
+        // MayaLongCountAction(), NotificationCategory.General, MayaCalendar.notificationIcon)` - the calendar's icon, and the
+        // action opens the calendar (ours had the nation's icon and its Civilopedia page; olcek Large game, turn 101)
+        if let u = longCountUnique(civId), u.param(1) == tech { notify(civId, "You have unlocked [The Long Count]!", category: .General, icons: ["MayaCalendar/Maya"], actions: [.mayaLongCount]) }
         // Unciv reveals the map for a tech only through the tech's own triggerable uniques below (OneTimeRevealEntireMap).
         // Ours also revealed it here and marked every natural wonder discovered - Unciv's naturalWonders fills only from
         // what the civ SEES (discoverNaturalWonders), so a city-state got +2 happiness for wonders it never saw.
@@ -340,8 +362,8 @@ extension GameState {
         if let def = rs.techs[tech] { triggerUniques(def.uniqueObjects, civId: civId, cityId: nil, triggerText: "due to researching [\(tech)]", sourceTech: tech) }
         triggerConditionalUniques(civId: civId, cityId: nil, triggerText: "due to researching [\(tech)]") { $0.pattern == "upon discovering [] technology" && $0.param(0) == tech }
         // Unciv TechManager.addTechnology → notifyExploredResources for every resource this tech reveals (within 5 tiles of a city).
-        // rs.resources bir Dictionary: values sırası süreç başına rastgele. Unciv ruleset.tileResources
-        // (Resources.json sırası) üzerinde yürüdüğü için rs.resourcesInOrder kullanıyoruz.
+        // rs.resources is a Dictionary: the order of its values is random per process. Unciv walks ruleset.tileResources
+        // (the order of Resources.json), so rs.resourcesInOrder is used.
         if civ(civId)?.isPlayer == true { for r in rs.resourcesInOrder where r.revealedBy == tech { notifyExploredResources(civId, resource: r.name, maxDistance: 5) } }   // Unciv addTechnology: only when playerType == Human
         // Unciv TechManager.addTechnology ends in `civInfo.cache.updateCivResources()`. A technology can reveal
         // a resource that is already sitting on an improved tile we own, and from that instant the civ has it:
@@ -352,7 +374,10 @@ extension GameState {
         // so both stayed on the pre-tech answer until something else happened to invalidate them.
         invalidateHappiness(civId)
         updateCivResources(civId)   // Unciv TechManager.addTechnology:345
-        for i in cities.indices where cities[i].civId == civId { reassignPopulationDeferred(i) }   // Unciv TechManager.addTechnology:347
+        // Unciv TechManager.addTechnology:349-350 `for (city in civInfo.cities) city.reassignPopulationDeferred()` - the
+        // civ's own list, where a conquered city stands last. A human's cities are reassigned at once, one after another,
+        // so the order decides which of two cities gets a tile both can work.
+        for c in cities(of: civId) { if let i = cityIndex(c.id) { reassignPopulationDeferred(i) } }
         obsoleteOldUnits(civId: civId, tech: tech)
     }
 }

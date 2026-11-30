@@ -16,7 +16,9 @@ extension GameState {
     func happinessBreakdown(_ civId: Int, onlyCity: Int? = nil, storedCityRows: Bool = true) -> HappinessBreakdown {
         let umT = UIMeasure.start(); defer { UIMeasure.stop("happinessBreakdown", umT) }
         var h = HappinessBreakdown()
-        guard let civ = civ(civId), !civ.isBarbarian else { return h }
+        // The barbarians' too: Unciv's getHappinessBreakdown has no barbarian test, and their startTurn's
+        // updateStatsForNextTurn (TurnManager.kt:43) fills stats.happiness with it - the AI difficulty's base happiness
+        guard let civ = civ(civId) else { return h }
         let diff = difficulty(for: civId)
         let ctx = UniqueContext(civId: civId)
         if onlyCity == nil {
@@ -71,7 +73,7 @@ extension GameState {
         let onlyCity: Int? = myCities.count == 1 ? myCities.first?.id : nil
         let unhappyMod = diff.unhappinessModifier * (civ.isPlayer ? 1 : difficulty.aiUnhappinessModifier)   // Unciv CityStats: civ difficulty × game AI modifier
         let ctx = UniqueContext(civId: civId)
-        let dbgHappy = ProcessInfo.processInfo.environment["DUMP_HAPPYSRC"] == civ.nation && onlyCity == nil
+        let dbgHappy = ProcEnv["DUMP_HAPPYSRC"] == civ.nation && onlyCity == nil
         if dbgHappy {
             for u in civUniques(civId) where (u.stats?.happiness ?? 0) != 0 {
                 print("HSRCE civ [\(u.pattern)] <- \(u.text) src=\(u.sourceNameForUser) scope=\(u.scope) params=\(u.params.count) holds=\(conditionalsHold(u, ctx)) dependsHappy=\(dependsOnHappiness(u))")
@@ -101,7 +103,7 @@ extension GameState {
             h.add("Buildings", Double(Int(buildingHappiness)))
             if Int(specialistHappiness) > 0 { h.add("Specialists", Double(Int(specialistHappiness))) }
             let tileHappinessUniques = cityTileUniques(city).contains { ($0.stats?.happiness ?? 0) != 0 }
-            for t in ([city.coord] + city.workedTiles).compactMap({ map[$0] }) + unassignedYieldTiles(city) {
+            for t in tileStatsTiles(city) {
                 let mayYieldHappiness = tileHappinessUniques || t.naturalWonder.flatMap { rs.terrains[$0]?.stats.happiness }.map { $0 != 0 } == true
                     || t.terrainNames.contains { (rs.terrains[$0]?.stats.happiness ?? 0) != 0 }
                     || (t.improvement.flatMap { rs.improvements[$0]?.stats.happiness } ?? 0) != 0 || (t.resource.flatMap { rs.resources[$0]?.stats.happiness } ?? 0) != 0
@@ -240,10 +242,16 @@ extension GameState {
             for u in def.uniqueObjects where u.pattern == "Costs [] [] per turn" && u.param(1) == "Gold" && conditionalsHold(u, ctx) { upkeep += Float(u.double(0)) }
         }
         for city in cities(of: civId) {
-            for c in city.tiles {
-                guard let t = map[c], !t.isCityCenter, t.roads, !t.roadPillaged else { continue }   // getUnpillagedRoad() == None
+            for c in uncivTileWalk(city) {   // city.getTiles(): the HashSet walk - the Float sum depends on it
+                guard let t = map[c], !t.isCityCenter else { continue }
+                // Unciv 5.0.1 (9af5d3f71): roads and other improvements can both carry maintenance uniques (#16013) - the
+                // tile's unpillaged improvement is charged too, after its road. Until 4.22.18 only the road was.
+                let hasRoad = t.roads && !t.roadPillaged                                          // getUnpillagedRoad() != None
+                let improvement: String? = t.pillaged ? nil : t.improvement.flatMap { rs.improvements[$0] == nil ? nil : $0 }   // getUnpillagedTileImprovement()
+                if !hasRoad && improvement == nil { continue }
                 if ignoredTileTypes.contains(where: { tileMatches(t, $0, civId: civId) }) { continue }
-                addMaintenance(t.railroad ? "Railroad" : "Road", t, inTerritory: true)
+                if hasRoad { addMaintenance(t.railroad ? "Railroad" : "Road", t, inTerritory: true) }
+                if let improvement { addMaintenance(improvement, t, inTerritory: true) }
             }
         }
         // Unciv `for (position in civInfo.neutralRoads)`: the civ's STORED set (Tile.setRoadStatus / setOwningCity keep
@@ -299,17 +307,21 @@ extension GameState {
         for u in civU where u.pattern == "[] units cost no maintenance" && conditionalsHold(u, civCtx) { freeUnits += u.int(0) }   // Unciv FreeUnits
         let noMaintenanceInCities = civU.contains { $0.pattern == "Units in cities cost no Maintenance" && conditionalsHold($0, civCtx) }
         let civDiscounts = civU.filter { $0.pattern == "[]% maintenance costs" }   // IgnoreConditionals: judged per unit below
-        var costsToPay: [Float] = []
+        // Unciv 4.22.15 (cc2966ed2): a running Float total, and a java.util.PriorityQueue<Float> min-heap holding the
+        // `freeUnits` dearest (poll the cheapest once it grows past that) - the free ones are its Float sum in heap order
+        var totalCost: Float = 0
+        var freeCosts = JavaFloatMinHeap()
         for u in units(of: civId) {
             if noMaintenanceInCities && map[u.coord]?.isCityCenter == true && u.isMilitary && u.def.isLand { continue }   // isCityCenter && canGarrison
             let ctx = UniqueContext(civId: civId, unit: u)
             var unitMaintenance: Float = 1
             for x in u.promotionUniques where x.pattern == "[]% maintenance costs" && conditionalsHold(x, ctx) { unitMaintenance *= 1 + Float(x.double(0)) / 100 }
             for x in civDiscounts where conditionalsHold(x, ctx) { unitMaintenance *= 1 + Float(x.double(0)) / 100 }
-            costsToPay.append(unitMaintenance)
+            totalCost += unitMaintenance
+            freeCosts.add(unitMaintenance)
+            if freeCosts.count > freeUnits { freeCosts.poll() }
         }
-        costsToPay.sort(by: >)
-        let numberOfUnitsToPayFor = Float(max(0.0, costsToPay.dropFirst(freeUnits).reduce(0.0) { $0 + Double($1) }))   // sumOf { toDouble() }
+        let numberOfUnitsToPayFor = max(0, totalCost - freeCosts.sum())   // max(0f, totalCost - freeCosts.sum())
         let turns = turn - (barbarianPhase ? 0 : 1)   // Unciv gameInfo.turns
         let gameProgress = min(Float(turns) / Float(max(1, speed.lastTurn)), 1)
         var cost: Float = 0.5 * numberOfUnitsToPayFor * (1 + gameProgress)
@@ -377,14 +389,14 @@ extension GameState {
         }
         if tradeGold != 0 { set("Trade", Stats(gold: Double(tradeGold))) }
         for (key, st) in globalStatsFromUniques(civId) { add(key, st) }
-        if ProcessInfo.processInfo.environment["GOLDMAP"] == civ.nation {
+        if ProcEnv["GOLDMAP"] == civ.nation {
             for city in cities(of: civId) {
                 let fl = currentCityStats(city.id).finalStatList
                 let worked = city.workedTiles.map { uncivPosition($0) }.map { "\($0.x),\($0.y)" }.sorted().joined(separator: ",")
                 print("GOLDCITY t=\(uncivTurns) \(city.name) " + fl.map { "\($0.0.replacingOccurrences(of: " ", with: "_"))=\(String(format: "%.2f", Double(Float($0.1.gold))))" }.joined(separator: " ") + " worked=" + worked)
             }
         }
-        if ProcessInfo.processInfo.environment["GOLDMAP"] == civ.nation { print("GOLDMAP t=\(uncivTurns) " + rows.map { "\($0.0.replacingOccurrences(of: " ", with: "_"))=\(String(format: "%.2f", Double(Float($0.1.gold))))" }.joined(separator: " ")) }
+        if ProcEnv["GOLDMAP"] == civ.nation { print("GOLDMAP t=\(uncivTurns) " + rows.map { "\($0.0.replacingOccurrences(of: " ", with: "_"))=\(String(format: "%.2f", Double(Float($0.1.gold))))" }.joined(separator: " ")) }
         return rows
     }
 
@@ -422,8 +434,8 @@ extension GameState {
             guard let st = u.stats, conditionalsHold(u, gctx) else { continue }
             add(u.sourceNameForUser, st)
         }
-        // StatsPerStat: "[stats] for every [amount] [stat]" of the civ's reserve.
-        for u in civUniques(civId) where u.pattern == "[] for every [] []" && conditionalsHold(u, gctx) {
+        // StatsPerStat: "[stats] per every [positiveAmount] [civWideStat]" of the civ's reserve (Civilization.getStatReserve).
+        for u in civUniques(civId) where u.pattern == "[] per every [] []" && conditionalsHold(u, gctx) {
             guard let st = u.stats else { continue }
             let reserve: Int
             switch u.param(2) {
@@ -490,4 +502,55 @@ extension GameState {
     func cultureOutput(for civId: Int) -> Double {
         cities(of: civId).reduce(0) { $0 + currentCityStats($1.id).total.culture }
     }
+}
+
+
+/// java.util.PriorityQueue<Float> with natural ordering, as Unciv's getUnitMaintenance uses it: offer = siftUp, poll =
+/// last element to the root and siftDown, and `sum()` walks the backing array in index order adding in Float.
+struct JavaFloatMinHeap {
+    private(set) var queue: [Float] = []
+    var count: Int { queue.count }
+    /// Float.compareTo: -0.0 < 0.0, NaN above everything
+    private static func cmp(_ a: Float, _ b: Float) -> Int {
+        if a < b { return -1 }
+        if a > b { return 1 }
+        if a.isNaN || b.isNaN { return a.isNaN ? (b.isNaN ? 0 : 1) : -1 }
+        if a == 0 && b == 0 { return a.sign == b.sign ? 0 : (a.sign == .minus ? -1 : 1) }
+        return 0
+    }
+    mutating func add(_ e: Float) {
+        var k = queue.count
+        queue.append(e)
+        while k > 0 {
+            let parent = (k - 1) >> 1
+            let p = queue[parent]
+            if Self.cmp(e, p) >= 0 { break }
+            queue[k] = p
+            k = parent
+        }
+        queue[k] = e
+    }
+    @discardableResult mutating func poll() -> Float? {
+        guard !queue.isEmpty else { return nil }
+        let result = queue[0]
+        let x = queue.removeLast()
+        let n = queue.count
+        if n > 0 {
+            var k = 0
+            let half = n >> 1
+            while k < half {
+                var child = 2 * k + 1
+                var c = queue[child]
+                let right = child + 1
+                if right < n && Self.cmp(c, queue[right]) > 0 { child = right; c = queue[child] }
+                if Self.cmp(x, c) <= 0 { break }
+                queue[k] = c
+                k = child
+            }
+            queue[k] = x
+        }
+        return result
+    }
+    /// Kotlin Iterable<Float>.sum(): a Float accumulator over the iterator (the backing array's order)
+    func sum() -> Float { var s: Float = 0; for e in queue { s += e }; return s }
 }

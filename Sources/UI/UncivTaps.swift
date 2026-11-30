@@ -25,7 +25,7 @@ struct UncivTaps: ViewModifier {
 
     /// UncivActorGestureListener: ActorGestureListener(halfTapSquareSize = 20f, ...) - 20 stage units, on our canvas (the
     /// stage's 600 units high are its 393 points on Small)
-    static let halfTapSquare: CGFloat = 20 * 393 / 600
+    static let halfTapSquare: CGFloat = Theme.stage(20)
 
     func body(content: Content) -> some View {
         // 20 stage units in this view's points: a sheet or full-screen cover is not scaled by VirtualCanvas, so a canvas

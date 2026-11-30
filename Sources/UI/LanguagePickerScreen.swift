@@ -26,25 +26,43 @@ struct LanguagePickerScreen: View {
                             Button { chosen = lang } label: {
                                 HStack {
                                     Image(systemName: chosen == lang ? "checkmark.circle.fill" : "circle").foregroundStyle(Theme.gold)
-                                    // LanguageTable: "$spaceSplitLang ($percentComplete%)".toLabel() - one label through tr()
-                                    Text(L("\(lang.replacingOccurrences(of: "_", with: " ")) (\(row.percent)%)")).font(Theme.body)
+                                    LanguageRowLabel(language: lang, percent: row.percent)
                                     Spacer()
                                 }
                                 .padding(.horizontal, 12).padding(.vertical, 8)
                                 .background(RoundedRectangle(cornerRadius: 8).fill(chosen == lang ? Theme.panelLight : Theme.panelDark))
-                            }.buttonStyle(.plain)
+                            }.buttonStyle(.uncivPlain)
                         }
                     }.padding(.horizontal, 20)
                 }
                 Button(L("Pick language")) {
                     L10n.override = chosen
                     GameEvents.post(.languageChanged(chosen, source: "first_launch"))
-                    UserDefaults.standard.set(true, forKey: "epochs.languagePicked")
+                    SettingsStore.set(true, forKey: "epochs.languagePicked")
                     onDone()
                 }.buttonStyle(ThemedButtonStyle(filled: true)).disabled(chosen.isEmpty).padding(.bottom, 12)
             }
         }
         .foregroundStyle(Theme.cream)
+    }
+}
+
+/// Unciv 5.0.1 (4c2f855e7) LanguageTable: the language's own name (LocaleCode.endonym) with the completion percentage -
+/// `"$endonym ({${percentComplete.toDisplayString()}}%)".toLabel()` - over its English name in a dimmer second line
+/// (`"$englishExonym{}".toLabel(Color.LIGHT_GRAY)`); a language with no LocaleCode entry, or whose endonym is its file
+/// name (English, Afrikaans, Esperanto, Filipino), keeps the single line `"$englishExonym ({percent}%)"`. The curly
+/// brackets send only the percentage through tr(); the names stay as they are. Shared by the first-launch picker and
+/// the options' language page.
+struct LanguageRowLabel: View {
+    let language: String
+    let percent: CompletionPercentage
+    var body: some View {
+        let englishExonym = language.replacingOccurrences(of: "_", with: " ")
+        let endonym = LocaleCode.find(language).map(\.endonym).flatMap { $0 != language ? $0 : nil }
+        VStack(alignment: .leading, spacing: 2) {
+            Text(L("\(endonym ?? englishExonym) ({\(percent.displayString)}%)")).font(Theme.body)
+            if endonym != nil { Text(L("\(englishExonym){}")).font(Theme.caption).foregroundStyle(Theme.creamDim) }
+        }
     }
 }
 
@@ -60,6 +78,7 @@ struct LoadingOverlay: View {
             }
         }
         .allowsHitTesting(active)
+        .onAppear { if active { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { if active { visible = true } } } }
         .onChange(of: active) { _, on in
             if on { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { if active { visible = true } } } else { visible = false }
         }

@@ -21,12 +21,20 @@ struct DiplomacyScreen: View {
 
     private var relationsLocked: Bool { controller.state.rs.modOptionUniques.contains { $0.pattern == "Diplomatic relationships cannot change" } }
     private var offTurn: Bool { !controller.isMyTurn }
+    private struct TrackKey: Equatable { let id: Int; let atWar: Bool }
+    private var rightSideTrackKey: TrackKey? {
+        guard let id = selectedCivId else { return nil }
+        return TrackKey(id: id, atWar: controller.state.player.atWarWith.contains(id))
+    }
 
     var body: some View {
         let s = controller.state
         GeometryReader { geo in
             ZStack(alignment: .topTrailing) {
                 Theme.background.ignoresSafeArea().bleedIntoCutout()
+                VStack(spacing: 0) {
+                // the screens' shared title bar (11 Nov): this one had none, only a cross floating over the trade table
+                ScreenHeader(L("Diplomacy"), onClose: { controller.showDiplomacy = false; controller.diplomacyCiv = nil })
                 HStack(spacing: 0) {
                     leftSide(s).frame(width: max(110, geo.size.width * 0.2))
                     Rectangle().fill(Theme.hairline).frame(width: 1)
@@ -42,16 +50,20 @@ struct DiplomacyScreen: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.panel.opacity(0.35))
                 }
-                Button { controller.showDiplomacy = false; controller.diplomacyCiv = nil } label: {
-                    Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.cream)
-                        .frame(width: 34, height: 34).background(Circle().fill(Theme.fill)).overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
-                }.padding(10)
+                }
             }
         }
         .foregroundStyle(Theme.cream)
         .onAppear { if selectedCivId == nil { selectedCivId = controller.diplomacyCiv } }
         .onChange(of: controller.diplomacyCiv) { _, c in if let c { selectedCivId = c; right = .table } }
-        .confirmationDialog(warConfirmText, isPresented: Binding(get: { warTarget != nil }, set: { if !$0 { warTarget = nil } }), titleVisibility: .visible) {
+        // Unciv updateRightSide: `musicController.chooseTrack(otherCiv.civName, MusicMood.peaceOrWar(viewingCiv.isAtWarWith(otherCiv)),
+        // setSelectNation)` each time the right side is built for a civ - on selecting it and after a war or peace changes it
+        .onChange(of: rightSideTrackKey, initial: true) { _, k in
+            guard let k, let civ = controller.state.civ(k.id) else { return }
+            MusicController.shared.chooseTrack(prefix: civ.nation, suffix: MusicMood.peaceOrWar(k.atWar), flags: .setSelectNation)
+        }
+        .confirmPopup(warConfirmText, isPresented: Binding(get: { warTarget != nil }, set: { if !$0 { warTarget = nil } })) {
+            Button(L("Cancel"), role: .cancel) {}
             Button(L("Declare war"), role: .destructive) {
                 if let t = warTarget {
                     controller.declareWar(on: t)
@@ -63,17 +75,17 @@ struct DiplomacyScreen: View {
             }
             // Unciv ConfirmPopup's own "Cancel" button: without it SwiftUI adds the system's, which the app's English-only
             // bundle never shows in the game's language
-            Button(L("Cancel"), role: .cancel) {}
         }
-        .confirmationDialog(protectPrompt.map { L($0.1 ? "Declare Protection of [\(controller.state.civ($0.0)?.nation ?? "?")]?" : "Revoke protection for [\(controller.state.civ($0.0)?.nation ?? "?")]?") } ?? "", isPresented: Binding(get: { protectPrompt != nil }, set: { if !$0 { protectPrompt = nil } }), titleVisibility: .visible) {
+        .confirmPopup(protectPrompt.map { L($0.1 ? "Declare Protection of [\(controller.state.civ($0.0)?.nation ?? "?")]?" : "Revoke protection for [\(controller.state.civ($0.0)?.nation ?? "?")]?") } ?? "", isPresented: Binding(get: { protectPrompt != nil }, set: { if !$0 { protectPrompt = nil } })) {
+            Button(L("Cancel"), role: .cancel) {}   // Unciv ConfirmPopup's "Cancel" (the system's stays in English)
             Button(L(protectPrompt?.1 == false ? "Revoke Protection" : "Pledge to protect")) { if let p = protectPrompt { if p.1 { controller.pledgeProtection(p.0) } else { controller.withdrawProtection(p.0) } }; protectPrompt = nil }
-            Button(L("Cancel"), role: .cancel) {}   // Unciv ConfirmPopup's "Cancel" (the system's stays in English)
         }
-        .confirmationDialog(L("Peace with [\(peaceTarget.flatMap { controller.state.civ($0)?.nation } ?? "?")]?"), isPresented: Binding(get: { peaceTarget != nil }, set: { if !$0 { peaceTarget = nil } }), titleVisibility: .visible) {
+        .confirmPopup(L("Peace with [\(peaceTarget.flatMap { controller.state.civ($0)?.nation } ?? "?")]?"), isPresented: Binding(get: { peaceTarget != nil }, set: { if !$0 { peaceTarget = nil } })) {
+            Button(L("Cancel"), role: .cancel) {}   // Unciv ConfirmPopup's "Cancel" (the system's stays in English)
             Button(L("Negotiate Peace")) { if let t = peaceTarget { controller.makePeace(with: t) }; peaceTarget = nil }
-            Button(L("Cancel"), role: .cancel) {}   // Unciv ConfirmPopup's "Cancel" (the system's stays in English)
         }
-        .confirmationDialog(L("Denounce [\(denounceTarget.flatMap { controller.state.civ($0)?.nation } ?? "?")]?"), isPresented: Binding(get: { denounceTarget != nil }, set: { if !$0 { denounceTarget = nil } }), titleVisibility: .visible) {
+        .confirmPopup(L("Denounce [\(denounceTarget.flatMap { controller.state.civ($0)?.nation } ?? "?")]?"), isPresented: Binding(get: { denounceTarget != nil }, set: { if !$0 { denounceTarget = nil } })) {
+            Button(L("Cancel"), role: .cancel) {}   // Unciv ConfirmPopup's "Cancel" (the system's stays in English)
             Button(L("Denounce ([30] turns)"), role: .destructive) {
                 if let t = denounceTarget {
                     controller.denounce(t)
@@ -82,7 +94,6 @@ struct DiplomacyScreen: View {
                 }
                 denounceTarget = nil
             }
-            Button(L("Cancel"), role: .cancel) {}   // Unciv ConfirmPopup's "Cancel" (the system's stays in English)
         }
         .screenShown("diplomacy")
     }
@@ -104,11 +115,11 @@ struct DiplomacyScreen: View {
                         } label: {
                             VStack(spacing: 4) {
                                 civIndicator(civ, s: s)
-                                Text(L(civ.nation)).font(Theme.small).lineLimit(2).multilineTextAlignment(.center)
+                                Text(verbatim: L(civ.nation)).font(Theme.small).lineLimit(2).multilineTextAlignment(.center)
                             }
                             .padding(6).frame(maxWidth: .infinity)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(selectedCivId == civ.id ? Theme.gold.opacity(0.22) : .clear))   // highlightCiv
-                        }.buttonStyle(.plain).id(civ.id)
+                            .background(Rectangle().fill(selectedCivId == civ.id ? Theme.gold.opacity(0.22) : .clear))   // highlightCiv: the plain DiplomacyScreen/SelectedCiv background, square corners, the row's full width (DiplomacyScreen.kt:76, 191-216)
+                        }.buttonStyle(.uncivPlain).id(civ.id)
                     }
                 }.padding(.horizontal, 6)
             }
@@ -212,7 +223,8 @@ struct DiplomacyScreen: View {
             if !war {
                 Button(L("Trade")) { controller.openTrade(with: civ.id) }.buttonStyle(ThemedButtonStyle(compact: true)).disabled(offTurn)
                 if !s.hasFlag(me.id, civ.id, "DeclarationOfFriendship") {
-                    Button(L("Offer Declaration of Friendship ([30] turns)")) { controller.declareFriendship(civ.id) }.buttonStyle(ThemedButtonStyle(compact: true))
+                    // Unciv 5.0.1 (f9c694b77) MajorCivDiplomacyTable: `([${viewingCiv.gameInfo.speed.dealDuration}] turns)`, it was "[30]"
+                    Button(L("Offer Declaration of Friendship ([\(s.speed.dealDuration)] turns)")) { controller.declareFriendship(civ.id) }.buttonStyle(ThemedButtonStyle(compact: true))
                         // Unciv: disabled once clicked and while the offer waits in otherCiv.popupAlerts (ours keeps an AI's as a pending offer)
                         .disabled(offTurn || s.civ(civ.id)?.popupAlerts.contains { $0.type == .DeclarationOfFriendship && $0.value == "\(me.id)" } == true
                                   || s.pendingOffers.contains { $0.from == me.id && $0.to == civ.id && $0.isFriendshipRequest })
@@ -224,12 +236,15 @@ struct DiplomacyScreen: View {
             } else if !relationsLocked {
                 // getNegotiatePeaceMajorCivButton: the trade table with a peace treaty on both sides, the offer button enabled
                 let declared = s.hasFlag(civ.id, me.id, "DeclaredWar")
-                Button(L("Negotiate Peace") + (declared ? "\n\(s.flag(civ.id, me.id, "DeclaredWar"))⏳" : "")) {
+                Button {
                     var seed = TradeOffer(id: -1, from: civ.id, to: me.id, turnCreated: s.turn)
                     seed.give.peace = true; seed.want.peace = true
                     controller.counterOfferSeed = seed
                     controller.openTrade(with: civ.id)
-                }.buttonStyle(ThemedButtonStyle(compact: true)).disabled(offTurn || declared)
+                } label: {
+                    // "Negotiate Peace" and, while the declaration stands, "\n" + turns + Fonts.turn (DiplomacyScreen.kt)
+                    InlineIcons.text(L("Negotiate Peace") + (declared ? "\n\(s.flag(civ.id, me.id, "DeclaredWar"))⏳" : ""), size: 12)
+                }.buttonStyle(ThemedButtonStyle(compact: true, multiline: true)).disabled(offTurn || declared)
             }
             Button(L("Demands")) { right = .demands }.buttonStyle(ThemedButtonStyle(compact: true)).disabled(offTurn)
             goToOnMapButton(civ, s: s)
@@ -292,19 +307,38 @@ struct DiplomacyScreen: View {
         }
     }
 
-    /// getDiplomacyModifiersTable: in the modifier map's own order (a Java HashMap of the names); the reason, then the rounded
-    /// value with its sign, green or red; attacked-protected-minor does not stack with destroyed-protected-minor
+    /// getDiplomacyModifiersTable: Unciv 4.22.15 (bebacfaca) sorts the modifier map's own order (a Java HashMap of the
+    /// names) by the size of the value, largest first (`sortedByDescending { abs(it.value) }`, a stable sort); the reason,
+    /// then the rounded value with its sign, coloured by ModifierColor (67e5baf3c, 9a4ed2578); attacked-protected-minor
+    /// does not stack with destroyed-protected-minor
     private func modifiersTable(_ civ: Civilization, s: GameState) -> some View {
         let me = s.player
         let mods = civ.opinions[me.id] ?? [:]
         let destroyed = mods[DiploModifier.DestroyedProtectedMinor.rawValue] != nil
-        let keys = javaHashMapOrder(Array(mods.keys).sorted()).filter { !($0 == DiploModifier.AttackedProtectedMinor.rawValue && destroyed) && DiploModifier(rawValue: $0) != nil }
-        return VStack(spacing: 2) {
+        let ordered = javaHashMapOrder(Array(mods.keys).sorted()).enumerated()
+            .sorted { a, b in
+                let x = abs(Float(mods[a.element] ?? 0)), y = abs(Float(mods[b.element] ?? 0))
+                return x != y ? x > y : a.offset < b.offset
+            }.map(\.element)
+        let keys = ordered.filter { !($0 == DiploModifier.AttackedProtectedMinor.rawValue && destroyed) && DiploModifier(rawValue: $0) != nil }
+        return VStack(spacing: 4) {   // `defaults().spaceBottom(4f)`
             ForEach(keys, id: \.self) { k in
                 let v = mods[k] ?? 0
-                Text(L("\(L(DiploModifier(rawValue: k)?.text ?? k)) \(v > 0 ? "+" : "")\(Stats.roundToInt(v))"))   // text.toLabel(color): the whole line through tr() again
-                    .font(Theme.small).foregroundStyle(v < 0 ? Color.red : Color.green)
+                let rounded = Stats.roundToInt(v)
+                Text(L("\(L(DiploModifier(rawValue: k)?.text ?? k)) \(v > 0 ? "+" : "")\(rounded)"))   // text.toLabel(color): the whole line through tr() again
+                    .font(Theme.small).foregroundStyle(Self.modifierColor(rounded))
             }
+        }
+    }
+    /// Unciv MajorCivDiplomacyTable.ModifierColor.getColor: the first band whose upper threshold the rounded value is at or
+    /// under - <= -26 very negative, <= -6 negative, <= 5 insignificant, <= 25 positive, above that very positive
+    static func modifierColor(_ value: Int) -> Color {
+        switch value {
+        case ...(-26): return Color(red: 1, green: 0.15, blue: 0.15)      // red-pink
+        case ...(-6): return Color(red: 1, green: 0.6, blue: 0)           // orange-yellow
+        case ...5: return Color(red: 0.75, green: 0.75, blue: 0.75)       // Color.LIGHT_GRAY
+        case ...25: return Color(red: 0, green: 0.75, blue: 0)            // darker green
+        default: return Color(red: 0.15, green: 1, blue: 0.15)            // lighter green
         }
     }
 
@@ -335,7 +369,7 @@ struct DiplomacyScreen: View {
     /// DiplomacyScreen.getDeclareWarButton: "Declare war (N⏳)" - `diplomacyManager.turnsToPeaceTreaty()` - and disabled while a peace treaty runs
     private func declareWarButton(_ civ: Civilization, s: GameState) -> some View {
         let treaty = s.turnsToPeaceTreaty(s.playerId, civ.id)
-        return Button(L("Declare war") + (treaty > 0 ? " (\(treaty)⏳)" : "")) { warTarget = civ.id }
+        return Button { warTarget = civ.id } label: { InlineIcons.text(L("Declare war") + (treaty > 0 ? " (\(treaty)⏳)" : ""), size: 12) }
             .buttonStyle(ThemedButtonStyle(destructive: true, compact: true)).disabled(offTurn || treaty > 0 || !s.canDeclareWar(s.playerId, on: civ.id))
     }
 
@@ -355,12 +389,14 @@ struct DiplomacyScreen: View {
         let s = controller.state, me = s.player
         var lines = [L("Declare war on [\(civ.nation)]?")]
         if s.hasFlag(t, me.id, "AgreedToNotAttackUs") { lines.append(L("This will break your promise to not attack them. Other leaders will view this unfavorably.")) }
-        let joining = (s.civ(t)?.defensivePacts ?? []).filter { $0 != me.id && !me.isAtWar(with: $0) }
-        for partner in joining.sorted() {
+        // Unciv walks otherCiv.diplomacy.values, then viewingCiv.diplomacy.values - their HashMap order (diplomacyOrder)
+        let theirPacts = Set(s.civ(t)?.defensivePacts ?? [])
+        let joining = s.diplomacyOrder(t).filter { theirPacts.contains($0) && $0 != me.id && !me.isAtWar(with: $0) }
+        for partner in joining {
             if me.metCivs.contains(partner) { lines.append(L("[\(s.civ(partner)?.nation ?? "?")] will also join them in the war")) }
             else { lines.append(L("[An unknown civilization] will also join them in the war")) }
         }
-        for partner in me.defensivePacts.sorted() where partner != t && !joining.contains(partner) {
+        for partner in s.diplomacyOrder(me.id) where me.defensivePacts.contains(partner) && partner != t && !joining.contains(partner) {
             lines.append(L("This will cancel your defensive pact with [\(s.civ(partner)?.nation ?? "?")]"))
         }
         return lines.joined(separator: "\n")
@@ -375,8 +411,11 @@ struct DiplomacyScreen: View {
         let level = s.relationshipLevel(cs.id, me.id)
         let ally = s.ally(of: cs.id)
         let gifted = s.cityStateResourcesForAlly(cs.id)
-        let giftedList = s.rs.resourceOrder.filter { gifted[$0] != nil && s.rs.resources[$0]?.resourceType != "Bonus" }
-        let protectors = s.majorCivs.filter { $0.isAlive && $0.protectedCityStates.contains(cs.id) }
+        // getCityStateResourcesForAlly: the ResourceSupplyList's order, city by city as each resource first appears
+        var giftedList: [String] = []
+        for e in s.cityStateResourceSupplyForAlly(cs.id).entries where gifted[e.resource] != nil && s.rs.resources[e.resource]?.resourceType != "Bonus" && !giftedList.contains(e.resource) { giftedList.append(e.resource) }
+        // getProtectorCivs: civInfo.diplomacy.values (diplomacyOrder), the undefeated protectors
+        let protectors = s.diplomacyOrder(cs.id).compactMap { s.civ($0) }.filter { $0.isMajor && $0.isAlive && $0.protectedCityStates.contains(cs.id) }
         let atWar = cs.isAtWar(with: me.id)
         let nextLevel = atWar ? "" : Int(inf) < 30 ? "Reach 30 for friendship." : ally == me.id ? "" : "Reach highest influence above 60 for alliance."
         let relation = s.relationshipIgnoreAfraid(cs.id, me.id)
@@ -398,10 +437,10 @@ struct DiplomacyScreen: View {
             Spacer().frame(height: 10)
             if let a = ally {
                 let name = (!me.metCivs.contains(a) && a != me.id) ? "Unknown civilization" : (s.civ(a)?.nation ?? "?")
-                Text(L("Ally: [\(name)] with [\(Int(s.influence(of: a, with: cs.id)))] Influence")).font(Theme.body)
+                InlineIcons.text(LI("Ally: [\(name)] with [\(Int(s.influence(of: a, with: cs.id)))] Influence"), size: 14).font(Theme.body)
             }
             if !protectors.isEmpty {
-                Text(L("Protected by") + ": " + protectors.map { (!me.metCivs.contains($0.id) && $0.id != me.id) ? L("Unknown civilization") : L($0.nation) }.joined(separator: ", "))
+                InlineIcons.text(L("Protected by") + ": " + protectors.map { (!me.metCivs.contains($0.id) && $0.id != me.id) ? L("Unknown civilization") : LI($0.nation) }.joined(separator: ", "), size: 14)
                     .font(Theme.body).multilineTextAlignment(.center)
             }
             relationshipLine(cs, s: s)
@@ -415,10 +454,13 @@ struct DiplomacyScreen: View {
             if let uu = cs.cityStateUniqueUnit, let ud = s.rs.units[uu] {
                 // requiredTechs joined with " and ", "is" or "are"
                 let techs = s.requiredTechs(requiredTech: ud.requiredTech, uniques: ud.uniqueObjects)
-                Text(L("[\(cs.nation)] is able to provide [\(uu)] once [\(techs.joined(separator: " and "))] [\(techs.count == 1 ? "is" : "are")] researched."))
+                InlineIcons.text(LI("[\(cs.nation)] is able to provide [\(uu)] once [\(techs.joined(separator: " and "))] [\(techs.count == 1 ? "is" : "are")] researched."), size: 14)
                     .font(Theme.body).multilineTextAlignment(.center)
             }
         }
+        // Unciv CityStateDiplomacyTable.getCityStateDiplomacyTableHeader runs updateAllyCivForCityState each time it is built,
+        // so an ally left stale by reduceInfluence (which, unlike setInfluence, does not update it) changes when the table is seen
+        .onAppear { controller.updateAllyCivForCityState(cs.id) }
     }
 
     /// addBonusLabels: the header green when that is our current level; each bonus green when it is and its conditionals apply
@@ -429,7 +471,7 @@ struct DiplomacyScreen: View {
             Text(L(header)).font(Theme.body).foregroundStyle(current == bonusLevel ? Color.green : Color.white)
             ForEach(shown, id: \.self) { b in
                 let applies = current == bonusLevel && s.conditionalsHold(Unique(b), GameState.UniqueContext(civId: s.playerId))
-                Text(L(b)).font(Theme.small).multilineTextAlignment(.center).foregroundStyle(applies ? Color.green : Color.gray)
+                InlineIcons.text(LI(b), size: 12).font(Theme.small).multilineTextAlignment(.center).foregroundStyle(applies ? Color.green : Color.gray)
             }
         }
     }
@@ -437,7 +479,9 @@ struct DiplomacyScreen: View {
     private func cityStateTable(_ cs: Civilization, s: GameState) -> some View {
         let me = s.player
         let war = me.isAtWar(with: cs.id)
-        let knownTargets = s.civs.filter { cs.metCivs.contains($0.id) && cs.unitsToKillForCiv[$0.id] != nil && $0.id != me.id }
+        // `otherCiv.getKnownCivs().filter { isWarWithMajorActive(it) && viewingCiv != it }`: diplomacy.values order, no
+        // defeated civ or spectator
+        let knownTargets = s.diplomacyOrder(cs.id).compactMap { s.civ($0) }.filter { !s.isDefeated($0) && !$0.isSpectator && cs.unitsToKillForCiv[$0.id] != nil && $0.id != me.id }
         return VStack(spacing: 8) {
             cityStateHeader(cs, s: s)
                 // Unciv getCityStateDiplomacyTable: `otherCiv.cityStateFunctions.updateAllyCivForCityState()` each time the
@@ -461,8 +505,8 @@ struct DiplomacyScreen: View {
                     // getNegotiatePeaceCityStateButton: disabled while at war with its ally or for the turns after the declaration
                     let declared = s.hasFlag(cs.id, me.id, "DeclaredWar")
                     let atWarWithAlly = s.ally(of: cs.id).map { me.metCivs.contains($0) && me.isAtWar(with: $0) } == true
-                    Button(L("Negotiate Peace") + (declared ? "\n\(s.flag(cs.id, me.id, "DeclaredWar"))⏳" : "")) { peaceTarget = cs.id }
-                        .buttonStyle(ThemedButtonStyle(compact: true)).disabled(offTurn || atWarWithAlly || declared)
+                    Button { peaceTarget = cs.id } label: { InlineIcons.text(L("Negotiate Peace") + (declared ? "\n\(s.flag(cs.id, me.id, "DeclaredWar"))⏳" : ""), size: 12) }
+                        .buttonStyle(ThemedButtonStyle(compact: true, multiline: true)).disabled(offTurn || atWarWithAlly || declared)
                 } else { declareWarButton(cs, s: s) }
             }
             goToOnMapButton(cs, s: s)
@@ -478,8 +522,8 @@ struct DiplomacyScreen: View {
                 Divider2()
                 // getWarWithMajorTable
                 VStack(spacing: 8) {
-                    Text(L("War against [\(target.nation)]")).font(Theme.heading(16))
-                    Text(L("We need you to help us defend against [\(target.nation)]. Killing [\(s.unitsToKill(cityState: cs.id, target: target.id))] of their military units would slow their offensive.")).font(Theme.body).multilineTextAlignment(.center)
+                    InlineIcons.text(LI("War against [\(target.nation)]"), size: 16).font(Theme.heading(16))
+                    InlineIcons.text(LI("We need you to help us defend against [\(target.nation)]. Killing [\(s.unitsToKill(cityState: cs.id, target: target.id))] of their military units would slow their offensive."), size: 14).font(Theme.body).multilineTextAlignment(.center)
                     Text(me.metCivs.contains(target.id) ? L("Currently you have killed [\(s.unitsKilledSoFar(cityState: cs.id, target: target.id, by: me.id))] of their military units.") : L("You need to find them first!")).font(Theme.body).multilineTextAlignment(.center)
                 }
             }
@@ -490,10 +534,10 @@ struct DiplomacyScreen: View {
     private func questTable(_ q: Quest, cs: Civilization, s: GameState) -> some View {
         let influence = s.questDef(q.name)?.influence ?? 0
         return VStack(spacing: 8) {
-            Text(influence > 0 ? L("[\(q.name)] (+[\(Int(influence))] influence)") : L(q.name)).font(Theme.heading(16))
-            Text(L(s.questText(q, cityState: cs))).font(Theme.body).multilineTextAlignment(.center)   // Unciv description.toLabel()
+            InlineIcons.text(influence > 0 ? LI("[\(q.name)] (+[\(Int(influence))] influence)") : LI(q.name), size: 16).font(Theme.heading(16))
+            InlineIcons.text(LI(s.questText(q, cityState: cs)), size: 14).font(Theme.body).multilineTextAlignment(.center)   // Unciv description.toLabel()
             if q.endTurn > 0 { Text(L("[\(max(0, q.endTurn - s.turn))] turns remaining")).font(Theme.body) }
-            if let standing = s.contestStandingText(q, cityState: cs) { Text(L(standing)).font(Theme.body) }
+            if let standing = s.contestStandingText(q, cityState: cs) { InlineIcons.text(LI(standing), size: 14).font(Theme.body) }
         }
         .contentShape(Rectangle())
         // onClickAction: GUI.resetToWorldScreen() - an overview under this screen is gone too - and
@@ -534,7 +578,7 @@ struct DiplomacyScreen: View {
         let me = s.player
         return VStack(spacing: 8) {
             ForEach(Array(s.giftableImprovementTiles(of: cs.id, by: me.id).enumerated()), id: \.offset) { _, t in
-                Button(L("Build [\(t.2)] on [\(t.1)] (200 Gold)")) { controller.giftImprovement(to: cs.id, at: t.0, improvement: t.2); right = .table }
+                Button { controller.giftImprovement(to: cs.id, at: t.0, improvement: t.2); right = .table } label: { InlineIcons.text(LI("Build [\(t.2)] on [\(t.1)] (200 Gold)"), size: 14) }
                     .buttonStyle(ThemedButtonStyle(compact: true)).disabled(me.gold < 200)
             }
             Button(L("Back")) { right = .table }.buttonStyle(ThemedButtonStyle(compact: true))
@@ -556,7 +600,9 @@ struct DiplomacyScreen: View {
             Text(L("At least 0 to take gold, at least 30 and size 4 city for worker")).font(Theme.small).multilineTextAlignment(.center)
             Divider2()
             Button(L("Take [\(s.goldGainedByTribute())] gold (-15 Influence)")) { controller.demandTribute(from: cs.id); right = .table }
-                .buttonStyle(ThemedButtonStyle(compact: true)).disabled(!s.canDemandTribute(from: me.id, cs.id))
+                // Unciv 5.0.1 (0b78aaeb3): `if (goldWillingness < 0) demandGoldButton.disable()` - the sum of the modifiers
+                // listed above (requireWholeList = true), the number the player reads at "Sum:"
+                .buttonStyle(ThemedButtonStyle(compact: true)).disabled(mods.reduce(0) { $0 + $1.1 } < 0)
             Button(L("Take worker (-50 Influence)")) { controller.demandWorker(from: cs.id); right = .table }
                 .buttonStyle(ThemedButtonStyle(compact: true)).disabled(!s.canDemandWorker(from: me.id, cs.id))
             Button(L("Back")) { right = .table }.buttonStyle(ThemedButtonStyle(compact: true))

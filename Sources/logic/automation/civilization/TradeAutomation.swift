@@ -92,13 +92,15 @@ extension GameState {
             guard tradeAndChangeState, tradeIsValid(o) else { continue }
             tradeLogicInit(civId, o.from)   // Unciv `TradeLogic(civInfo, otherCiv)`
             if tradeAcceptability(o, evaluator: civId) >= 0 {
+                // a request the shown game holds too: its offers are counted down in this copy (SharedTradeOffers)
+                if let shared = sharedTradeOffers, shared.requests.contains(o.id) { shared.acceptedRequests[o.id] = (civId, o.from, o.give.peace && o.want.peace) }
                 executeTrade(o)
-                notify(o.from, "[\(civ.nation)] has accepted your trade request", category: .Trade, icons: ["Trade", civ.nation])
+                notify(o.from, "[\(civ.nation)] has accepted your trade request", category: .Trade, icons: ["StatIcons/Acquire", civ.nation])
             } else if let counter = counteroffer(civId, for: o) {
-                notify(o.from, "[\(civ.nation)] has made a counteroffer to your trade request", category: .Trade, icons: ["Trade", civ.nation])   // Unciv: no action
+                notify(o.from, "[\(civ.nation)] has made a counteroffer to your trade request", category: .Trade, icons: ["StatIcons/Acquire", civ.nation])   // Unciv: no action
                 queueOffer(counter)
             } else {
-                notify(o.from, "[\(civ.nation)] has denied your trade request", category: .Trade, icons: [civ.nation, "Trade"])
+                notify(o.from, "[\(civ.nation)] has denied your trade request", category: .Trade, icons: [civ.nation, "StatIcons/Acquire"])
                 declineTradeRequest(o, decliner: civId)
             }
         }
@@ -183,7 +185,7 @@ extension GameState {
         // Embassy trade availability depends solely on our ability to trade it
         if canEstablishEmbassy(receiver, with: giver) { out.append(UncivTradeOfferItem(name: "Accept Embassy", type: .embassy, amount: 1, duration: -1)) }
         if g.isCityState || r.isCityState { return out }
-        func enablesOpenBorders(_ c: Civilization) -> Bool { c.techs.contains(where: { rs.techs[$0]?.uniqueObjects.contains(where: { $0.pattern == "Enables Open Borders agreements" }) == true }) }
+        func enablesOpenBorders(_ c: Civilization) -> Bool { civEnablesOpenBorders(c.id) }
         if advancedDiplomacyAllowed(giver, receiver) && !hasOpenBorders(receiver, in: giver) && enablesOpenBorders(g) && enablesOpenBorders(r) {
             out.append(UncivTradeOfferItem(name: "Open Borders", type: .agreement, amount: 1, duration: dealDuration))
         }
@@ -253,7 +255,7 @@ extension GameState {
         let inflation = goldInflation(civId)
         /// Unciv evaluateBuyCostWithInflation: gold and gold per turn as they are, the rest `(cost / inflation).toInt()`
         func buyCostWithInflation(_ item: UncivTradeOfferItem) -> Int {
-            let v = evaluateBuyCost(item.side, civId: civId, partner: other, offer: o)
+            let v = evaluateBuyCost(item.side, civId: civId, partner: other, offer: o.freshOffers)
             if item.type == .gold || item.type == .goldPerTurn { return v }
             return GameState.kotlinToInt(Double(v) / inflation)   // Kotlin Double.toInt(): truncating, saturating
         }
@@ -274,7 +276,7 @@ extension GameState {
             if value > 0 { potentialAsks.put(offer, value) }
         }
 
-        if GameState.evlogOn && ProcessInfo.processInfo.environment["CTRTRACE"] != nil {
+        if GameState.evlogOn && ProcEnv["CTRTRACE"] != nil {
             print("CTRE t=\(uncivTurns) \(me.nation)<-\(self.civ(other)?.nation ?? "?") delta=\(deltaInOurFavor) asks=[\(potentialAsks.ordered.map { "\($0.key.name)x\($0.key.amount)d\($0.key.duration)=\($0.value)" }.joined(separator: ", "))]")
         }
         while !potentialAsks.isEmpty && deltaInOurFavor < 0 {
@@ -335,7 +337,7 @@ extension GameState {
             for ourGold in ourGoldOffers where ourGold.amount > 0 {
                 if !hasType(o.give, ourGold.type) && !counterofferAsks.entries.contains(where: { $0.key.type == ourGold.type }) {
                     var one = ourGold; one.amount = 1
-                    let valueOfOne = evaluateSellCost(one.side, civId: civId, partner: other, offer: o)   // gold: evaluateSellCostWithInflation does not inflate
+                    let valueOfOne = evaluateSellCost(one.side, civId: civId, partner: other, offer: o.freshOffers)   // gold: evaluateSellCostWithInflation does not inflate
                     let amountToGive = min(deltaInOurFavor / valueOfOne, ourGold.amount)
                     deltaInOurFavor -= amountToGive * valueOfOne
                     if amountToGive > 0 { var gift = ourGold; gift.amount = amountToGive; counterofferGifts.append(gift) }
@@ -343,13 +345,15 @@ extension GameState {
             }
         }
 
-        if GameState.evlogOn && ProcessInfo.processInfo.environment["CTRTRACE"] != nil {
+        if GameState.evlogOn && ProcEnv["CTRTRACE"] != nil {
             print("CTRE2 t=\(uncivTurns) \(me.nation) final=[\(counterofferAsks.ordered.map { "\($0.key.name)x\($0.key.amount)" }.joined(separator: ", "))]")
         }
         // Trades reversed, because when *they* get it then the 'ouroffers' become 'theiroffers'
         var counter = TradeOffer(id: newId(), from: civId, to: other, turnCreated: turn)
         counter.give = o.want; counter.want = o.give
         counter.evTailGive = o.evTailWant; counter.evTailWant = o.evTailGive   // reverse() keeps each list's order
+        // reverse()'s copies keep each offer's duration (TradeOffer.copy())
+        for (k, n) in o.shortened { counter.shortened[k.hasPrefix("give:") ? "want:" + k.dropFirst(5) : "give:" + k.dropFirst(5)] = n }
         for ask in counterofferAsks.ordered {
             if !evOfferNames(counter.want, other: counter.give).contains(ask.key.name) { counter.evTailWant.append(ask.key.name) }   // TradeOffersList.add: a new entry goes last
             counter.want = counter.want.merged(with: ask.key.side)

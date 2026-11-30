@@ -25,7 +25,7 @@ extension GameState {
             let p = uncivPosition(HexCoord(a, b)); return ("\(p.x)", "\(p.y)")
         }
         // Unciv SpreadReligion.getAssignedQuestData: data1 = the religion's display name ("For display"), data2 = its name
-        // ("To check completion"); ours keeps the name (the state dump's CS line, a test game, turn 33)
+        // ("To check completion"); ours keeps the name (SX dump's CS line, scen2 occ turn 33)
         if q.name == "Spread Religion", let name = q.target {
             return (civs.first { $0.religionName == name }?.religionDisplayName ?? name, name)
         }

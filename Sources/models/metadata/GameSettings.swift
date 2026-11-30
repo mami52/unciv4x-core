@@ -17,7 +17,7 @@ enum UserSettings {
         pinLock.lock(); let p = pinned[key]; pinLock.unlock()
         return p ?? d.object(forKey: "epochs.\(key)") as? Bool ?? def
     }
-    private static func set(_ key: String, _ v: Any?) { d.set(v, forKey: "epochs.\(key)") }
+    private static func set(_ key: String, _ v: Any?) { SettingsStore.set(v, forKey: "epochs.\(key)") }   // in memory during an online self-test
     static var checkForDueUnits: Bool { get { bool("checkForDueUnits", true) } set { set("checkForDueUnits", newValue) } }
     static var checkForDueUnitsCycles: Bool { get { bool("checkForDueUnitsCycles", false) } set { set("checkForDueUnitsCycles", newValue) } }
     static var autoUnitCycle: Bool { get { bool("autoUnitCycle", true) } set { set("autoUnitCycle", newValue) } }
@@ -27,7 +27,20 @@ enum UserSettings {
     static var automatedWorkersReplaceImprovements: Bool { get { bool("automatedWorkersReplaceImprovements", true) } set { set("automatedWorkersReplaceImprovements", newValue) } }
     static var automatedUnitsMoveOnTurnStart: Bool { get { bool("automatedUnitsMoveOnTurnStart", false) } set { set("automatedUnitsMoveOnTurnStart", newValue) } }
     static var automatedUnitsCanUpgrade: Bool { get { bool("automatedUnitsCanUpgrade", false) } set { set("automatedUnitsCanUpgrade", newValue) } }
-    static var automatedUnitsChoosePromotions: Bool { get { bool("autoPromote", false) } set { set("autoPromote", newValue) } }
+    /// Unciv 4.22.16 GameSettings.automaticPromotions, an AutomaticPromotions (ForAllUnits, ForAutomatedUnits, Off; GameSettings.kt:60-65).
+    /// GameSettingsMigrations.migrateAutomaticPromotions: the old automatedUnitsChoosePromotions checkbox ("autoPromote") left on
+    /// becomes ForAutomatedUnits, and the old flag is cleared.
+    static var automaticPromotions: String {
+        get {
+            if d.object(forKey: "epochs.autoPromote") as? Bool == true { set("autoPromote", false); set("automaticPromotions", "ForAutomatedUnits") }
+            return d.string(forKey: "epochs.automaticPromotions") ?? "Off"
+        }
+        set { set("automaticPromotions", newValue) }
+    }
+    static let automaticPromotionsOptions = ["ForAllUnits", "ForAutomatedUnits", "Off"]
+    /// AutomaticPromotions' labels (`label.tr()`) - Off's was "Disabled" from 4.22.17 (97d25ef37) and is "Off" again
+    /// since Unciv 5.0.1 (d162455bc), which gave "Off" its own key in the translation template
+    static let automaticPromotionsLabels = ["ForAllUnits": "For all units", "ForAutomatedUnits": "For automated units", "Off": "Off"]
     static var citiesAutoBombardAtEndOfTurn: Bool { get { bool("citiesAutoBombardAtEndOfTurn", false) } set { set("citiesAutoBombardAtEndOfTurn", newValue) } }
     /// Unciv GameSettings.autoAssignSpecialistsInNewCities (read by City.resetSpecialistsControl)
     static var autoAssignSpecialistsInNewCities: Bool { get { bool("autoAssignSpecialistsInNewCities", true) } set { set("autoAssignSpecialistsInNewCities", newValue) } }
@@ -42,25 +55,50 @@ enum UserSettings {
     static var mapPanningSpeed: Double { get { d.object(forKey: "epochs.mapPanningSpeed") as? Double ?? 6 } set { set("mapPanningSpeed", newValue) } }
     static var animateUnitActionsMenu: Bool { get { bool("animateUnitActionsMenu", false) } set { set("animateUnitActionsMenu", newValue) } }
     static var animateUnitMovementButton: Bool { get { bool("animateUnitMovementButton", false) } set { set("animateUnitMovementButton", newValue) } }
-    static var showLongPressIndicators: Bool { get { bool("showLongPressIndicators", false) } set { set("showLongPressIndicators", newValue) } }
+    /// Unciv GameSettings.showLongPressIndicators, a LongPressIndicatorSetting (Default, Off, On, Debug; GameSettings.kt:59-68).
+    /// An older Bool under the same key reads as On / Off.
+    static var longPressIndicatorSetting: String {
+        get { if let v = d.object(forKey: "epochs.showLongPressIndicators") { return (v as? String) ?? ((v as? Bool) == true ? "On" : "Off") }; return "Default" }
+        set { set("showLongPressIndicators", newValue) }
+    }
+    static let longPressIndicatorSettings = ["Default", "Off", "On", "Debug"]
+    /// DisplayTab's checkbox: LongPressIndicatorSetting.toBoolean() - On, or Default on Desktop only (`of(bool)` = On / Off)
+    static var showLongPressIndicators: Bool { get { longPressIndicatorSetting == "On" } set { longPressIndicatorSetting = newValue ? "On" : "Off" } }
+    /// AnimatedMenuPopup.Helpers.addIndicator: every setting but Off draws the indicator, on a touch device (Android) the
+    /// permanent one (addIndicatorAndroid) - Default included, though the checkbox shows it unchecked there
+    static var longPressIndicatorsShown: Bool { longPressIndicatorSetting != "Off" }
     /// Unciv AdvancedTab "Long press delay" (ms; Unciv GameSettings.longPressDelay = 1.1s).
     static var longPressDelay: Int { get { d.object(forKey: "epochs.longPressDelay") as? Int ?? 1100 } set { set("longPressDelay", newValue) } }
     static var longPressSeconds: Double { Double(longPressDelay) / 1000 }
     static var showPixelImprovements: Bool { get { bool("showPixelImprovements", true) } set { set("showPixelImprovements", newValue) } }
     /// Epochs' own sharp map art (HDTiles) instead of the FantasyHex pixel art
     static var hdMapArt: Bool { get { bool("hdMapArt", true) } set { set("hdMapArt", newValue) } }
+    /// Epochs' painted 2.5D map art (Art/Tiles25D): always on - the map has no flat 2D look of its own any more. A mod's own
+    /// tile set still draws in 2D (Art.p25 needs the default set).
+    static let map25D = true
     static var civilopediaUnitArtSize: Double { get { d.object(forKey: "epochs.civilopediaUnitArtSize") as? Double ?? 0 } set { set("civilopediaUnitArtSize", newValue) } }
     static var maxWorldZoomOut: Double { get { d.object(forKey: "epochs.maxWorldZoomOut") as? Double ?? 2 } set { set("maxWorldZoomOut", newValue) } }
     static var fontSizeMultiplier: Double { get { d.object(forKey: "epochs.fontSizeMultiplier") as? Double ?? 1 } set { set("fontSizeMultiplier", newValue); Theme.recomputeScale() } }
     /// Unciv GameSettings.screenSize: which virtual canvas the UI is laid out on. Default Small, as in Unciv.
     /// Unciv defaults every device to Small, which on a tablet works out to a 2.1x UI - its own menus scroll,
     /// so nothing is lost, but ours would push a button off the edge. A tablet starts on Huge (1.27x on an
-    /// iPad Pro 11) instead: comfortable targets, more map, and the player can pick any of the eight.
+    /// iPad Pro 11) instead: comfortable targets, more map, and the player can pick any of the eight. Decided by the window
+    /// (Theme.isLargeWindow), so a foldable's open inner display starts on Huge and its outer one on Small.
     static var screenSize: String {
-        get { d.string(forKey: "epochs.screenSize") ?? (UIDevice.current.userInterfaceIdiom == .pad ? "Huge" : "Small") }
+        get { screenSize(forWindowShortSide: Theme.screenShortSide) }
         set { set("screenSize", newValue); Theme.recomputeScale() }
     }
-    static var fontFamily: String { get { d.string(forKey: "epochs.fontFamily") ?? "" } set { set("fontFamily", newValue); Theme.fontFamily = newValue } }
+    /// The setting for a window whose short side is `side` points: the player's choice, else the default for that window
+    static func screenSize(forWindowShortSide side: CGFloat) -> String {
+        // every iPhone's window is at most 440 points high (landscape): Small, as before; the folded outer display of a foldable
+        // (466) is taller than any of them and narrower (about 3:2), so Medium keeps its UI at a phone's point size with room
+        // for the side columns; a tablet's window and the open inner display Huge
+        d.string(forKey: "epochs.screenSize") ?? (side >= Theme.largeWindowShortSide ? "Huge" : side > 450 ? "Medium" : "Small")
+    }
+    /// Unciv GameSettings.fontFamilyData: its invariantName here, "" the default font; a mod's font file - its filePath -
+    /// in fontFamilyFile (relative to the mods folder), "" for any other font
+    static var fontFamily: String { get { d.string(forKey: "epochs.fontFamily") ?? "" } set { set("fontFamily", newValue); Theme.fontFamily = Theme.chosenFontFamily() } }
+    static var fontFamilyFile: String { get { d.string(forKey: "epochs.fontFamilyFile") ?? "" } set { set("fontFamilyFile", newValue); Theme.fontFamily = Theme.chosenFontFamily() } }
     static var enlargeSelectedNotifications: Bool { get { bool("enlargeSelectedNotifications", true) } set { set("enlargeSelectedNotifications", newValue) } }
     static var useDisplayCutout: Bool { get { bool("useDisplayCutout", false) } set { set("useDisplayCutout", newValue) } }
     static var hideSystemBars: Bool { get { bool("hideSystemBars", true) } set { set("hideSystemBars", newValue) } }
@@ -83,9 +121,9 @@ enum UserSettings {
     static var showSmallUnitButton: Bool { get { d.object(forKey: "epochs.showSmallUnitButton") as? Bool ?? true } set { set("showSmallUnitButton", newValue) } }
     static var showSettlersSuggestedCityLocations: Bool { get { d.object(forKey: "epochs.suggestCityLocations") as? Bool ?? true } set { set("suggestCityLocations", newValue) } }
     static var useCirclesToIndicateMovableTiles: Bool { get { d.object(forKey: "epochs.circlesMovable") as? Bool ?? false } set { set("circlesMovable", newValue) } }
-    static var unitIconOpacity: Double { get { d.object(forKey: "epochs.unitIconOpacity") as? Double ?? 1.0 } set { d.set(newValue, forKey: "epochs.unitIconOpacity") } }
+    static var unitIconOpacity: Double { get { d.object(forKey: "epochs.unitIconOpacity") as? Double ?? 1.0 } set { SettingsStore.set(newValue, forKey: "epochs.unitIconOpacity") } }
     /// Unciv NotificationsScroll.UserSetting: Disabled / Hidden / Visible / Permanent.
-    static var notificationScroll: String { get { d.string(forKey: "epochs.notificationScroll") ?? "Visible" } set { d.set(newValue, forKey: "epochs.notificationScroll") } }
+    static var notificationScroll: String { get { d.string(forKey: "epochs.notificationScroll") ?? "Visible" } set { SettingsStore.set(newValue, forKey: "epochs.notificationScroll") } }
     static var neverCloseByTapOutside: Bool { get { d.object(forKey: "epochs.neverCloseByTapOutside") as? Bool ?? false } set { set("neverCloseByTapOutside", newValue) } }
     static var autoBuildRoads: Bool { get { d.object(forKey: "epochs.autoBuildRoads") as? Bool ?? true } set { set("autoBuildRoads", newValue) } }
     static var automatedWorkersRemoveVegetation: Bool { get { d.object(forKey: "epochs.workersRemoveVegetation") as? Bool ?? true } set { set("workersRemoveVegetation", newValue) } }
@@ -102,8 +140,8 @@ enum UserSettings {
     /// Unciv GameSettings.continuousRendering: fireworks over celebrating cities.
     static var continuousRendering: Bool { get { d.object(forKey: "epochs.continuousRendering") as? Bool ?? false } set { set("continuousRendering", newValue) } }
     /// Unciv GameSettings.visualMods: mods whose music/sounds stay active in every game ("Permanent audiovisual mod").
-    static var visualMods: [String] { get { d.stringArray(forKey: "epochs.visualMods") ?? [] } set { d.set(newValue, forKey: "epochs.visualMods") } }
-    static var consoleCommandHistory: [String] { get { d.stringArray(forKey: "epochs.consoleHistory") ?? [] } set { d.set(Array(newValue.suffix(42)), forKey: "epochs.consoleHistory") } }
+    static var visualMods: [String] { get { d.stringArray(forKey: "epochs.visualMods") ?? [] } set { SettingsStore.set(newValue, forKey: "epochs.visualMods") } }
+    static var consoleCommandHistory: [String] { get { d.stringArray(forKey: "epochs.consoleHistory") ?? [] } set { SettingsStore.set(Array(newValue.suffix(42)), forKey: "epochs.consoleHistory") } }
     static var notificationsByCategory: Bool { get { d.object(forKey: "epochs.notificationsByCategory") as? Bool ?? false } set { set("notificationsByCategory", newValue) } }
     static var showTileYields: Bool { get { bool("showTileYields", false) } set { set("showTileYields", newValue) } }
     static var showAutosaves: Bool { get { bool("showAutosaves", false) } set { set("showAutosaves", newValue) } }
@@ -111,6 +149,20 @@ enum UserSettings {
     static var turnsBetweenAutosaves: Int { get { d.object(forKey: "epochs.turnsBetweenAutosaves") as? Int ?? 1 } set { set("turnsBetweenAutosaves", newValue) } }
     /// Unciv OverviewPersistableData.last: the empire overview reopens on the page last used.
     static var overviewLastPage: String { get { d.string(forKey: "epochs.overviewLastPage") ?? "Cities" } set { set("overviewLastPage", newValue) } }
+    /// Unciv OverviewPersistableData's pages written with the settings (their isEmpty() false): CityTabPersistableData and
+    /// UnitTabPersistableData (SortableGrid.ISortState: the column, here its header, and the direction - "" is None),
+    /// DiplomacyTabPersistableData (showDiagram, includeCityStates) and ResourcesTabPersistableData (vertical)
+    /// (OverviewPersistableData.kt, GameSettings.overview). The Notifications and Religion pages keep theirs only while
+    /// the app runs (their isEmpty() is the base class's `true`, so write() skips them).
+    static var overviewCitySort: (column: String, descending: Bool) { get { sortState("overviewCitySort") } set { set("overviewCitySort", [newValue.column, newValue.descending ? "Descending" : "Ascending"]) } }
+    static var overviewUnitSort: (column: String, descending: Bool) { get { sortState("overviewUnitSort") } set { set("overviewUnitSort", [newValue.column, newValue.descending ? "Descending" : "Ascending"]) } }
+    private static func sortState(_ key: String) -> (column: String, descending: Bool) {
+        guard let a = d.stringArray(forKey: "epochs." + key), a.count == 2 else { return ("", false) }
+        return (a[0], a[1] == "Descending")
+    }
+    static var overviewShowDiagram: Bool { get { bool("overviewShowDiagram", false) } set { set("overviewShowDiagram", newValue) } }
+    static var overviewIncludeCityStates: Bool { get { bool("overviewIncludeCityStates", false) } set { set("overviewIncludeCityStates", newValue) } }
+    static var overviewResourcesVertical: Bool { get { bool("overviewResourcesVertical", false) } set { set("overviewResourcesVertical", newValue) } }
     /// Unciv CivilopediaScreen.lastCategory: the pedia reopens on the category last used.
     static var civilopediaLastCategory: String { get { d.string(forKey: "epochs.pediaLastCategory") ?? "Units" } set { set("pediaLastCategory", newValue) } }
     /// Unciv GameSettings.nationPickerListMode: the nation picker as a list or as a grid of icons.

@@ -10,7 +10,8 @@ extension GameController {
     func startEscort() { guard !isProcessing, let u = selectedUnit else { return }; state.startEscorting(unitId: u.id); refresh(full: false) }
     func stopEscort() { guard !isProcessing, let u = selectedUnit else { return }; state.stopEscorting(unitId: u.id); refresh(full: false) }
     // Guard
-    func guardSelected() { guard !isProcessing, let u = selectedUnit else { return }; Audio.shared.play("fortify"); state.setOrder(unitId: u.id, .guardPost); refresh() }
+    // Unciv getGuardActions: silent - the button plays its sound (UnitPanel.sound("Guard"))
+    func guardSelected() { guard !isProcessing, let u = selectedUnit else { return }; state.setOrder(unitId: u.id, .guardPost); refresh() }
     // Repair (Unciv getRepairAction: `tile.queueImprovement(Constants.repair, turnsToBuild); unit.action = null`)
     func repairSelected() { guard !isProcessing, let u = selectedUnit else { return }; state.queueRepair(u.id); refresh() }
     // Stop movement / exploration / automation / escort (Unciv sets unit.action = null)
@@ -30,14 +31,15 @@ extension GameController {
     func transformSelected(to name: String) { guard !isProcessing, let u = selectedUnit else { return }; state.transform(unitId: u.id, to: name); refresh(full: false) }
     // Hurry policy
     // Connect road: pick a target tile, then the worker walks the road path building as it goes.
-    func connectRoad(to target: HexCoord) {
-        guard !isProcessing, let u = selectedUnit, u.def.isWorker else { return }
+    /// `unit`: the worker whose Connect road button was pressed (ConnectRoadOverlayButtonData.unitView), the selected unit by default
+    func connectRoad(to target: HexCoord, unit: Unit? = nil) {
+        guard !isProcessing, let u = unit ?? selectedUnit, state.canConnectRoad(u) else { return }
         state.setOrder(unitId: u.id, .connectRoad(target))
-        // OverlayButtonData.connectRoadToTargetTile: `automatedRoadConnectionPath = null; action = ConnectRoad; automated = true`,
+        // OverlayButtonData.connectRoadToTargetTile: `action = ConnectRoad; automated = true` (4.22.18 dropped the stored path),
         // then `UnitAutomation.automateUnitMoves(selectedUnit)` (the heal and run-away checks before the road step)
         if let i = state.unitIndex(u.id) { state.units[i].roadConnectionPath = [] }
         state.setAutomated(unitId: u.id)
-        state.automateUnitMoves(u.id)
+        state.withFreshAutomationCache { state.automateUnitMoves(u.id) }   // automateUnitMoves(view): a new AutomationCache
         refresh()
     }
 
@@ -95,10 +97,11 @@ extension GameController {
     // MARK: city screen extras (Unciv CitizenManagementTable / ConstructionInfoTable)
     func setCityFocus(_ name: String) { guard isMyTurn, let c = selectedCity, c.civId == state.playerId, !c.isPuppet else { return }; state.setCityFocus(cityId: c.id, name); refresh(full: false) }
     /// Unciv CityScreenTileTable.TileBuyMenu.buyRing: every tile of the ring until one cannot be bought, then Stat.Gold.purchaseSound
-    func buyTilesInRing(_ ring: Int) { guard isMyTurn, let c = selectedCity, c.civId == state.playerId else { return }; state.buyTilesInRing(cityId: c.id, ring: ring); Audio.shared.play("coin"); refresh() }
+    func buyTilesInRing(_ ring: Int) { guard isMyTurn, let c = selectedCity, c.civId == state.playerId else { return }; state.buyTilesInRing(cityId: c.id, ring: ring); Audio.shared.playBesideButton("coin"); cityTile = nil; refresh() }   // buyRing: replaceCurrentScreen { CityScreen(cityView) } - nothing selected (CityScreenTileTable.kt:153-160)
     /// Unciv City.reassignPopulation(resetLocked = true): worked and locked tiles are dropped and everyone is
     /// reassigned, but a hand-placed specialist layout is left alone - the flag itself is never cleared.
-    func resetCitizens() { guard isMyTurn, let c = selectedCity, c.civId == state.playerId, !c.isPuppet, let ci = state.cityIndex(c.id) else { return }; state.cities[ci].lockedTiles = []; state.assignWorkers(cityId: c.id, resetLocked: true, why: "GameController+Actions:5349"); refresh(full: false) }
+    /// The old locked set is left as it stands (`lockedTiles = hashSetOf()`, City.kt:464) for an undo checkpoint sharing it.
+    func resetCitizens() { guard isMyTurn, let c = selectedCity, c.civId == state.playerId, !c.isPuppet else { return }; state.assignWorkers(cityId: c.id, resetLocked: true, why: "GameController+Actions:5349"); refresh(full: false) }
     func toggleAvoidGrowth() { guard isMyTurn, let c = selectedCity, c.civId == state.playerId, !c.isPuppet else { return }; state.setAvoidGrowth(cityId: c.id, !c.avoidGrowth); refresh(full: false) }
     func sellBuilding(_ name: String) { guard isMyTurn, let c = selectedCity, c.civId == state.playerId, state.canSellBuilding(c, name) else { return }; state.sellBuilding(cityId: c.id, name); refresh(full: false) }   // the Coin sound belongs to the Sell button
 
@@ -115,7 +118,9 @@ extension GameController {
     // MARK: rename (Unciv CityRenamePopup / UnitRenamePopup)
     func renameCity(_ name: String) { guard isMyTurn, let c = selectedCity, c.civId == state.playerId, let ci = state.cityIndex(c.id), !name.isEmpty else { return }; state.cities[ci].name = name; refresh() }
     /// Unciv UnitRenamePopup: the unit it was opened for - the selected one, or the overview's row (`unitId`)
-    func renameUnit(_ name: String, unitId: Int? = nil) { guard !isProcessing, let u = unitId.flatMap({ state.unit($0) }) ?? selectedUnit, let ui = state.unitIndex(u.id) else { return }; state.units[ui].customName = (name.isEmpty || name == u.name) ? nil : name; refresh(full: false) }
+    /// Unciv 4.22.3 UnitRenamePopup (c0799d47a): any text is accepted; an empty one OR the base unit's translated name
+    /// (`baseUnit.name.tr(hideIcons = true)`) clears instanceName, so the unit goes back to its base name
+    func renameUnit(_ name: String, unitId: Int? = nil) { guard !isProcessing, let u = unitId.flatMap({ state.unit($0) }) ?? selectedUnit, let ui = state.unitIndex(u.id) else { return }; state.units[ui].customName = (name.isEmpty || name == L(u.name)) ? nil : name; refresh(full: false) }
 
     // MARK: battle table / city screen parts
     /// Unciv BattleTable.attack: air sweeps, air strikes and nukes fire from here too; the table stays while the attacker can still attack.
@@ -151,10 +156,9 @@ extension GameController {
     }
     /// Unciv CityScreen.page: cycle through our cities with the arrows.
     func cycleCity(_ delta: Int) {
-        // Unciv CityView.getViewableCities: casusla bakilan bir sehirdeysek, casusu kurulu sehirler arasinda geziyoruz
-        let cur0 = selectedCityId.flatMap { state.city($0) }
-        let mine: [City] = (cur0?.civId ?? state.playerId) == state.playerId ? state.cities(of: state.playerId)
-            : state.cities.filter { c in c.civId != state.playerId && state.player.spies.contains { $0.cityId == c.id && $0.alive && GameState.spySetUpActions.contains($0.action) } }
+        // Unciv CityView.getViewableCities: in a city viewed through a spy, we walk through the cities with a spy of ours installed
+        guard let cur0 = selectedCityId.flatMap({ state.city($0) }) else { return }
+        let mine = state.viewableCities(viewerId: state.playerId, from: cur0)
         guard let cur = selectedCityId, let i = mine.firstIndex(where: { $0.id == cur }), mine.count > 1 else { return }
         selectedCityId = mine[(i + delta + mine.count) % mine.count].id
         cityTile = nil

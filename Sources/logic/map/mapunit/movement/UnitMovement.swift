@@ -4,13 +4,16 @@
 
 import Foundation
 
-/// Unciv PathfindingCache: the last shortest path this unit computed, trusted for as long as the unit has neither
-/// moved nor spent movement since the cache was last cleared - even if the world around it changed.
+/// Unciv PathfindingCache: the last shortest path this unit computed, and (4.22.18) its default getDistanceToTiles,
+/// trusted for as long as the unit has neither moved nor spent movement since the cache was last cleared - even if
+/// the world around it changed.
 struct UnitPathfindingCache {
     var movement: Float = -1
     var tile: HexCoord? = nil
     var destination: HexCoord? = nil
     var path: [HexCoord] = []
+    /// Unciv PathfindingCache.distanceToTilesCache (4.22.18, bcded897d)
+    var distanceToTiles: GameState.TurnPaths? = nil
 }
 
 extension GameState {
@@ -102,17 +105,23 @@ extension GameState {
         return paths
     }
 
-    /// Unciv UnitMovement.getDistanceToTiles
+    /// Unciv UnitMovement.getDistanceToTiles. Unciv 4.22.18 (bcded897d): "Only the default call is cacheable" - with
+    /// zone of control and the escort considered, an AI unit's result is kept in its PathfindingCache
+    /// (getDistanceToTilesCache / setDistanceToTilesCache: never for a human civ, only while the cache is valid) and
+    /// handed back until the unit moves, spends movement or has the cache cleared - units moving around it,
+    /// roads built or wars declared in between do not refresh it.
     func turnPaths(_ unit: Unit, considerZOC: Bool = true, includeEscort: Bool = true) -> TurnPaths {
+        let isDefaultCall = considerZOC && includeEscort
+        let cacheable = isDefaultCall && civ(unit.civId)?.isPlayer != true
+        if cacheable && pathfindingCacheIsValid(unit), let cached = pathfindingCache[unit.id]?.distanceToTiles { return cached }
         var caches = MoveCaches()
-        return movementToTiles(unit, moveContext(for: unit), at: unit.coord, movement: unit.movementLeft, considerZOC: considerZOC, includeEscort: includeEscort, caches: &caches)
+        let paths = movementToTiles(unit, moveContext(for: unit), at: unit.coord, movement: unit.movementLeft, considerZOC: considerZOC, includeEscort: includeEscort, caches: &caches)
+        if cacheable && pathfindingCacheIsValid(unit) { pathfindingCache[unit.id]?.distanceToTiles = paths }
+        return paths
     }
 
-    /// Unciv Civilization.passThroughImpassableUnlocked
-    func passThroughImpassableUnlocked(_ civId: Int) -> Bool {
-        guard let c = civ(civId) else { return false }
-        return civUniques(civId).contains { $0.pattern == "Land units may cross [] tiles after the first [] is earned" && c.everEarnedUnits.contains($0.param(1)) }
-    }
+    /// Unciv Civilization.passThroughImpassableUnlocked: `passableImpassables.isNotEmpty()` (Civilization.kt:997, UnitManager.kt:134)
+    func passThroughImpassableUnlocked(_ civId: Int) -> Bool { !(civ(civId)?.passableImpassables.isEmpty ?? true) }
 
     /// Unciv UnitMovement.getShortestPath: the tile the unit stands on at the end of each turn, the destination last; empty when there is no way
     func shortestPath(_ unit: Unit, to destination: HexCoord, avoidDamagingTerrain: Bool = false) -> [HexCoord] {
@@ -320,7 +329,7 @@ extension GameState {
         if enemyInWalkingDistance {
             if let i = unitIndex(unitId) { units[i].order = .none }
             // `if (!(isExploring() || isAutomated())) return` - an automated unit goes on to its automation
-            if let v = unit(unitId), v.isAutomated { automateUnitMoves(unitId) }
+            if let v = unit(unitId), v.isAutomated { withFreshAutomationCache { automateUnitMoves(unitId) } }   // MapUnit.doAction: a new AutomationCache
             return
         }
         let canReach = unitCannotMove(u) ? destination == u.coord : !shortestPath(u, to: destination).isEmpty
@@ -358,11 +367,15 @@ extension GameState {
             return
         }
         let ctx = moveContext(for: u)
+        // Unciv 5.0.1 (1d010a724): `val payloadUnits = snapshotTransportedPassengers()` - "snapshot before leaving the
+        // origin. MapUnit.canTransport is destination-dependent and rejects a full carrier's existing passengers, so it
+        // must not decide who travels." Every canMoveTo of this move counts that payload at the tile asked about.
+        let payloadUnits = snapshotTransportedPassengers(u)
         let dist = turnPaths(u, considerZOC: considerZOC)
         guard dist.contains(destination) else { return }
         var movableTiles: [HexCoord] = []
         for t in dist.path(to: destination) { guard canPassThrough(u, t) else { break }; movableTiles.append(t) }
-        guard let lastReachable = movableTiles.last(where: { canMoveTo(u, $0) }) else { return }
+        guard let lastReachable = movableTiles.last(where: { canMoveTo(u, $0, carriedPayload: payloadUnits) }) else { return }
         let pathToLastReachable = dist.path(to: lastReachable)
         guard let i0 = unitIndex(unitId) else { return }
         units[i0].mostRecentMoveType = "UnitMoved"
@@ -373,11 +386,14 @@ extension GameState {
         var needToFindNewRoute = false
         var previous = origin
         var passingMovementSpent = 0.0   // Movement points spent since the last tile we could end our turn on
+        var lastReachedEnterableTile = origin   // Unciv: "In case something goes wrong, cache the last tile we were able to end on"
+        // (4.22.18 kept the carrier "as last seen" here for canTransport below; 5.0.1 no longer asks it)
         for tile in pathToLastReachable {
             guard let cur = unit(unitId) else { break }
             if !canPassThrough(cur, tile) { needToFindNewRoute = true; break }   // something made our path invalid
             if !settings.godMode { passingMovementSpent = Stats.f32(passingMovementSpent + Stats.f32(movementCost(cur, ctx, from: previous, to: tile))) }
-            if canMoveTo(cur, tile, assumeCanPassThrough: true) {
+            if canMoveTo(cur, tile, assumeCanPassThrough: true, carriedPayload: payloadUnits) {
+                lastReachedEnterableTile = tile
                 useMovementPoints(unitId, passingMovementSpent)
                 if let i = unitIndex(unitId) { let evFrom = units[i].coord; units[i].coord = tile; if GameState.evlogOn { evUnitMove(unitId, from: evFrom) } }   // EVLOG: UNIT_MOVE, one putInTile per step
                 moveThroughTile(unitId, tile)
@@ -399,9 +415,13 @@ extension GameState {
         // walks the WHOLE pathToLastReachableTile up to finalTileReached - the pass-through tiles too, where the carrier
         // itself never ran moveThroughTile - and then putInTile(finalTileReached) runs moveThroughTile once more. A carrier
         // that got nowhere still walks its payload down the path (the loop never meets finalTileReached) and back.
-        if carryPayload, let carrier = unit(unitId) {
-            let final = carrier.coord   // finalTileReached
-            let payload = units(at: origin).filter { $0.isTransported && canTransport(carrier, $0) }.map { $0.id }
+        // A carrier destroyed on the way (Unciv `unit.isDestroyed` breaks the loop) still brings them to lastReachedEnterableTile
+        // Unciv 5.0.1 (1d010a724): "bring along the payloads snapshotted at the origin. Not re-selected with
+        // MapUnit.canTransport: that looks at the destination and drops passengers once the carrier is full." - the
+        // payloadUnits taken before the carrier moved, whatever has happened to the carrier since.
+        if carryPayload {
+            let final = lastReachedEnterableTile   // finalTileReached
+            let payload = payloadUnits.map { $0.id }
             for pid in payload {
                 let evFrom = unit(pid)?.coord   // EVLOG: the payload's one putInTile(finalTileReached), from where it started
                 for tile in pathToLastReachable {
@@ -497,7 +517,8 @@ extension GameState {
     /// ties by that order, and the tie decides which of two workers claims a tile first.
     func moveUnitToEndOfList(_ unitId: Int) {
         guard let i = unitIndex(unitId) else { return }
-        let u = units.remove(at: i)
+        var u = units.remove(at: i)
+        u.landSeq = Unit.nextLandSeq()   // the callers' placeUnitNearTile / putInTile: last on the tile's airUnits
         rotateCivUnitsToNextDue(u.civId)   // UnitManager.addUnit: the new owner's list, without the unit, starts at nextPotentiallyDueAt
         units.append(u)
     }
@@ -570,16 +591,18 @@ extension GameState {
         place([other.id] + theirPayload, lifted)            // Step 1: release the destination tile
         moveToTile(unitId, destination)                     // Step 2: perform the movement - moveToTile carries our payload along
         place([unitId] + ourPayload, lifted)                // Step 3: release the newly taken tile
-        place([other.id], theirOld)                         // Step 4: restore the initial position after step 1
-        updateUnitUniquesCache(other.id)                    // putInTile → cache.updateUniques
+        place([other.id], theirOld)                         // Step 4: restore the initial position after step 1 -
+        moveThroughTile(other.id, theirOld)                 // putInTile → moveThroughTile (its entering triggers) → cache.updateUniques
         putPayloadsIn(theirPayload, theirOld)
         moveToTile(other.id, ourOld)                        // Step 5: perform the other movement, carrying its payload
-        place([unitId], theirOld)                           // Step 6: restore the position in the new tile after step 3
-        updateUnitUniquesCache(unitId)                      // putInTile → cache.updateUniques
+        place([unitId], theirOld)                           // Step 6: restore the position in the new tile after step 3 -
+        moveThroughTile(unitId, theirOld)                   // putInTile → moveThroughTile → cache.updateUniques
         putPayloadsIn(ourPayload, theirOld)
         for id in [unitId, other.id] { if let i = unitIndex(id) { units[i].mostRecentMoveType = "UnitMoved" } }
-        // steps 4 and 6 put each unit back on the tile it already saw from: their updateVisibleTiles find the view
-        // unchanged and store no civ view (MapUnit.kt:842), and swapMoveToTile has no update of its own
+        // Steps 4 and 6 are Unciv putInTile (MapUnit.kt:1052-1078), which ends in moveThroughTile: the unit "enters"
+        // its tile again and fires TriggerUponEnteringTile there - a Warrior that lost a status at turn start gains
+        // it back on its Hill when a Scout swaps with it. We only put the units back, so their triggers never fired.
+        // The view is the one each unit already had (updateVisibleTiles stores no civ view, MapUnit.kt:842).
         clearPathfindingCache(unitId)
         if let now = unit(unitId), let e = otherEscortUnit(now) { clearPathfindingCache(e.id) }
     }
@@ -607,14 +630,23 @@ extension GameState {
         if u.isTransported { return }   // Unciv: a transported unit moves with its carrier, never on its own
         // This unit can stay here - e.g. it has "May enter foreign tiles without open borders"
         if canPassThrough(u, u.coord) && !(city(at: u.coord).map { $0.civId != u.civId && !$0.hasJustBeenConquered } ?? false) { return }   // !isCityCenterCannotEnter
+        // Unciv 4.22.5 (#15647) isDisplacementDestination: forced displacement is no attack - a destination must be
+        // empty or already hold a unit of ours (`tile.getFirstUnit()?.civ`: military, else civilian, else air), so no
+        // enemy civilian is captured by it
+        func isDisplacementDestination(_ c: HexCoord) -> Bool {
+            if !canMoveTo(u, c) { return false }
+            let here = units(at: c)
+            guard let first = here.first(where: { !$0.def.isAir && !$0.def.isCivilian }) ?? here.first(where: { !$0.def.isAir && $0.def.isCivilian }) ?? here.first(where: { $0.def.isAir }) else { return true }
+            return first.civId == u.civId
+        }
         var allowed: HexCoord? = nil
         var distance = 0
         while allowed == nil && distance < 5 {
             distance += 1
-            // Unciv getTilesAtDistance sirasi: guneyden baslayan halka, her karo aynasiyla esli.
-            // .first{} ile ilk uygun karo secildigi icin sira sonucun parcasi.
+            // The order of Unciv's getTilesAtDistance: a ring starting from the south, each tile paired with its mirror.
+            // The order is part of the result, since .first{} takes the first suitable tile.
             allowed = map.tilesInDistanceUncivOrder(u.coord, radius: distance).filter { $0.distance(to: u.coord) == distance }
-                .filter { c in canMoveTo(u, c) && !(map[c]?.ownerCivId.map { areAtWar($0, u.civId) } ?? false) }
+                .filter { c in isDisplacementDestination(c) && !(map[c]?.ownerCivId.map { areAtWar($0, u.civId) } ?? false) }
                 .first { c in pathBetweenTiles(u, from: u.coord, to: c) }
         }
         // No tile within 4 spaces? move him to a city.
@@ -623,7 +655,7 @@ extension GameState {
         if allowed == nil {
             allowed = cities(of: u.civId).flatMap { uncivTileWalk($0) }.enumerated()
                 .sorted { ($0.element.distance(to: u.coord), $0.offset) < ($1.element.distance(to: u.coord), $1.offset) }   // Kotlin sortedBy kararlidir
-                .map { $0.element }.first { canMoveTo(u, $0) }
+                .map { $0.element }.first { isDisplacementDestination($0) }
         }
         guard let destination = allowed, let i = unitIndex(unitId) else {
             if allowed == nil { destroyUnit(unitId) }   // no close tile and every city is full: Unciv `unit.destroy()`
@@ -639,9 +671,9 @@ extension GameState {
         guard let k = unitIndex(unitId) else { return }
         if [UnitOrder.sleep, .sleepUntilHealed, .fortify, .fortifyUntilHealed, .guardPost].contains(units[k].order) { units[k].order = .none }
         units[k].mostRecentMoveType = "UnitTeleported"
-        // teleportTransportedUnitsTo(origin, allowedTile): each payload is put in the tile too
+        // teleportTransportedUnitsTo(origin, allowedTile): each payload is put in the tile too, in origin.getUnits() order
         if carrierCapacity(u) > 0 {
-            for p in units where p.coord == origin && p.def.isAir && p.isTransported && p.civId == u.civId && canBeCarried(p, by: u) {
+            for p in units(at: origin) where p.def.isAir && p.isTransported && p.civId == u.civId && canBeCarried(p, by: u) {
                 guard let pj = unitIndex(p.id) else { continue }
                 let evFrom = units[pj].coord
                 units[pj].coord = destination

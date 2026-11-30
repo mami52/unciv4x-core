@@ -5,7 +5,7 @@
 import Foundation
 
 /// Unciv AlertPopup / TradePopup: the answers a popup offers and what each one does to the game - the button lambdas,
-/// here on the game so the popup view, the headless drivers and the tests all
+/// here on the game so the popup view, the headless POPUPLOG driver (PopupDump's ANSWER mode) and the self-tests all
 /// press the same buttons. An option's id is Unciv's (untranslated) button text.
 struct AlertOption: Equatable {
     let id: String
@@ -24,6 +24,10 @@ struct AlertOptions: Equatable {
 
 extension GameState {
     static let alertClose = "Close"   // Unciv Constants.close
+
+    /// Unciv 5.0.1 (f9c694b77) AlertPopup: `"Declare Friendship ([${viewingCiv.gameInfo.speed.dealDuration}] turns)"` - it
+    /// was a fixed "[30]" until 4.22.18.
+    var declareFriendshipOption: String { "Declare Friendship ([\(speed.dealDuration)] turns)" }
 
     /// The buttons AlertPopup (TradePopup for a .TradeRequest) shows `civId` for this alert, Unciv's handler by handler;
     /// none when the handler would not open it (shouldOpen false - the alert is dropped).
@@ -54,7 +58,7 @@ extension GameState {
             // `if (!conqueringCiv.isAtWarWith(city.foundingCivObject!!))` - Liberate (an add(button)), then "Keep it"
             if let c = Int(a.value).flatMap({ city($0) }), c.originalOwner >= 0, !areAtWar(civId, c.originalOwner) { button("Liberate") }
             close("Keep it")
-        case .DeclarationOfFriendship: close("Declare Friendship ([30] turns)"); close("We are not interested.")
+        case .DeclarationOfFriendship: close(declareFriendshipOption); close("We are not interested.")
         case .Denounced:
             if let d = other, canDeclareWar(civId, on: d.id) { close("THIS MEANS WAR! (Declare war)") }
             close("Very well.")
@@ -87,7 +91,10 @@ extension GameState {
     /// handler reads the popup queue, so the order does not show. TradePopup's buttons, for a .TradeRequest. An option the
     /// popup does not offer (or offers disabled) does nothing and returns false.
     @discardableResult
-    func answerAlert(_ civId: Int, _ a: PopupAlert, option: String) -> Bool {
+    func answerAlert(_ civId: Int, _ a: PopupAlert, option rawOption: String) -> Bool {
+        // Unciv 5.0.1 (f9c694b77): the accept button's text carries the speed's deal duration. A caller still sending the
+        // fixed "[30]" text (or any other duration) of that button means the same button.
+        let option = a.type == .DeclarationOfFriendship && rawOption.hasPrefix("Declare Friendship (") ? declareFriendshipOption : rawOption
         guard alertOptions(a, for: civId).enabled.contains(option) else { return false }
         let other = Int(a.value)
         switch a.type {
@@ -116,7 +123,7 @@ extension GameState {
             }
         case .DeclarationOfFriendship:
             guard let o = other else { break }
-            if option == "Declare Friendship ([30] turns)" { declareFriendship(civId, o) }   // playerDiploManager.signDeclarationOfFriendship()
+            if option == declareFriendshipOption { declareFriendship(civId, o) }   // playerDiploManager.signDeclarationOfFriendship()
             else { setFlag(o, civId, "DeclinedDeclarationOfFriendship", 20) }              // otherCivDiplomacy().setFlag(Declined.., 20)
         case .Denounced:
             if option == "THIS MEANS WAR! (Declare war)", let o = other { declareWar(civId, on: o) }

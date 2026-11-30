@@ -149,8 +149,8 @@ enum ObjectDescriptions {
             for n in ["Production", "Food", "Gold", "Science", "Culture", "Happiness", "Faith"] { pct[n] += u.double(0) }
         }
         for (name, v) in [("Production", pct.production), ("Food", pct.food), ("Gold", pct.gold), ("Science", pct.science), ("Culture", pct.culture), ("Happiness", pct.happiness), ("Faith", pct.faith)] where Int(v) != 0 { lines.append("\(signed(v))% \(L(name))") }
-        for (gp, v) in b.greatPersonPoints.sorted(by: { $0.key < $1.key }) { lines.append("+\(v) " + L("[\(gp)] points")) }
-        for (sp, n) in b.specialistSlots.sorted(by: { $0.key < $1.key }) { lines.append("+\(n) " + L("[\(sp)] slots")) }
+        for (gp, v) in b.orderedGreatPersonPoints { lines.append("+\(v) " + L("[\(gp)] points")) }
+        for (sp, n) in b.orderedSpecialistSlots { lines.append("+\(n) " + L("[\(sp)] slots")) }
         if !b.requiredNearbyImprovedResources.isEmpty { lines.append(L("Requires improved [\(b.requiredNearbyImprovedResources.map { L($0) }.joined(separator: "/"))] near city")) }
         if b.cityStrength != 0 { lines.append(L("City strength") + " +\(b.cityStrength)") }
         if b.cityHealth != 0 { lines.append(L("City health") + " +\(b.cityHealth)") }
@@ -368,6 +368,46 @@ enum ObjectDescriptions {
         return lines.map { L($0) }.joined(separator: "\n")
     }
 
+    /// Unciv TechnologyDescriptions.getTechEnabledIcons, the icons a TechButton shows under its name: enabled units,
+    /// enabled buildings, obsoleted objects (crossed out in red), revealed resources, improvements the tech enables,
+    /// improvements whose uniques name the tech, then the tech's own visible uniques (EnablesStatProduction as the
+    /// conversion's portrait). The TechButton takes the first five. A wonder of a tech not yet researched that a city of
+    /// another civ has built is `unavailable` (PortraitUnavailableWonderForTechTree: its outer ring RED, not BLACK) - "a
+    /// feature to choose which technologies to research".
+    static func techEnabledIcons(_ t: TechDef, civId: Int, s: GameState) -> [(name: String, folder: String, crossed: Bool, unavailable: Bool)] {
+        let rs = s.rs
+        guard let civ = s.civ(civId) else { return [] }
+        var out: [(name: String, folder: String, crossed: Bool, unavailable: Bool)] = []
+        for u in rs.unitOrder.compactMap({ rs.units[$0] }) where requiredTechs(u.requiredTech, u.uniqueObjects).contains(t.name)
+            && (u.uniqueTo != nil && s.civMatches(civ, u.uniqueTo!, viewer: civId) || u.uniqueTo == nil && s.equivalentUnit(civId, u).name == u.name)
+            && !hiddenFromCivilopedia(unit: u, s: s, rs: rs) { out.append((u.name, "UnitIcons", false, false)) }
+        func filteredBuildings(_ pred: (BuildingDef) -> Bool) -> [BuildingDef] {
+            rs.buildingOrder.compactMap { rs.buildings[$0] }.filter { b in
+                pred(b) && (b.uniqueTo != nil && s.civMatches(civ, b.uniqueTo!, viewer: civId) || b.uniqueTo == nil && s.equivalentBuilding(civId, b.name) == b.name)
+                    && !hiddenFromCivilopedia(building: b, s: s, rs: rs)
+            }
+        }
+        // TechnologyDescriptions.kt:101-117: `building.isWonder && !viewingCiv.tech.isResearched(techName)` and any city of
+        // another civ with it built (cityConstructions.isBuilt)
+        for b in filteredBuildings({ requiredTechs($0.requiredTech, $0.uniqueObjects).contains(t.name) }) {
+            let unavailable = b.isWonder && !civ.techs.contains(t.name) && s.cities.contains { $0.civId != civId && $0.buildings.contains(b.name) }
+            out.append((b.name, "BuildingIcons", false, unavailable))
+        }
+        func obsoletes(_ us: [Unique]) -> Bool { us.contains { $0.pattern == "Obsolete with []" && $0.param(0) == t.name } }
+        for b in filteredBuildings({ obsoletes($0.uniqueObjects) }) { out.append((b.name, "BuildingIcons", true, false)) }
+        for r in rs.resourcesInOrder where obsoletes(r.uniqueObjects) { out.append((r.name, "ResourceIcons", true, false)) }
+        let civImps = rs.improvementOrder.compactMap { rs.improvements[$0] }.filter { $0.uniqueTo == nil || s.civMatches(civ, $0.uniqueTo!, viewer: civId) }
+        for i in civImps where obsoletes(i.uniqueObjects) { out.append((i.name, "ImprovementIcons", true, false)) }
+        for r in rs.resourcesInOrder where r.revealedBy == t.name { out.append((r.name, "ResourceIcons", false, false)) }
+        for i in civImps where i.techRequired == t.name { out.append((i.name, "ImprovementIcons", false, false)) }
+        for i in civImps where i.uniqueObjects.contains(where: { ($0.params + $0.conditionals.flatMap { $0.params }).contains(t.name) }) { out.append((i.name, "UniqueIcons", false, false)) }
+        for u in t.uniqueObjects where isPlayerFacing(u.text) {
+            if u.pattern == "Enables conversion of city production to []" { out.append(("Convert" + u.param(0), "OtherIcons", false, false)) }
+            else { out.append((u.text, "UniqueIcons", false, false)) }
+        }
+        return out
+    }
+
     // MARK: buildings (BuildingDescriptions.getCivilopediaTextLines)
     static func building(_ b: BuildingDef, rs: Ruleset, s: GameState?) -> [PediaLine] {
         var out: [PediaLine] = []
@@ -396,8 +436,8 @@ enum ObjectDescriptions {
         out += uniqueFLines(b.uniques, rs: rs, s: s, colorConsumesResources: true)
         if !b.stats.isEmpty { out.append(fl(statsLine(b.stats))) }
         for (name, v) in percent { out.append(fl((v > 0 ? "+" : "") + Translations.shared.numberTr(Int(v)) + "% " + L(name))) }
-        for (gp, v) in b.greatPersonPoints.sorted(by: { $0.key < $1.key }) { out.append(fl("+\(v) " + L("[\(gp)] points"), link: "Unit/\(gp)")) }
-        for (sp, n) in b.specialistSlots.sorted(by: { $0.key < $1.key }) where n != 0 { out.append(fl("+\(n) " + L("[\(sp)] slots"))) }
+        for (gp, v) in b.orderedGreatPersonPoints { out.append(fl("+\(v) " + L("[\(gp)] points"), link: "Unit/\(gp)")) }
+        for (sp, n) in b.orderedSpecialistSlots where n != 0 { out.append(fl("+\(n) " + L("[\(sp)] slots"))) }
         if !b.requiredNearbyImprovedResources.isEmpty {
             out.append(blank)
             out.append(fl(L("Requires at least one of the following resources improved near the city:")))

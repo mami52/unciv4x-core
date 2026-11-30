@@ -23,7 +23,7 @@ extension GameState {
         migratePromotionState(i)
         // Unciv Battle.addXp: a unit that crosses a promotion threshold in combat is announced there and then,
         // not only at the start of the next turn.
-        let couldAlreadyPromote = promotionsAvailable(units[i]) > 0 && !availablePromotions(for: units[i]).isEmpty
+        let couldAlreadyPromote = canBePromoted(units[i])
         units[i].xp += gained
         if !otherIsBarbarian, opponentCiv != nil, let ci = civIndex(units[i].civId), civs[ci].isMajor {
             let nation = civs[ci].nation
@@ -44,11 +44,17 @@ extension GameState {
                 }
             }
         }
-        if !couldAlreadyPromote, units[i].health > 0, promotionsAvailable(units[i]) > 0, !availablePromotions(for: units[i]).isEmpty {
+        // Unciv 4.22.16 Battle.addXp (e3f6bd43e): `&& settings.automaticPromotions != ForAllUnits` - TurnManager promotes instead
+        if !couldAlreadyPromote, units[i].health > 0, canBePromoted(units[i]), UserSettings.automaticPromotions != "ForAllUnits" {
             let u = units[i]
             notify(u.civId, "[\(uncivDisplayName(u))] can be promoted!", category: .Units, icons: [u.name], actions: [.unit(u.coord, u.id), .promoteUnit(u.customName ?? u.name, u.coord, u.id)])
         }
     }
+
+    /// Unciv UnitPromotions.canBePromoted (UnitPromotions.kt:115-120): some promotion is available, and either the XP
+    /// reaches the next one or an available promotion is "This Promotion is free". availablePromotions(for:) already
+    /// keeps only the free ones when the XP falls short, so it is that list being non-empty.
+    func canBePromoted(_ unit: Unit) -> Bool { !availablePromotions(for: unit).isEmpty }
 
     func availablePromotions(for unit: Unit) -> [PromotionDef] {
         let candidates = rs.promotions(forUnitType: unit.def.unitType).filter { p in
@@ -174,12 +180,17 @@ extension GameState {
         }
         if let u = unit(unitId) { triggerUnitConditionalUniques(unit: u) { $0.pattern == "upon gaining the [] promotion" && $0.param(0) == promotion } }
         guard let j = unitIndex(unitId) else { return }
-        if def.isOneShot {
-            // doDirectPromotionEffects of a promotion that is not kept
-            triggerUniques(def.uniqueObjects, civId: units[j].civId, cityId: nil, unitId: unitId)
-        } else {
+        if !def.isOneShot {   // Unciv: `if (!promotion.hasUnique(SkipPromotion)) promotions.add(promotionName)`
             units[j].promotions.append(promotion)
             for u in def.uniqueObjects where u.pattern == "Can Spread Religion" { units[j].charges += u.conditional("[] additional time(s)")?.int(0) ?? 0 }
+        }
+        // Unciv doDirectPromotionEffects, for every promotion added (kept or not): each of its uniques without a trigger
+        // modifier whose conditionals hold in the unit's state, as many times as its multiplier says, triggered on the
+        // unit "due to our [..] being promoted". Ours ran it only for a promotion that is not kept, without the check.
+        if let u = unit(unitId) {
+            let state = UniqueContext(civId: u.civId, unit: u, tile: map[u.coord])
+            let direct = multiplied(def.uniqueObjects.filter { !hasTriggerConditional($0) && conditionalsHold($0, state) }, state)
+            if !direct.isEmpty { triggerUniques(direct, civId: u.civId, cityId: nil, unitId: unitId, triggerText: "due to our [\(u.name)] being promoted") }
         }
         updateUnitUniquesCache(unitId)   // Unciv: `unit.updateUniques()`
         // Unciv: `unit.updateVisibleTiles()  // some promotions/uniques give the unit bonus sight`
@@ -262,16 +273,17 @@ extension GameState {
     /// kind - and whose XP is at least the saved record's - walks PromotionTree(unit).allNodes() order, adding each saved
     /// promotion that is possible for it (addPromotion: pays the XP, no prerequisite check) while its XP still covers
     /// the next promotion, stopping at the first node it cannot pay for.
-    func applyDefaultPromotions(unitId: Int, city: City) {
-        guard let u = unit(unitId) else { return }
+    /// `held`: the MapUnit completeConstruction holds - the destroyed one once its own effects have upgraded it away.
+    func applyDefaultPromotions(_ held: HeldUnit, city: City) {
+        guard let u = heldUnit(held) else { return }
         let treeOrder = promotionTreeOrder(for: u)
         let possiblePromotions = Set(treeOrder)
         guard city.useDefaultPromotions.contains(u.name), let saved = savedUnitPromotions(city, u.name), u.currentXP >= saved.xp else { return }
         let possiblePromotionFiltered = Set(saved.promotions.filter { possiblePromotions.contains($0) })
         for name in treeOrder {
-            guard let now = unit(unitId) else { return }
+            guard let now = heldUnit(held) else { return }
             if now.currentXP - xpCostForPromotionNumber(now.promotionNumber + 1, civId: now.civId) >= 0 {   // XP - xpForNextPromotion()
-                if possiblePromotionFiltered.contains(name) { addPromotion(unitId: unitId, name, isFree: false) }
+                if possiblePromotionFiltered.contains(name) { heldAddPromotion(held, name, isFree: false) }
             } else {
                 break
             }

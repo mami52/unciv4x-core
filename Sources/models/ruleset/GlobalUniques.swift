@@ -10,12 +10,17 @@ struct GlobalUniquesDef: Decodable {
     let unitUniques: [String]
     /// Unciv GlobalUniques.civilopediaText: the Global Uniques page's own text.
     let civilopediaText: [CivilopediaLine]
-    var uniqueObjects: [Unique] { uniques.map(Unique.init) }
-    private enum CodingKeys: String, CodingKey { case uniques, unitUniques, civilopediaText }
+    /// Unciv GlobalUniques.name: "Global Uniques" unless the file names it otherwise
+    let name: String
+    /// Parsed once at load, as Unciv IHasUniques.uniqueObjects (a lazy val) - not on every read.
+    let uniqueObjects: [Unique]
+    private enum CodingKeys: String, CodingKey { case uniques, unitUniques, civilopediaText, name }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         uniques = try c.decodeIfPresent([String].self, forKey: .uniques) ?? []
+        uniqueObjects = uniques.map(Unique.init)
         unitUniques = try c.decodeIfPresent([String].self, forKey: .unitUniques) ?? []
         civilopediaText = (try? c.decodeIfPresent([CivilopediaLine].self, forKey: .civilopediaText)) ?? []
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "Global Uniques"
     }
 }

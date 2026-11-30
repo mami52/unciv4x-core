@@ -7,28 +7,29 @@ import Foundation
 // Port of Unciv's unit/RoadToAutomation.kt.
 
 extension GameState {
-    /// Unciv RoadToAutomation.automateConnectRoad: the road path is found once and kept; walk to the furthest path tile
-    /// reachable this turn (stopping at the first that needs a road), then repair a pillaged road or build the best road.
+    /// Unciv RoadToAutomation.automateConnectRoad: find the road path from where the worker stands; walk to the furthest
+    /// path tile reachable this turn (stopping at the first that needs a road), then repair a pillaged road or build the best road.
     func connectRoadStep(unitId: Int) {
         guard let i = unitIndex(unitId), case .connectRoad(let target) = units[i].order else { return }
         // Unciv RoadToAutomation.actualBestRoadAvailable: fixed when the civ's WorkerAutomation was made this turn
         guard let best = getWorkerAutomation(units[i].civId).actualBestRoadAvailable else { return }
         let u0 = units[i]
         func notifyRoad(_ msg: String) { notify(u0.civId, msg, category: .Units, icons: ["StatIcons/Production"], actions: [.unit(u0.coord, u0.id)]) }
-        var path = units[i].roadConnectionPath
-        if path.isEmpty || path.last != target {
-            guard let found = roadPath(civId: u0.civId, from: u0.coord, to: target) else { stopConnectRoad(unitId); notifyRoad("Connect road failed!"); return }
-            path = found; units[i].roadConnectionPath = found
-        }
+        // Unciv 4.22.18 (007d1cb30): `unitView.getRoadPath(destinationTile)` - "The path is rebuilt on every call, so it
+        // always starts from wherever the worker is now" (4.22.16 kept the path found first in the transient
+        // automatedRoadConnectionPath and cancelled the order once the worker stood off it). roadConnectionPath only
+        // keeps the latest path for the map's drawing (Unciv's getFutureAutomatedRoadConnectionTiles rebuilds it too).
+        guard let path = roadPath(civId: u0.civId, from: u0.coord, to: target) else { stopConnectRoad(unitId); notifyRoad("Connect road failed!"); return }
+        units[i].roadConnectionPath = path
         if epochsDebug, epochsTraceUnit == "\(civ(u0.civId)?.nation ?? "")/\(u0.name)" {
             print("ROADSTEP t=\(uncivTurns) at=\(uncivPosition(u0.coord)) mv=\(u0.movementLeft) path=\(path.map { "\(uncivPosition($0))" }.joined(separator: " "))")
         }
-        guard let idx = path.firstIndex(of: u0.coord) else { stopConnectRoad(unitId); notifyRoad("Connect road cancelled!"); return }
+        let idx = path.firstIndex(of: u0.coord) ?? -1   // Kotlin indexOf; the path starts on the worker's tile
         if u0.hasMovement && !shouldBuildRoad(on: u0.coord, civId: u0.civId, best: best) {
             if idx == path.count - 1 { stopConnectRoad(unitId); notifyRoad("Connect road completed"); return }
             let reachable = distanceToTiles(u0)
             var next = u0.coord
-            for f in path[(idx + 1)...] where reachable[f] != nil && canUnitEnter(u0, f) {
+            for f in path.dropFirst(idx + 1) where reachable[f] != nil && canUnitEnter(u0, f) {
                 next = f
                 if shouldBuildRoad(on: f, civId: u0.civId, best: best) { break }
             }

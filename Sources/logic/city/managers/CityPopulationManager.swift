@@ -8,10 +8,31 @@ extension GameState {
     /// Unciv CityPopulationManager.reassignAllPopulation / autoAssignPopulation: greedy assignment of every citizen
     /// to the best tile or specialist slot by Automation.rankStatsForCityWork; locked tiles are kept.
     /// Unciv City.reassignPopulation (or, with onlyFreePopulation, CityPopulationManager.autoAssignPopulation for unassigned citizens only)
+    /// Tile.getWorkingCity for every tile the city works: this city's, unless a sister city works it as well and Unciv's
+    /// derivation (the owning city if it works the tile, else the owner's first city that does) names that one.
+    /// Unciv Tile.getWorkingCity looks among the tile OWNER's cities only: a tile this city re-picked while its
+    /// ownership was being relinquished (CityExpansionManager.relinquishOwnership) is in our workedTiles but is
+    /// nobody's working tile once another civ owns it.
+    /// A tile that a sister city works too stays that city's when Tile.getWorkingCity says so: the owning city if it
+    /// works the tile, else the owner's first city (its own list) that does. large12 t=358: France took Singapore, which
+    /// worked its own tiles back from Japanese Uxmal; then Uxmal, whose workedTiles still held them until moveToCiv's
+    /// stopWorkingTile loop - each round of that loop claimed the rest here, and Uxmal picked them up.
+    private func claimWorkedTiles(_ cityId: Int) {
+        guard let city = city(cityId) else { return }
+        for t in city.workedTiles where map[t]?.ownerCivId == city.civId {
+            if let other = map[t]?.workingCityId, other != cityId, let oc0 = self.city(other), oc0.civId == city.civId, oc0.workedTiles.contains(t) {
+                if let oc = owningCity(t), oc.workedTiles.contains(t) { map[t]?.workingCityId = oc.id; continue }
+                map[t]?.workingCityId = cities(of: city.civId).first { $0.workedTiles.contains(t) }?.id ?? cityId
+                continue
+            }
+            map[t]?.workingCityId = cityId
+        }
+    }
+
     func assignWorkers(cityId: Int, onlyFreePopulation: Bool = false, resetLocked: Bool = false, why: String = "?") {
         guard let ci = cityIndex(cityId) else { return }
         if epochsDebug { AI.profile["n.assignWorkers", default: 0] += 1; AI.profile["w." + why, default: 0] += 1 }
-        if let w = ProcessInfo.processInfo.environment["WT_CITY"], w == cities[ci].name {
+        if let w = ProcEnv["WT_CITY"], w == cities[ci].name {
             print("AAWHY t=\(uncivTurns) \(cities[ci].name) why=\(why) only=\(onlyFreePopulation) reset=\(resetLocked) pop=\(cities[ci].population) worked=\(cities[ci].workedTiles.count)")
         }   // Unciv: autoAssignPopulation 552 times in 60 turns of `settled`
         // Unciv autoAssignPopulation ends in `city.cityStats.update()`; its OPENING update happens further
@@ -26,8 +47,14 @@ extension GameState {
             // else if (cityAIFocus != Manual) workedTiles = lockedTiles` - the locked set as it stands, its walk and its
             // table; a Manual city keeps the set it works. Ours emptied the set and put the locked tiles back sorted by
             // coordinate (and a Manual city's worked tiles after them), so its walk was not the set's.
-            if resetLocked { city.workedTiles = []; city.workedTilesTable = 0; city.lockedTiles = []; city.lockedTilesTable = 0 }
-            else if !manual { city.workedTiles = lockedTilesWalk(city); city.workedTilesTable = city.lockedTilesTable }
+            if resetLocked {
+                // the new locked set leaves the old one to an undo checkpoint sharing it (undoRetiredLockedTiles)
+                if undoRetiredLockedTiles != nil && undoRetiredLockedTiles?[cityId] == nil {
+                    undoRetiredLockedTiles?[cityId] = LockedTilesSet(tiles: city.lockedTiles, order: city.lockedTilesOrder, table: city.lockedTilesTable)
+                }
+                city.workedTiles = []; city.workedTilesTable = 0; city.lockedTiles = []; city.lockedTilesTable = 0
+            }
+            else if !manual { city.workedTiles = lockedTilesWalk(city); city.workedTilesTable = city.lockedTilesTable; city.workedTilesAreLockedTiles = true }
             if !city.manualSpecialists { city.specialists = [:] }
             city.shouldReassignPopulation = false
         }
@@ -42,10 +69,20 @@ extension GameState {
         var tileStats: [HexCoord: Stats] = [:]
         for c in candidates { tileStats[c] = self.tileStats(map[c]!, civId: city.civId, city: city) }   // Unciv getTileStats(city, civ)
         var slots: [String: Int] = [:]
+        // Unciv getMaxSpecialists: `counter.add(building.newSpecialists())` per built building - a Counter, so a kind is
+        // placed where the first building offering it lists it, in that building's json order (Counter.read). Ours took
+        // each building's slots sorted by name: RekMOD's Fine Art Specialist {Artist, Writer, Musician} put Musician
+        // before Writer, the tie between the two (same culture, same points) went to the Musician, and Egypt's great
+        // musician was born at 490 instead of Beijing's at 497 (rek 400+88, reload of Unciv's turn-400 save).
         var slotOrder: [String] = []   // Unciv Counter order: first building that offers the slot
-        for b in city.buildings { for (name, n) in (rs.buildings[b]?.specialistSlots ?? [:]).sorted(by: { $0.key < $1.key }) { if slots[name] == nil { slotOrder.append(name) }; slots[name, default: 0] += n } }
+        for b in city.buildings { for (name, n) in rs.buildings[b]?.orderedSpecialistSlots ?? [] { if slots[name] == nil { slotOrder.append(name) }; slots[name, default: 0] += n } }
         var free = city.population - city.workedTiles.count - city.specialists.values.reduce(0, +)
         cities[ci] = city
+        // the tiles it keeps working (a Manual city's whole set, the locked ones) are its working tiles again before
+        // anything reads them: their workingCityId was cleared above with the rest, and Unciv's Tile.getWorkingCity,
+        // derived from workedTiles, never loses them (human sweep g9: Salzburg set to Manual left 4_0 nobody's, and
+        // Vienna's Reset citizens took it)
+        claimWorkedTiles(cityId)
         // Unciv autoAssignPopulation opens with `city.cityStats.update()`, and that call carries
         // updateCivStats = true: the empire's statsForNextTurn is recomputed here, against a city whose
         // citizens have just been taken off their tiles. rankStatsForCityWork reads that sum ("we have a
@@ -78,7 +115,7 @@ extension GameState {
         city.currentGPPBonus = gppBonus
         let specialistFoodBonus = 2.0 - cityUniquesCivFirst(city).filter { $0.pattern == "[]% Food consumption by specialists []" && scopeIncludes($0, city: city) }.reduce(2.0) { $0 * (1 + $1.double(0) / 100) }
         // Unciv compareBy(value, longitude, latitude) and takes the maximum, so a tie goes to the largest of those.
-        let uncivFrame = UncivSave.Frame.forExport(width: map.width, height: map.height)
+        let uncivFrame = UncivSave.Frame.forMap(map)
         func uncivKey(_ c: HexCoord) -> (Int, Int) {
             let p = uncivFrame.unciv(col: c.offsetCol, row: c.offsetRow)
             return (p.x - p.y, p.x + p.y)   // Unciv HexMath longitude, latitude
@@ -104,7 +141,7 @@ extension GameState {
                 let v = rankSpecialist(name, city: city, current: current)
                 if bestJob == nil || v > bestJobValue { bestJob = name; bestJobValue = v }
             }
-            if ProcessInfo.processInfo.environment["WT_CITY"] == city.name {
+            if ProcEnv["WT_CITY"] == city.name {
                 let bp = bestTile.map { uncivPosition($0) }
                 print("AAE t=\(uncivTurns) \(city.name) free=\(free) tile=\(bp.map { "(\($0.x),\($0.y))" } ?? "nil") v=\(Float(bestTileValue)) job=\(bestJob ?? "nil") v=\(Float(bestJobValue)) spec=\(city.specialists) food=\(Float(current.foodSurplus))")
             }
@@ -119,7 +156,11 @@ extension GameState {
         // Unciv Tile.getWorkingCity looks among the tile OWNER's cities only: a tile this city re-picked while its
         // ownership was being relinquished (CityExpansionManager.relinquishOwnership) is in our workedTiles but is
         // nobody's working tile once another civ owns it.
-        for t in city.workedTiles where map[t]?.ownerCivId == city.civId { map[t]?.workingCityId = cityId }
+        // A tile that a sister city works too stays that city's when Tile.getWorkingCity says so: the owning city if it
+        // works the tile, else the owner's first city (its own list) that does. large12 t=358: France took Singapore, which
+        // worked its own tiles back from Japanese Uxmal; then Uxmal, whose workedTiles still held them until moveToCiv's
+        // stopWorkingTile loop - each round of that loop claimed the rest here, and Uxmal picked them up.
+        claimWorkedTiles(cityId)
         if epochsDebug, let want = epochsRankCity, city.name == want {
             let w = city.workedTiles.map { c -> String in let p = uncivPosition(c); return "\(p.x),\(p.y)" }.sorted().joined(separator: " ")
             print("RANKEND t=\(turn) \(city.name) pop=\(city.population) worked=\(city.workedTiles.count) spec=\(city.specialists.values.reduce(0, +)) [\(w)]")
@@ -135,6 +176,22 @@ extension GameState {
         cities[ci].workedTilesWithoutItem(c, walk: workedTilesWalk(cities[ci]))   // `workedTiles = workedTiles.withoutItem(tile.position)`
         if map[c]?.workingCityId == cityId { map[c]?.workingCityId = nil }
         return true
+    }
+
+    /// Unciv Civilization.setTransients (Civilization.kt:989-994): once a civ's cities have set their transients, "clean
+    /// 'worked' tiles that are not under the Civ's control" - `for (city in cities) for (tile in city.getWorkedTiles().toList())
+    /// if (tile.getOwner() != this) city.stopWorkingTile(tile)`, so the tile is unlocked as well and no citizen takes its
+    /// place. Every load (the Unciv file's importer and SaveManager's own-save path: Resume, the load screen,
+    /// loadLatestAutosave, a scenario) and every Next Turn clone run it: the other cities of a city's old owner keep the tiles of a city it
+    /// traded away or lost in their workedTiles (City.moveToCiv leaves them alone) until their own
+    /// unassignExtraPopulation - Egypt's Giza working Memphis's Old Faithful (+3 happiness) after Memphis went to Greece.
+    func releaseForeignWorkedTiles() {
+        for civ in civs {
+            for cid in civ.cityIds {
+                guard let city = city(cid) else { continue }
+                for t in workedTilesWalk(city) where map[t]?.ownerCivId != civ.id { stopWorkingTile(cityId: cid, t) }
+            }
+        }
     }
 
     /// Unciv CityPopulationManager.unassignExtraPopulation: drop tiles we may no longer work, cap specialists, then remove the worst
@@ -160,7 +217,7 @@ extension GameState {
         // and the tile's stats for THIS city (tile.stats.getTileStats(city, civ)).
         let current = currentCityStats(city.id)
         func tileValue(_ t: HexCoord) -> Double { map[t].map { rankStatsForCityWork(tileStats($0, civId: city.civId, city: city), city: city, current: current, specialist: false) } ?? 0 }
-        if ProcessInfo.processInfo.environment["UNASSQ"] == city.name, city.workedTiles.count + city.specialists.values.reduce(0, +) > city.population {
+        if ProcEnv["UNASSQ"] == city.name, city.workedTiles.count + city.specialists.values.reduce(0, +) > city.population {
             print("UNASSE t=\(uncivTurns) \(city.name) pop=\(city.population) " + workedTilesWalk(city).map { t in let p = uncivPosition(t); return "\(p.x),\(p.y)=\(Float(tileValue(t)))" }.joined(separator: " ") + " spec=\(city.specialists)")
         }
         while city.workedTiles.count + city.specialists.values.reduce(0, +) > city.population {
@@ -214,12 +271,10 @@ extension GameState {
         var y = stats
         let ctx = UniqueContext(civId: city.civId, city: city)
         if specialist {
-            // Unciv asks only UniqueType.FoodConsumptionBySpecialists here (and for specialistFoodBonus) - not the newer
-            // "[]% Food consumption by [Specialists] []" Civil Society carries, which only calcFoodEaten reads. Counting it
-            // made our Scientist worth 112 more (victory t=198, Persepolis took specialists Unciv did not).
+            // Unciv 4.22.15 Automation.rankStatsForCityWork no longer asks FoodConsumptionBySpecialists here (4.22.1 took
+            // `(params[0] / 100) * 2` food off a specialist for it); calcFoodEaten alone counts specialist food now.
             // Unciv computes all of this in Float, and this is the number that decides which tile a citizen
             // works - so a tie broken the wrong way here shows up directly in the dumped `worked[...]` list.
-            for u in cityUniquesCivFirst(city) where u.pattern == "[]% Food consumption by specialists []" && scopeIncludes(u, city: city) && conditionalsHold(u, ctx) { y.food = Stats.f32(y.food - Stats.f32(Stats.f32(u.double(0) / 100) * 2)) }
             for u in cityUniquesCivFirst(city) where u.pattern == "[]% Unhappiness from [] []" && u.param(1) == "Specialists" && scopeIncludes(u, city: city) && conditionalsHold(u, ctx) { y.happiness = Stats.f32(y.happiness - Stats.f32(u.double(0) / 100)) }
             if y.science == 3 || y.science >= 5 { y.science = Stats.f32(y.science * Stats.f32(1.3)) }
         }
@@ -251,7 +306,7 @@ extension GameState {
             // source - each one `(amount / 100f) * totalFood` in Float. Reading the stored total percentage
             // and multiplying once is the same number only until the rounding, which is the whole point.
             var newGrowth = growthFood
-            if let gb = Epochs.CityStats(city: city, state: self) {
+            if let gb = Epochs.CityStats(city: city, state: self, only: Epochs.CityStats.growthBonusPatterns) {
                 for st in gb.getGrowthBonus(growthFood).values { newGrowth = Stats.f32(newGrowth + st.food) }
             }
             if city.isCelebrating && happiness(of: city.civId) >= 0 { newGrowth = Stats.f32(newGrowth + Stats.f32(growthFood / 4)) }
@@ -260,10 +315,10 @@ extension GameState {
         }
         if city.population < 10 { y.science = Stats.f32(y.science / 2) }
         if netGoldPerTurn(city.civId) < 0 { y.gold = Stats.f32(y.gold * 2) }
-        if happiness(of: city.civId) < 0 { y.happiness = Stats.f32(y.happiness * 2) }
-        if allTechsResearched(city.civId) { y.science = 0 }
+        if happiness(of: city.civId) < 5 { y.happiness = Stats.f32(y.happiness * 2) }   // Unciv 4.22.7: `getHappiness() < 5` (was < 0)
+        if y.science != 0, allTechsResearched(city.civId) { y.science = 0 }   // (asked only where the answer changes something)
         if city.currentProduction == nil { y.production = Stats.f32(y.production / 6) }   // Unciv PerpetualConstruction (Idle included)
-        if specialist, ProcessInfo.processInfo.environment["WT_CITY"] == city.name { print("RANKSE allTechs=\(allTechsResearched(city.civId)) pop=\(city.population) goldNext=\(civ(city.civId)?.statsForNextTurn?.gold ?? -999) happy=\(happiness(of: city.civId)) perpetual=\(city.currentProduction == nil) y=\(y)") }
+        if specialist, ProcEnv["WT_CITY"] == city.name { print("RANKSE allTechs=\(allTechsResearched(city.civId)) pop=\(city.population) goldNext=\(civ(city.civId)?.statsForNextTurn?.gold ?? -999) happy=\(happiness(of: city.civId)) perpetual=\(city.currentProduction == nil) y=\(y)") }
         // Apply City focus (Unciv CityFocus.getStatMultiplier): `currentStat * statMultiplier` is Float * Float; both are
         // Float values, so the Double product is exact and one f32 rounding gives Kotlin's result
         for (stat, mf) in focus(of: city).multipliers {
@@ -283,10 +338,11 @@ extension GameState {
         guard let sp = rs.specialists[name] else { return 0 }
         // Unciv CityStats.getStatsOfSpecialist: base stats plus "[stats] from every specialist [cityFilter]" bonuses.
         var stats = sp.stats
-        for u in cityUniques(city) where (u.pattern == "[] from every specialist []" || u.pattern == "[] from every specialist") && scopeIncludes(u, city: city) { if let st = u.stats { stats += st } }
-        for u in cityUniques(city) where u.pattern == "[] from every []" && u.param(1) == name && scopeIncludes(u, city: city) { if let st = u.stats { stats += st } }   // Unciv StatsFromObject
+        let pool = cityUniques(city, only: ["[] from every specialist []", "[] from every specialist", "[] from every []"])   // (one gathering for the two walks)
+        for u in pool where (u.pattern == "[] from every specialist []" || u.pattern == "[] from every specialist") && scopeIncludes(u, city: city) { if let st = u.stats { stats += st } }
+        for u in pool where u.pattern == "[] from every []" && u.param(1) == name && scopeIncludes(u, city: city) { if let st = u.stats { stats += st } }   // Unciv StatsFromObject
         var rank = rankStatsForCityWork(stats, city: city, current: current, specialist: true)
-        if ProcessInfo.processInfo.environment["WT_CITY"] == city.name { print("SPECE \(name) stats=\(stats) rankStats=\(Float(rank))") }
+        if ProcEnv["WT_CITY"] == city.name { print("SPECE \(name) stats=\(stats) rankStats=\(Float(rank))") }
         // Unciv: `gpp = gpp * (100 + city.currentGPPBonus) / 100` then `rank += gpp` - Float at every step. The bonus is
         // the STORED field autoAssignPopulation last wrote; ours recomputed it live on every call, so the unassignment
         // (which never refreshes it) ranked with a Garden, a policy or a friendship Unciv's field did not hold yet.
@@ -306,10 +362,18 @@ extension GameState {
         if civ(cities[ci].civId)?.isPlayer == true && !epochsAutoplay && cities[ci].civId == currentHumanId { assignWorkers(cityId: cities[ci].id, why: "CityPopulationManager:18100") } else { cities[ci].shouldReassignPopulation = true }
     }
 
+    /// Unciv City.unlockTile: `lockedTiles.remove(tile.position)` - while workedTiles IS lockedTiles (reassignPopulation's
+    /// `workedTiles = lockedTiles`, see City.workedTilesAreLockedTiles) the tile stops being worked as well, and with it
+    /// Tile.getWorkingCity, which Unciv derives from the cities' workedTiles.
+    func unlockTile(_ ci: Int, _ c: HexCoord) {
+        cities[ci].lockedTiles.remove(c)
+        if !cities[ci].workedTiles.contains(c), map[c]?.workingCityId == cities[ci].id { map[c]?.workingCityId = nil }
+    }
+
     /// Unciv City.lockTile / unlockTile: only a worked tile can be locked, and citizens are not reassigned
     func toggleLockedTile(cityId: Int, _ c: HexCoord) {
         guard let ci = cityIndex(cityId), c != cities[ci].coord else { return }
-        if cities[ci].lockedTiles.contains(c) { cities[ci].lockedTiles.remove(c) }
+        if cities[ci].lockedTiles.contains(c) { unlockTile(ci, c) }
         else if cities[ci].workedTiles.contains(c) { cities[ci].lockedTiles.insert(c) }
     }
 

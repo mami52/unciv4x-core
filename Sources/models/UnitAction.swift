@@ -15,9 +15,16 @@ struct UnitAction: Identifiable {
     var isCurrent = false
     var longPress: (() -> Void)? = nil
     var key: KeyEquivalent? = nil
+    /// the KeyboardBinding that gave `key` (KeyDispatcher: a changed binding's priority)
+    var keyBinding: String? = nil
+    /// Unciv UnitAction.useFrequency where the action sets its own instead of the table's below (the unit's state picks it)
+    var frequency: Double? = nil
     let action: () -> Void
 
     /// Unciv UnitAction.useFrequency: how often the action is wanted, which is the order the buttons are in.
+    static func frequency(of a: UnitAction) -> Double {
+        a.frequency ?? useFrequency[a.id.split(separator: "-").first.map(String.init) ?? a.id] ?? 0
+    }
     static let useFrequency: [String: Double] = [
         "promote": 150, "upgrade": 120, "sweep": 90, "repair": 90, "setup": 85, "construct": 85, "create": 85,
         "found": 80, "foundreligion": 80, "golden": 80, "capital": 80, "enhance": 79,
@@ -41,7 +48,9 @@ struct UnitAction: Identifiable {
         "explore": "Explore", "stopexplore": "Stop exploration", "promote": "Promote", "upgrade": "Upgrade",
         "transform": "Transform", "pillage": "Pillage", "paradrop": "Paradrop", "sweep": "Air Sweep",
         "setup": "Set up", "found": "Found city", "connectroad": "Connect road",
-        "construct": "Construct improvement", "create": "Create", "repair": "Repair",
+        // (CreateImprovement: no KeyboardBinding of that name - UnitActionType.binding falls to None, UnitAction.kt:232-235;
+        // "Create" is a binding of its own that no action uses)
+        "construct": "Construct improvement", "repair": "Repair",
         "hurryresearch": "Hurry Research", "hurrywonder": "Hurry Wonder",   // HurryPolicy: KeyboardBinding.None
         "hurrybuilding": "Hurry Construction", "trademission": "Conduct Trade Mission",
         "foundreligion": "Found a Religion", "enhance": "Enhance a Religion", "spread": "Spread Religion",

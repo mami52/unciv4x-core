@@ -42,7 +42,9 @@ extension GameState {
     /// The unit behind a combatant: alive, or as `destroyUnit` left it.
     func cUnit(_ c: Combatant) -> Unit? {
         switch c {
-        case .unit(let id), .fakeRanged(let id, _): return unit(id) ?? battleGraveyard[id]
+        case .unit(let id), .fakeRanged(let id, _):
+            if supersededUnitIds.contains(id), let dead = battleGraveyard[id] { return dead }
+            return unit(id) ?? battleGraveyard[id]
         case .probe(let u): return u
         case .city: return nil
         }
@@ -134,6 +136,7 @@ extension GameState {
         units[i].movementLeft = 0
         let dead = units[i]
         battleGraveyard[unitId] = dead
+        automationPassGraveyard[unitId] = dead   // NextTurnAutomation.automateUnits still sorts the dead object
         let carried = destroyTransportedUnit && carrierCapacity(dead) > 0
             ? units.filter { $0.id != unitId && $0.coord == dead.coord && $0.civId == dead.civId && $0.isTransported && canBeCarried($0, by: dead) }.map { $0.id }
             : []
@@ -191,9 +194,11 @@ extension GameState {
     /// Unciv MapUnit.getMatchingUniques(type, state, checkCivInfoUniques): the unit's own uniques (base unit,
     /// type, promotions, statuses), then the civ's, whose conditionals hold in `ctx`.
     func unitMatchingUniques(_ u: Unit, _ pattern: String, _ ctx: UniqueContext? = nil, checkCivInfoUniques: Bool = false) -> [Unique] {
-        let state = ctx ?? UniqueContext(civId: u.civId, unit: u, tile: map[u.coord])
+        let state = ctx ?? UniqueContext(civId: u.civId, unit: u, tile: map[u.coord], unitCacheState: true)   // Unciv default: cache.state
         let pool = checkCivInfoUniques ? u.promotionUniques + civUniques(u.civId) : u.promotionUniques
-        return pool.filter { $0.pattern == pattern && conditionalsHold($0, state) }
+        // Unciv UniqueMap.getMatchingUniques / hasMatchingUnique (4.22.17, e900f3e84 #15917): a unique with a
+        // `<for [n] turns>` modifier is a trigger, managed elsewhere - never a standing unique (civUniques drops them too)
+        return pool.filter { $0.pattern == pattern && $0.timedTurns == nil && conditionalsHold($0, state) }
     }
     func unitHasUnique(_ u: Unit, _ pattern: String, _ ctx: UniqueContext? = nil, checkCivInfoUniques: Bool = false) -> Bool {
         !unitMatchingUniques(u, pattern, ctx, checkCivInfoUniques: checkCivInfoUniques).isEmpty

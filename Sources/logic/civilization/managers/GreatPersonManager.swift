@@ -11,6 +11,18 @@ extension GameState {
         return equivalentUnit(civId, base).uniqueObjects.first { $0.pattern == "Is part of Great Person group []" }?.param(0) ?? ""
     }
 
+    /// Unciv GreatPersonManager.getPointsRequiredForGreatPerson itself, as the screens call it (CityStatsTable.kt:379,
+    /// StatsOverviewTab.kt:210 through CivView): a pool still at 0 is written as 100 by being read - `if
+    /// (pointsForNextGreatPersonCounter[key] == 0) pointsForNextGreatPersonCounter[key] = 100` - so opening the city screen
+    /// or the empire overview puts the entry in the counter and the save; then `(counter[key] * speed.modifier).toInt()`
+    @discardableResult
+    func getPointsRequiredForGreatPerson(_ civId: Int, _ greatPerson: String) -> Int {
+        guard let ci = civIndex(civId) else { return Int(Float(100) * Float(speed.modifier)) }
+        let key = greatPersonPoolKey(civId, greatPerson)
+        if (civs[ci].pointsForNextGreatPersonCounter[key] ?? 0) == 0 { civs[ci].pointsForNextGreatPersonCounter[key] = 100 }
+        return Int(Float(civs[ci].pointsForNextGreatPersonCounter[key] ?? 100) * Float(speed.modifier))
+    }
+
     /// Unciv GreatPersonManager.getPointsRequiredForGreatPerson: the pool counter (100 initially) × game speed, truncated
     func greatPersonThreshold(_ civ: Civilization, for name: String) -> Double {
         if rs.units[name]?.uniqueObjects.contains(where: { $0.pattern == "Can be earned through combat" }) == true { return Double(civ.pointsForNextGreatGeneralCounter[name] ?? 200) }
@@ -87,9 +99,13 @@ extension GameState {
         for city in cities(of: civId) {
             // Unciv: `if (ruleset.specialists.containsKey(specialistName))`
             for name in city.orderedSpecialistKeys where (city.specialists[name] ?? 0) > 0 && rs.specialists[name] != nil {
-                for gp in (rs.specialists[name]?.greatPersonPoints ?? [:]).keys.sorted() { note(gp) }
+                // Unciv: `specialists.counter.add(specialist.greatPersonPoints.times(amount))` - the specialist's Counter in
+                // its json order (GreatPersonPointsBreakdown.kt:93-98)
+                for (gp, _) in rs.specialists[name]?.orderedGreatPersonPoints ?? [] { note(gp) }
             }
-            for b in city.builtBuildingObjects { for gp in (rs.buildings[b]?.greatPersonPoints ?? [:]).keys.sorted() { note(gp) } }
+            // Unciv GreatPersonPointsBreakdown: `basePoints.add(Entry(building.name, ..., counter = building.greatPersonPoints))`
+            // - the building's Counter in its json order (DeCiv-Redux: {Great Scientist, Great Administrator})
+            for b in city.builtBuildingObjects { for (gp, _) in rs.buildings[b]?.orderedGreatPersonPoints ?? [] { note(gp) } }
         }
         return order
     }
@@ -107,6 +123,17 @@ extension GameState {
                 civs[i].greatPersonPoints[gp, default: 0] += pts
             }
         }
+    }
+
+    /// Unciv 5.0.1 (f096e3278) GreatPersonManager.addGreatPersonPoints(name, amount) - "used in dev console" (`civ addgpp`):
+    /// `greatPersonPointsCounter.add(Counter().apply { this[name] = amount })`. Counter.put drops a key that reaches 0
+    /// (and `this[name] = 0` leaves the added Counter empty: nothing happens).
+    func addGreatPersonPoints(_ civId: Int, name: String, amount: Int) {
+        guard let i = civIndex(civId), amount != 0 else { return }
+        let total = Int(civs[i].greatPersonPoints[name] ?? 0) + amount
+        if total == 0 { civs[i].greatPersonPoints[name] = nil; civs[i].greatPersonOrder.removeAll { $0 == name }; return }
+        if civs[i].greatPersonPoints[name] == nil { civs[i].greatPersonOrder.append(name) }
+        civs[i].greatPersonPoints[name] = Double(total)
     }
 
     /// Unciv TurnManager.startTurn: greatPeople.getNewGreatPerson() → units.addUnit, so a great person appears in a city at the start of the turn
@@ -134,7 +161,7 @@ extension GameState {
                 let value = civs[i].greatPersonPoints[gp] ?? 0
                 // Unciv getPointsRequiredForGreatPerson writes the 100 it reads: `if (pointsForNextGreatPersonCounter[key] == 0)
                 // pointsForNextGreatPersonCounter[key] = 100` - the pool's entry is in the counter (and the save) from the first
-                // turn the civ has points, which the a state comparison showed (a test game, turn 6, Persia: Unciv Great Person:100, ours none)
+                // turn the civ has points, which the SX dump showed (scen2 marathon turn 6, Persia: Unciv Great Person:100, ours none)
                 let poolKey = greatPersonPoolKey(civId, gp)
                 if (civs[i].pointsForNextGreatPersonCounter[poolKey] ?? 0) == 0 { civs[i].pointsForNextGreatPersonCounter[poolKey] = 100 }
                 let required = greatPersonThreshold(civs[i], for: gp)
@@ -159,11 +186,10 @@ extension GameState {
             // version of the unit; the "has been born" notification. Ours picked among all cities for every unit and
             // put a Great Admiral inland (t_45 turn 151: Byzantium's Admiral on -4,-5 instead of the coast at -3,-8).
             guard let def = rs.units[gp] else { continue }
-            if ProcessInfo.processInfo.environment["DUMP_GPCITY"] != nil {
+            if ProcEnv["DUMP_GPCITY"] != nil {
                 print("GPCITYE t=\(turn) \(civs[i].nation) cities=[\(cities(of: civId).map { $0.name }.joined(separator: ","))] unit=\(gp)")
             }
             guard unitManagerAddUnit(civId: civId, def, city: nil) != nil else { continue }
-            civs[i].everEarnedUnits.insert(gp)
         }
     }
 

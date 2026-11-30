@@ -58,7 +58,26 @@ extension GameState {
         guard let c = civ(a), let until = c.peaceTreatyUntil[b] else { return nil }
         let ours = until - turn - (diplomacyTurnDoneThisRound.contains(a) ? 1 : 0)
         if c.peaceTreatySharedOffer.contains(b) { return ours }
+        if c.peaceTreatyTheirsBehind.contains(b) { return ours - 1 }   // a request signed after a failed upload, the requester's copy
         return min(ours + 1, c.peaceTreatyStartDuration[b] ?? Int.max)
+    }
+
+    /// The later of the two Peace Treaty offers of `a`'s copy: the trade stays in a's list until both are out
+    /// (`ourOffers.all { it.duration <= 0 } && theirOffers.all { it.duration <= 0 }`) - theirOffers but for a copy whose
+    /// theirOffers runs behind (peaceTreatyTheirsBehind), there ourOffers.
+    func peaceTreatyLastOfferLeft(_ a: Int, _ b: Int) -> Int? {
+        guard let theirs = peaceTreatyTheirOffersLeft(a, b), let c = civ(a), let until = c.peaceTreatyUntil[b] else { return nil }
+        return max(theirs, until - turn - (diplomacyTurnDoneThisRound.contains(a) ? 1 : 0))
+    }
+
+    /// `a`'s copy of a treaty signed at its request's own durations (TradeOffer.shortened): ourOffers at `ours`, theirOffers
+    /// at `theirs` - equal (a treaty as any other), one ahead (peaceTreatyStartDuration) or one behind (peaceTreatyTheirsBehind).
+    func setPeaceTreatyCopy(_ a: Int, _ b: Int, ours: Int, theirs: Int) {
+        guard let ai = civIndex(a) else { return }
+        civs[ai].peaceTreatyUntil[b] = turn + ours + (diplomacyTurnDoneThisRound.contains(a) ? 1 : 0)
+        civs[ai].peaceTreatySharedOffer.remove(b)
+        civs[ai].peaceTreatyStartDuration[b] = max(theirs, ours)
+        if theirs < ours { civs[ai].peaceTreatyTheirsBehind.insert(b) } else { civs[ai].peaceTreatyTheirsBehind.remove(b) }
     }
 
     /// Whether `a`'s own copy of the Peace Treaty's trade is still in its trades list: nextTurnTrades drops it once
@@ -66,7 +85,7 @@ extension GameState {
     /// still there through the treaty's last turn, when `a` may already declare war (theirOffers at 1, `until - done ==
     /// turn`); the PeaceProposal giver's copy, one offer in both lists, goes with ourOffers (`until - done - 1 >= turn`).
     func peaceTreatyTradeRunning(_ a: Int, _ b: Int) -> Bool {
-        (peaceTreatyTheirOffersLeft(a, b) ?? 0) > 0
+        (peaceTreatyLastOfferLeft(a, b) ?? 0) > 0
     }
 
     /// Unciv DeclareWar.declareWar for `a`'s DiplomacyManager with `b`. Like Unciv, no treaty is checked here -
@@ -151,19 +170,19 @@ extension GameState {
         if let cx = civ(x), let yn = civ(y)?.nation {
             for row in currentTrades(cx, withText: false)[y] ?? [] {
                 for o in row.theirs where o.duration > 0 && o.name != "Defensive Pact" {
-                    notify(x, "[\(o.name)] from [\(yn)] has ended", category: .Trade, icons: [yn, "Trade"], actions: [.diplomacyTrade(yn)])
+                    notify(x, "[\(o.name)] from [\(yn)] has ended", category: .Trade, icons: [yn, "StatIcons/Acquire"], actions: [.diplomacyTrade(yn)])
                 }
             }
         }
         clearTrades(of: x, with: y, notifyEnded: false)
         if let xi = civIndex(x), civs[xi].peaceTreatyUntil[y] != nil {
-            civs[xi].peaceTreatyUntil[y] = nil; civs[xi].peaceTreatySharedOffer.remove(y); civs[xi].peaceTreatyStartDuration[y] = nil
+            civs[xi].peaceTreatyUntil[y] = nil; civs[xi].peaceTreatySharedOffer.remove(y); civs[xi].peaceTreatyStartDuration[y] = nil; civs[xi].peaceTreatyTheirsBehind.remove(y)
         }
         sharedTradeOffers?.peace.remove(SharedTradeOffers.key(x, y))   // `trades.clear()`: the shown game's treaty offers leave x's list
         // civInfo.tradeRequests from the other side - a trade request only: a Declaration of Friendship is a popup alert in
         // Unciv (AlertType.DeclarationOfFriendship), not a trade request, and stays to be declined at the AI's turn (setting
         // DeclinedDeclarationOfFriendship on the requester). Ours keeps it among the offers and dropped it with them (SX
-        // dump, a test game, turn 146: Austria joined Celts against Polynesia, whose friendship offer Unciv's Austria declined)
+        // dump, scen5 long turn 146: Austria joined Celts against Polynesia, whose friendship offer Unciv's Austria declined)
         pendingOffers.removeAll { $0.to == x && $0.from == y && !($0.give.friendship && $0.want.friendship) }
         // Must come *before* state is "at war" so units know they're not allowed in tiles without open borders anymore
         updateHasOpenBorders(x, y)
@@ -247,11 +266,16 @@ extension GameState {
 
     /// Unciv DeclareWar.changeOpinions
     private func changeOpinions(_ a: Int, _ b: Int, warType: WarType, allyCiv: Int?) {
-        setModifier(b, a, .DeclaredWarOnUs, -20)
+        // `otherCivDiplomacy.addDiminishingModifier(DiplomaticModifiers.DeclaredWarOnUs, -20f)` (DeclareWar.kt:211): a second
+        // declaration while the first is still remembered adds less than 20 to it - it is not set back to -20
+        // (m100: Iroquois on Korea at 123 and again at 160; Korea's opinion stayed Unforgivable a turn longer)
+        addDiminishingModifier(b, a, .DeclaredWarOnUs, -20)
         removeModifier(b, a, .ReturnedCapturedUnits)
         // Apply warmongering
         if warType == .directWar || warType == .joinWar || warType == .teamWar {
-            for third in knownCivs(a) {
+            // `civInfo.getKnownCivs()`: `!it.isDefeated() && !it.isSpectator()` (Civilization.kt:396-397) - ours listed the
+            // Spectator, whose file got "WarMongerer":-5 toward Persia and France in scen deity played with a human seat
+            for third in knownCivs(a) where !third.isSpectator {
                 // `thirdCiv.getDiplomacyManager(otherCiv)?.isRelationshipLevelGT(Competitor) != false`: true when unknown
                 let notEnemies = third.id == b || !third.metCivs.contains(b) || relationshipLevel(third.id, b) > .competitor
                 if !areAtWar(third.id, b) && notEnemies && third.id != allyCiv { addModifier(third.id, a, .WarMongerer, -5) }
@@ -322,8 +346,8 @@ extension GameState {
         // new TradeOffer objects: none of them the shown game's (SharedTradeOffers)
         if let shared = sharedTradeOffers { shared.peace.remove(SharedTradeOffers.key(a, b)); shared.peace.remove(SharedTradeOffers.key(b, a)) }
         // two equal offers on each side (TradeOffer made twice, or `trade.reverse()`'s copies), both at `d`
-        if let ai = civIndex(a) { civs[ai].peaceTreatyUntil[b] = turn + d + (diplomacyTurnDoneThisRound.contains(a) ? 1 : 0); civs[ai].peaceTreatySharedOffer.remove(b); civs[ai].peaceTreatyStartDuration[b] = d }
-        if let bi = civIndex(b) { civs[bi].peaceTreatyUntil[a] = turn + d + (diplomacyTurnDoneThisRound.contains(b) ? 1 : 0); civs[bi].peaceTreatySharedOffer.remove(a); civs[bi].peaceTreatyStartDuration[a] = d }
+        if let ai = civIndex(a) { civs[ai].peaceTreatyUntil[b] = turn + d + (diplomacyTurnDoneThisRound.contains(a) ? 1 : 0); civs[ai].peaceTreatySharedOffer.remove(b); civs[ai].peaceTreatyTheirsBehind.remove(b); civs[ai].peaceTreatyStartDuration[b] = d }
+        if let bi = civIndex(b) { civs[bi].peaceTreatyUntil[a] = turn + d + (diplomacyTurnDoneThisRound.contains(b) ? 1 : 0); civs[bi].peaceTreatySharedOffer.remove(a); civs[bi].peaceTreatyTheirsBehind.remove(a); civs[bi].peaceTreatyStartDuration[a] = d }
         if recordTrade { recordPeaceTrade(a, b, duration: d) }
     }
 
@@ -392,7 +416,9 @@ extension GameState {
         if civ(conqueror)?.metCivs.contains(oldCiv) != true { makeCivilizationsMeet(conqueror, oldCiv) }
         addModifier(oldCiv, conqueror, .CapturedOurCities, -aggro)
         let forOthers = Double(Stats.roundToInt(Double(Float(aggro) / 10)))
-        for third in knownCivs(conqueror) where third.isMajor {   // Unciv: the old owner is NOT excluded
+        // `conqueringCiv.getKnownCivs().filter { it.isMajorCiv() }`: neither lists the spectator (Civilization.kt:396-397,
+        // Nation.isMajorCiv)
+        for third in knownCivs(conqueror) where third.isMajor && !third.isSpectator {   // Unciv: the old owner is NOT excluded
             if third.isAtWar(with: oldCiv) { addModifier(third.id, conqueror, .SharedEnemy, forOthers) }
             else { addModifier(third.id, conqueror, .WarMongerer, -forOthers) }
         }
@@ -420,10 +446,13 @@ extension GameState {
             if !civs[fi].metCivs.contains(liberator) { makeCivilizationsMeet(founder, liberator) }
             let old = influence(of: liberator, with: founder)
             setInfluence(cityState: founder, major: liberator, max(max(maxOther, old) + 105, 60))
-            if areAtWar(founder, liberator) {
-                // Unciv: a peace-treaty trade (both sides' offers), acceptTrade(false) - both sides' open borders,
-                // `founder.getDiplomacyManager(liberator).makePeace()`, both refreshes
-                var peace = TradeOffer(id: 0, from: liberator, to: founder); peace.want.peace = true; peace.give.peace = true
+            // Unciv 4.22.8 (3a822e664, #15722): peace with EVERY civ the city-state is at war with - `foundingCiv.diplomacy
+            // .values.filter { War && otherCiv.isAlive() }`, listed before the first treaty - not only the liberator. Each a
+            // peace-treaty trade (both sides' offers), acceptTrade(false) - both sides' open borders,
+            // `founder.getDiplomacyManager(other).makePeace()`, both refreshes
+            let civsToMakePeaceWith = diplomacyOrder(founder).filter { o in areAtWar(founder, o) && civ(o).map { !isDefeated($0) } == true }
+            for other in civsToMakePeaceWith {
+                var peace = TradeOffer(id: 0, from: other, to: founder); peace.want.peace = true; peace.give.peace = true
                 _ = executeTrade(peace, applyGifts: false)
             }
         }

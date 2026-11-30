@@ -14,9 +14,14 @@ struct TechDef: Decodable, Identifiable {
     var civilopediaText: [CivilopediaLine] = []
     // filled from the enclosing column
     var column: Int = 0
+    /// Unciv Technology.column is the TechColumn object the tech was declared in: a mod's column may repeat a number
+    /// with other costs, and Ruleset.updateBuildingCosts reads that column's
+    var columnBuildingCost: Int = 0
+    var columnWonderCost: Int = 0
     var era: String = ""
     var cost: Int = 0
-    var uniqueObjects: [Unique] { uniques.map(Unique.init) }
+    /// Parsed once at load, as Unciv IHasUniques.uniqueObjects (a lazy val) - not on every read.
+    let uniqueObjects: [Unique]
 
     private enum CodingKeys: String, CodingKey { case name, row, prerequisites, quote, uniques, cost, civilopediaText }
     init(from decoder: Decoder) throws {
@@ -33,6 +38,7 @@ struct TechDef: Decodable, Identifiable {
         prerequisites = javaHashMapOrder(rawPrerequisites.filter { seenPrerequisites.insert($0).inserted })
         quote = try c.decodeIfPresent(String.self, forKey: .quote)
         uniques = try c.decodeIfPresent([String].self, forKey: .uniques) ?? []
+        uniqueObjects = uniques.map(Unique.init)
         civilopediaText = try c.decodeIfPresent([CivilopediaLine].self, forKey: .civilopediaText) ?? []
     }
 }

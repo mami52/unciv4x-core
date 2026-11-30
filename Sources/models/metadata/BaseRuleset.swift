@@ -8,11 +8,16 @@ import Foundation
 /// ruleset folders the bundle carries, with the default one named.
 extension Ruleset {
     static let baseRulesetName = "Civ V - Gods & Kings"
-    /// Unciv BaseRuleset: the base rulesets the game ships with.
-    static var baseRulesets: [String] {
+    static let vanillaRulesetName = "Civ V - Vanilla"
+    /// Unciv BaseRuleset: the base rulesets the game ships with, in the enum's order (Vanilla, then Gods & Kings).
+    static var builtinBaseRulesets: [String] {
         guard let root = Bundle.main.resourceURL?.appendingPathComponent("GameData/Rulesets"),
               let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return [baseRulesetName] }
-        return names.filter { $0.hasPrefix("Civ V - ") }.sorted()
+        let enumOrder = [vanillaRulesetName, baseRulesetName]
+        return names.filter { $0.hasPrefix("Civ V - ") }.sorted { a, b in
+            let ia = enumOrder.firstIndex(of: a) ?? enumOrder.count, ib = enumOrder.firstIndex(of: b) ?? enumOrder.count
+            return ia != ib ? ia < ib : a < b
+        }
     }
     /// What the screens show for a base ruleset: its translated name without the leading "Civ V - " (Vanilla, Gods & Kings).
     /// The folder name stays the ruleset's id - saves, maps, mods and "<if [Civ V - Gods & Kings] is enabled>" name it so.
@@ -37,4 +42,30 @@ extension Ruleset {
     static func shownModList(_ mods: [String]) -> String {
         mods.map { baseRulesets.contains($0) ? L($0) : $0 }.joined(separator: ", ")
     }
+    /// Unciv RulesetCache.getSortedBaseRulesets: every ruleset whose ModOptions say `isBaseRuleset` - the shipped ones in
+    /// the enum's order, then the base-ruleset mods alphabetically.
+    static var baseRulesets: [String] {
+        let builtins = builtinBaseRulesets
+        return builtins + availableMods().filter { !builtins.contains($0) && isBaseRulesetMod($0) }.sorted()
+    }
+    nonisolated(unsafe) private static var baseRulesetModCache: [String: Bool] = [:]
+    /// Ruleset(named:) asks isBaseRulesetMod, and the Options mod check, the mod manager's check and the new game's example
+    /// map read rulesets on threads of their own while the screens ask it on the main thread: one lock for the cache
+    private static let baseRulesetModLock = NSLock()
+    /// Unciv ModOptions.isBaseRuleset of an installed mod (its jsons/ModOptions.json).
+    static func isBaseRulesetMod(_ mod: String) -> Bool {
+        baseRulesetModLock.lock(); defer { baseRulesetModLock.unlock() }
+        if let cached = baseRulesetModCache[mod] { return cached }
+        let root = modsDirectory.appendingPathComponent(mod)
+        var result = false
+        if let url = modFileURL(root, "ModOptions"), let raw = try? Data(contentsOf: url), let cleaned = cleanedModJSON(raw),
+           let obj = (try? JSONSerialization.jsonObject(with: cleaned)) as? [String: Any] {
+            result = (obj["isBaseRuleset"] as? Bool) ?? false
+        }
+        baseRulesetModCache[mod] = result
+        return result
+    }
+    static func clearBaseRulesetModCache() { baseRulesetModLock.lock(); baseRulesetModCache = [:]; baseRulesetModLock.unlock() }
+    /// The installed mods that extend a base ruleset (Unciv's mod checkboxes leave the base-ruleset mods out).
+    static func availableExtensionMods() -> [String] { availableMods().filter { !isBaseRulesetMod($0) } }
 }

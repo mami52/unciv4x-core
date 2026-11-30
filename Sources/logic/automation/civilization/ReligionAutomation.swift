@@ -4,9 +4,9 @@
 
 import Foundation
 
-/// Unciv `ReligionAutomation.rateBelief` icindeki UC `stateBasedRandom` cagrisinin ortak
-/// `caller` dizesi (`ReligionAutomation.kt:215`, `:225`, `:229` -- ucunde de ayni dize).
-/// Java `String.hashCode()` degeri gercek JVM'de olculdu: 869106439.
+/// The `caller` string shared by the THREE `stateBasedRandom` calls inside Unciv's `ReligionAutomation.rateBelief`
+/// (`ReligionAutomation.kt:215`, `:225`, `:229` - the same string in all three).
+/// The value of Java's `String.hashCode()` was measured on a real JVM: 869106439.
 private let rateBeliefCaller = "ReligionAutomation.rateBelief"
 
 /// Unciv Stats.sum(): `production + food + gold + science + culture + happiness + faith`, in Float, in that order.
@@ -184,10 +184,11 @@ extension GameState {
         score *= weight
         return score
     }
-    /// Unciv TileResource.matchesFilter (name, any/all, type, improvement stat) or isImprovedBy (getImprovements).
+    /// Unciv TileResource.matchesFilter (a multi-filter over name, any/all, type, improvement stat or a tag unique, no state)
+    /// or isImprovedBy (getImprovements, the plain name).
     private func resourceMatchesOrImprovedBy(_ resource: ResourceDef?, _ f: String) -> Bool {
         guard let r = resource else { return false }
-        if r.name == f || f == "any" || f == "all" || r.resourceType == f { return true }
+        if MultiFilter.multiFilter(f, { resourceMatches(r, $0) || hasTagUnique(r.uniqueObjects, $0, nil) }) { return true }
         return rs.resourceImprovements[r.name]?.contains(f) ?? false
     }
     private func beliefBonusForTile(_ belief: BeliefDef, _ tile: Tile, _ city: City, civId: Int) -> Float {
@@ -197,15 +198,18 @@ extension GameState {
             switch u.pattern {
             case "[] from every []":
                 let f = u.param(1)
-                if tileMatches(tile, f, civId: civId) {
-                    // Unciv tile.lastTerrain: the last feature, else the base terrain
-                    let last = (tile.features.last ?? Optional(tile.baseTerrain)).flatMap { rs.terrains[$0] }
-                    let removable = last?.uniqueObjects.contains { $0.pattern == "Provides a one-time bonus of [] [] to the closest city when cut down" } ?? false
-                    if !removable || !(last.map { $0.name == f } ?? false) { bonus += uncivStatsSum(u.stats) }   // forest pantheons are bad
+                // Unciv tile.matchesFilter(unique.params[1]): no observing civ (a resource matches unseen, "your" never) - Civ6-mod's
+                // God of Craftsman "[+1 Production, +1 Faith] from every [Strategic resource]": Unciv rates it 13.1 for Byzantium at t=38
+                if tileMatches(tile, f, civId: -1) {
+                    // Unciv tile.lastTerrain: the last feature, else the natural wonder, else the base terrain
+                    let last = rs.terrains[tile.features.last ?? tile.naturalWonder ?? tile.baseTerrain] ?? rs.terrains[tile.baseTerrain]
+                    // Unciv UniqueType.ProductionBonusWhenRemoved
+                    let removable = last?.uniqueObjects.contains { $0.pattern == "Provides a one-time bonus of [] to the closest city when cut down" } ?? false
+                    if !removable || !(last?.matchesFilter(f) ?? false) { bonus += uncivStatsSum(u.stats) }   // forest pantheons are bad
                     else if resourceMatchesOrImprovedBy(resource, f) { bonus += uncivStatsSum(u.stats) }
                 } else if resourceMatchesOrImprovedBy(resource, f) { bonus += uncivStatsSum(u.stats) }
             case "[] from [] tiles without [] []":
-                if cityMatchesFilter(u.param(3), city: city, viewer: city.civId) && tileMatches(tile, u.param(1), civId: civId) && !tileMatches(tile, u.param(2), civId: civId) { bonus += uncivStatsSum(u.stats) }
+                if cityMatchesFilter(u.param(3), city: city, viewer: city.civId) && tileMatches(tile, u.param(1), civId: -1) && !tileMatches(tile, u.param(2), civId: -1) { bonus += uncivStatsSum(u.stats) }
             default: break
             }
         }
@@ -222,14 +226,14 @@ extension GameState {
             case "[]% Strength for cities": v = pf(u, 0) / 10   // the conditional is not part of the pattern: "[+30]% Strength for cities <when attacking>"
             case "[] Units adjacent to this city heal [] HP per turn when healing": v = pf(u, 1) / 10
             case "[]% Production when constructing [] buildings []", "[]% Production when constructing [] wonders []", "[]% Production when constructing [] units []": v = pf(u, 0) / 3
-            case "[] in cities on [] tiles": v = map[city.coord].map { tileMatches($0, u.param(1), civId: civId) } == true ? uncivStatsSum(u.stats) : 0
+            case "[] in cities on [] tiles": v = map[city.coord].map { tileMatches($0, u.param(1), civId: -1) } == true ? uncivStatsSum(u.stats) : 0
             case "[] from every []":
                 let name = u.param(1)
                 if let b = rs.buildings[name] { v = uncivStatsSum(u.stats) * (b.isNationalWonder ? 0.25 : 1) }
                 else if rs.specialists[name] != nil { v = uncivStatsSum(u.stats) * (Float(city.population) > 8 ? 2 : 1) }
                 else { v = uncivStatsSum(u.stats) * 0 }
             // Unciv city.isConnectedToCapital(): the city's own civ's stored connection map, which holds the capital
-            case "[] from each Trade Route": v = uncivStatsSum(u.stats) * (isCapitalConnected(to: city, civId: city.civId) ? 1 : 0)
+            case "[] from each Trade Route": v = uncivStatsSum(u.stats) * (cityIsConnectedToCapital(city) ? 1 : 0)   // City.isConnectedToCapital: the owner's stored map, false before its first update
             case "[]% [] from every follower, up to []%": v = min(pf(u, 0) * Float(city.population), pf(u, 2))
             case "[] []": v = cityMatchesFilter(u.param(1), city: city, viewer: city.civId) ? uncivStatsSum(u.stats) * 1 : 0
             default: v = 0
@@ -300,7 +304,7 @@ extension GameState {
             let available = rs.religionNames.filter { !used.contains($0) }
             let favored = c.nationDef?.favoredReligion.flatMap { available.contains($0) ? $0 : nil }
             let allFavored = Set(civs.compactMap { $0.nationDef?.favoredReligion })
-            // Unciv ReligionAutomation.kt:441: `civInfo.state.stateBasedRandom("ReligionAutomation.foundReligion")` — iki eleme de AYNI uretecten (:444-445).
+            // Unciv ReligionAutomation.kt:441: `civInfo.state.stateBasedRandom("ReligionAutomation.foundReligion")` - both eliminations from the SAME generator (:444-445).
             var g = stateBasedRandom("ReligionAutomation.foundReligion", civId: civId)
             if let name = favored ?? g.pick(available.filter { !allFavored.contains($0) }) ?? g.pick(available) {
                 // Unciv: religionManager.foundReligion(name, name) FIRST - the holy city's pressure, adoption, resources
@@ -343,16 +347,18 @@ extension GameState {
         for b in options {
             let r = rateBelief(civId, b, state: state)
             if best == nil || best!.rating < r { best = (b, r) }
+            // BELIEFQ=<nation>: every candidate's rating (Unciv: BELIEFU in the probe copy of pickBeliefOfType)
+            if let q = ProcEnv["BELIEFQ"], q == civ(civId)?.nation { print("BELIEFE t=\(uncivTurns) \(type) \(b.name)=\(r)") }
         }
         return best?.belief
     }
 
     // MARK: AI helpers
 
-    /// Unciv'de bu iki yardimcinin karsiligi yoktur: `choosePantheon` (`ReligionAutomation.kt:414`)
-    /// ve butun inanc secimleri (`:489`) tek bir `pickBeliefOfType` uzerinden gider, o da
-    /// `maxByOrNull { rateBelief(civInfo, it) }` kullanir -- puan oge basina BIR KEZ hesaplanip
-    /// saklanir, karsilastirma saftir. Ikisi de `pickBeliefOfType`'a devrediyor.
+    /// Unciv has no counterpart of these two helpers: `choosePantheon` (`ReligionAutomation.kt:414`)
+    /// and every belief choice (`:489`) go through a single `pickBeliefOfType`, which uses
+    /// `maxByOrNull { rateBelief(civInfo, it) }` - the score is computed ONCE per item and
+    /// kept, and the comparison is pure. Both hand over to `pickBeliefOfType`.
     func bestPantheon(for civId: Int) -> BeliefDef? { pickBeliefOfType(civId, "Pantheon") }
 
     func bestBelief(ofType t: String, for civId: Int) -> BeliefDef? { pickBeliefOfType(civId, t) }

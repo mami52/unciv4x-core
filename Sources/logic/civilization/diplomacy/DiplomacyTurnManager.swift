@@ -58,7 +58,9 @@ extension GameState {
     func nextTurnDiplomaticModifiers(_ civId: Int, _ other: Int) {
         guard let civ = civ(civId), !civ.isBarbarian, let otherCiv = self.civ(other) else { return }
         // Unciv: `diplomaticStatus == Peace` - war and a defensive pact both revert it
-        if !civ.isAtWar(with: other) && !civ.defensivePacts.contains(other) { accumulateToAtMost(civId, other, .YearsOfPeace, 0.5, max: 30) }
+        // and a city-state's manager with the major that pledged to protect it is at Protector (CityStateFunctions.kt:236-237)
+        let protected = civ.isCityState && otherCiv.protectedCityStates.contains(civId)
+        if !civ.isAtWar(with: other) && !civ.defensivePacts.contains(other) && !protected { accumulateToAtMost(civId, other, .YearsOfPeace, 0.5, max: 30) }
         else { revertToZero(civId, other, .YearsOfPeace, 0.5) }   // war makes you forget the good ol' days
 
         var openBorders = 0
@@ -113,7 +115,9 @@ extension GameState {
         // Unciv: the major's OWN relationship level with the city-state - its opinion for an AI, the city-state's
         // view (influence) for a human - decides the ProvideMilitaryUnit flag, here, in the major's turn. Ours kept
         // a timer on the city-state and ran it in the city-state's turn, so the gifted unit came a turn apart.
-        if relationshipLevel(civId, other) < .friend {
+        // Unciv 5.0.1 (f6e656398): only a major can be a city-state's patron - friendly city-states must not gift each
+        // other units (`!civInfo.isMajorCiv ||`)
+        if !civ.isMajor || relationshipLevel(civId, other) < .friend {
             if hasFlag(civId, other, "ProvideMilitaryUnit") { removeFlag(civId, other, "ProvideMilitaryUnit") }
             return
         }
@@ -219,6 +223,17 @@ extension GameState {
         } else if influence < restingPoint {
             let increment = cityStateInfluenceRecovery(major, cs)
             setInfluence(cityState: cs, major: major, Double(min(Float(restingPoint), Float(influence) + Float(increment))))
+        }
+        // Unciv 5.0.1 (fcbde4152) CityStateInfluenceGainWhenAfraid: a city-state the major could demand tribute from
+        // (willingness > 0, as for "afraid") gains the summed influence every turn - Float, through addInfluence.
+        let afraidGainPattern = "Gain [] Influence per turn with City-States you could demand tribute from"
+        if tributeWillingness(from: major, cs) > 0 {
+            let gains = civUniques(major).filter { $0.pattern == afraidGainPattern && conditionalsHold($0, UniqueContext(civId: major)) }
+            if !gains.isEmpty {
+                var scaredInfluenceGain: Float = 0
+                for u in gains { scaredInfluenceGain += Float(u.param(0)) ?? 0 }
+                addInfluence(cityState: cs, major: major, Double(scaredInfluenceGain))
+            }
         }
         guard let c = civ(cs), c.isAlive else { return }   // no relationship notices while the city-state is defeated
         var actions: [NotificationAction] = []

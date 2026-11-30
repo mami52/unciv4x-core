@@ -14,7 +14,8 @@ extension Translations {
         var out: [(String, String)] = []
         for raw in text.split(omittingEmptySubsequences: true, whereSeparator: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }) {
             let line = String(raw)
-            if line.hasPrefix("#") || line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+            // Unciv 5.0.1 (4c2f855e7) isCommentLine: `isBlank() || startsWith("#") || startsWith(" #") || !contains(" = ")`
+            if line.hasPrefix("#") || line.hasPrefix(" #") || line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
             guard let r = line.range(of: " = ") else { continue }
             let key = String(line[line.startIndex..<r.lowerBound]).replacingOccurrences(of: "\\n", with: "\n")   // multi-line keys (tutorials) are escaped the same way as values
             let value = String(line[r.upperBound...]).replacingOccurrences(of: "\\n", with: "\n")

@@ -36,7 +36,9 @@ extension GameState {
         switch u.sourceObjectType {
         case .unit?: source = "Unit ability"
         case .nation?: source = "National ability"
-        case .global?, .globalUniques?: source = u.sourceNameForUser
+        // Global alone: the ruleset's global uniques are UniqueTarget.GlobalUniques (GlobalUniques.getUniqueTarget), which
+        // takes the `else` - "[Global Uniques] ([GlobalUniques])", e.g. the G&K -33% Strength below -10 Happiness
+        case .global?: source = u.sourceNameForUser
         default: source = "[\(u.sourceObjectName ?? "")] ([\(u.sourceNameForUser)])"
         }
         // Unciv: `}.tr()` on the source, and `unique.modifiers.joinToString { it.text.tr() }` - each part is
@@ -280,7 +282,7 @@ extension GameState {
         let from = tileToAttackFrom ?? cCoord(defender)
         let ratio = getAttackingStrength(attacker, defender, tileToAttackFrom: from) / getDefendingStrength(attacker, defender, tileToAttackFrom: from)
         let r = randomnessFactor ?? getRandomness(attacker)
-        return Stats.roundToInt(Double(uncivDamageModifier(ratio, damageToAttacker: true, randomnessFactor: r) * getHealthDependantDamageRatio(defender)))
+        return Stats.floatRoundToInt(uncivDamageModifier(ratio, damageToAttacker: true, randomnessFactor: r) * getHealthDependantDamageRatio(defender))
     }
 
     /// Unciv BattleDamage.calculateDamageToDefender. The randomness defaults to the DEFENDER's tile.
@@ -289,7 +291,7 @@ extension GameState {
         let from = tileToAttackFrom ?? cCoord(defender)
         let ratio = getAttackingStrength(attacker, defender, tileToAttackFrom: from) / getDefendingStrength(attacker, defender, tileToAttackFrom: from)
         let r = randomnessFactor ?? getRandomness(defender)
-        return Stats.roundToInt(Double(uncivDamageModifier(ratio, damageToAttacker: false, randomnessFactor: r) * getHealthDependantDamageRatio(attacker)))
+        return Stats.floatRoundToInt(uncivDamageModifier(ratio, damageToAttacker: false, randomnessFactor: r) * getHealthDependantDamageRatio(attacker))
     }
 
     /// Unciv BattleDamage.getExtraRangedAttackBonusDamage: (max, min) extra damage of the ExtraRangedAttack stand-ins

@@ -23,7 +23,10 @@ struct MapResourceSetting {
 
 final class MapRegions {
     struct Rect { var x: Double; var y: Double; var width: Double; var height: Double }
-    enum ImpactType: Int { case strategic, luxury, bonus, minorCiv }
+    enum ImpactType: Int {
+        case strategic, luxury, bonus, minorCiv
+        var uncivName: String { ["Strategic", "Luxury", "Bonus", "MinorCiv"][rawValue] }
+    }
 
     /// Unciv Region
     final class Region {
@@ -78,8 +81,8 @@ final class MapRegions {
     var map: GameMap
     var rng: SeededRandom
     let resourceSetting: MapResourceSetting
-    /// Unciv `GameContext(gameInfo = tileMap.gameInfo).hashCode()`'un 1. alanı:
-    /// `settings.gameId` (çevrimiçi oyun) yoksa harita tohumu. Bkz. `uncivMapGenGameHash`.
+    /// The 1st field of Unciv's `GameContext(gameInfo = tileMap.gameInfo).hashCode()`:
+    /// `settings.gameId` (an online game), else the map seed. See `uncivMapGenGameHash`.
     let gameHash: Int32
     let resourceSettingName: String
     let strategicBalance: Bool
@@ -118,8 +121,22 @@ final class MapRegions {
 
     private func tile(_ i: Int) -> Tile { map.tiles[i] }
     private func index(_ c: HexCoord) -> Int? { map.index(of: c) }
-    private func lastTerrain(_ t: Tile) -> Terrain? { rs.terrains[t.features.last ?? t.baseTerrain] }
-    private func allTerrains(_ t: Tile) -> [Terrain] { t.terrainNames.compactMap { rs.terrains[$0] } }
+    /// Unciv Tile.lastTerrain: the last feature, else the natural wonder, else the base terrain (ours skipped the wonder,
+    /// so a Great Barrier Reef tile stayed Coast and joined the fallback Fish list)
+    private func lastTerrain(_ t: Tile) -> Terrain? { rs.terrains[t.features.last ?? t.naturalWonder ?? baseObject(t)] }
+    /// Unciv Tile.allTerrains: the base terrain, the natural wonder, then the features (ours left the wonder out)
+    private func allTerrains(_ t: Tile) -> [Terrain] { ([baseObject(t)] + (t.naturalWonder.map { [$0] } ?? []) + t.features).compactMap { rs.terrains[$0] } }
+    /// Unciv's StartNormalizer (two-food spot, StartNormalizer.kt:236) and RegionStartFinder's panic start (:131) write
+    /// `tile.baseTerrain` - the string - and leave the tile's base terrain object, which getBaseTerrain(), lastTerrain and
+    /// allTerrains read, as it was until GameStarter's tileMap.setTransients: for the rest of the regions' work that tile
+    /// still is its old terrain (a Plains turned Grassland still takes Wheat, not Cattle, from placeFoodBonuses), while
+    /// the save writes the new name. `staleBase` keeps the old name of such a tile.
+    private var staleBase: [Int: String] = [:]
+    private func baseObject(_ t: Tile) -> String { staleBase.isEmpty ? t.baseTerrain : (index(t.coord).flatMap { staleBase[$0] } ?? t.baseTerrain) }
+    private func setBaseTerrainName(_ i: Int, _ name: String) {
+        if staleBase[i] == nil { staleBase[i] = map.tiles[i].baseTerrain }
+        map.tiles[i].baseTerrain = name
+    }
     /// Unciv MapRegions: a land tile next to coastal water (the terrain's own unique, not the name "Coast")
     /// Unciv Tile.isAdjacentToCoast is a lazy: filled on a tile's first read (generateRegions reads every land tile's)
     /// and kept after a natural wonder turns its neighbours to Coast - see GameMap.isAdjacentToCoast
@@ -127,6 +144,8 @@ final class MapRegions {
     private func hasFreshWaterTerrain(_ t: Tile) -> Bool { allTerrains(t).contains { $0.uniques.contains("Fresh water") } }
     /// Unciv Tile.isAdjacentTo(fresh water): an adjacent river counts, as does a neighbouring lake or oasis.
     private func adjacentToFreshWater(_ t: Tile) -> Bool { t.riverAdjacent || map.neighbors(of: t.coord).contains { map[$0].map(hasFreshWaterTerrain) ?? false } }
+    /// MeasureSetup's DEBUG trace of a resource set (the patch's Tile.tileResource setter overlay prints the same line)
+    private func traceResource(_ i: Int, _ site: String) { MeasureSetup.log("RES \(map.tiles[i].resource ?? "null") \(uncivPosition(i).x),\(uncivPosition(i).y) \(site)") }
     private func neighborIndices(_ i: Int) -> [Int] { map.neighbors(of: tile(i).coord).compactMap { index($0) } }
     /// Unciv TileMap.getTilesAtDistance / forEachTileAtDistance (ring 1 is Tile.neighbors, the same walk): from 6
     /// o'clock (x - d, y - d), each coordinate followed by its mirror through the origin, every one read through
@@ -136,7 +155,7 @@ final class MapRegions {
     /// setRegionStart penalises those twice (addCloseStartPenalty's 20 % more).
     private func tilesAtDistance(_ c: HexCoord, _ d: Int) -> [Int] {
         guard d > 0 else { return index(c).map { [$0] } ?? [] }
-        let o = UncivSave.Frame.forExport(width: map.width, height: map.height).unciv(col: c.offsetCol, row: c.offsetRow)
+        let o = UncivSave.Frame.forMap(map).unciv(col: c.offsetCol, row: c.offsetRow)
         var out: [Int] = []
         out.reserveCapacity(6 * d)
         var x = o.x - d, y = o.y - d
@@ -154,15 +173,33 @@ final class MapRegions {
     /// Unciv Tile.matchesTerrainFilter for the map-generation subset of filters.
     func terrainMatches(_ t: Tile, _ filter: String) -> Bool {
         let f = filter.trimmingCharacters(in: .whitespaces)
-        if f.hasPrefix("{") { return f.split(separator: "}").map { $0.replacingOccurrences(of: "{", with: "").trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.allSatisfy { terrainMatches(t, $0) } }
+        // Unciv MultiFilter: `{a} {b}` all of them, `non-[a]` not a (ours knew no `non-[]`: RekMOD's
+        // "<in [{non-[Fresh Water]} {Featureless} {Grassland}] tiles>" matched no tile and its Cattle list stayed empty)
+        if f.hasPrefix("{") && f.hasSuffix("}") && f.contains("} {") { return f.dropFirst().dropLast().components(separatedBy: "} {").allSatisfy { terrainMatches(t, $0) } }
+        if f.hasPrefix("non-[") && f.hasSuffix("]") { return !terrainMatches(t, String(f.dropFirst(5).dropLast())) }
         switch f {
         case "Featureless": return t.features.isEmpty
         case "Land": return t.isLand
         case "Water": return t.isWater
         case "Coastal": return isCoastal(t)
-        case "Fresh Water", "Fresh water": return t.riverAdjacent || hasFreshWaterTerrain(t) || adjacentToFreshWater(t)
+        // Unciv Constants.freshWaterFilter "Fresh Water": `isAdjacentTo("Fresh water")` - a river on an edge or a neighbour
+        // with a fresh-water terrain, never the tile's own (ours counted the tile's own Oasis or lake, so a lone Oasis
+        // desert joined "<in [{Desert} {Fresh Water}] tiles>" and the Wheat list was longer than Unciv's: one more Wheat)
+        case "Fresh Water": return adjacentToFreshWater(t)
         case "River": return t.riverAdjacent
-        default: return t.baseTerrain == f || t.features.contains(f) || t.naturalWonder == f || t.resource == f
+        // anything else - "Fresh water" too - is a terrain's name or a tag unique of one of the tile's own terrains
+        // (`allTerrains.any { it.matchesFilter(filter) }`), or the resource's name
+        // Unciv matchesSingleFilter: the base terrain's name (the string), the resource, then each of allTerrains' own
+        // Terrain.matchesFilter - name, type, Impassable, Rough / Open terrain, Natural Wonder, Terrain Feature, a tag
+        // unique. allTerrains holds the base terrain OBJECT, so a spot StartNormalizer turned Grassland still matches
+        // "Tundra" there (RekMOD's "Doesn't generate naturally <in [{Tundra} {non-[Hill]}] tiles>" kept Furs off it)
+        default:
+            if t.baseTerrain == f || t.resource == f { return true }
+            return allTerrains(t).contains { tr in
+                tr.name == f || tr.type.rawValue == f || f == "Terrain" || (f == "Impassable" && tr.impassable) || (f == "Open terrain" && !tr.isRough)
+                    || (f == "Rough terrain" && tr.isRough) || (f == "Natural Wonder" && tr.type == .naturalWonder)
+                    || (f == "Terrain Feature" && tr.type == .terrainFeature) || tr.uniques.contains(f)
+            }
         }
     }
     /// Evaluates the conditionals used by map-generation uniques.
@@ -174,9 +211,8 @@ final class MapRegions {
             case "in [] Regions": if region?.type != c.param(0) { return false }
             case "in all except [] Regions": if region?.type == c.param(0) { return false }
             case "on water maps": if !usingArchipelagoRegions { return false }
-            // Unciv Conditionals.kt ends in `else -> false`: a modifier it does not recognise fails. That matters
-            // here because getTerrainRule builds a deliberately unmatchable "<in [Featureless] [Terrain] tiles>",
-            // which Unciv therefore never matches - treating it as "no condition" put every tile on the list.
+            // Unciv Conditionals.kt ends in `else -> false`: a modifier it does not recognise fails (until 4.22.18 this
+            // mattered for getTerrainRule's "<in [Featureless] [Terrain] tiles>", which Unciv therefore never matched).
             default: return false
             }
         }
@@ -192,17 +228,17 @@ final class MapRegions {
         return true
     }
     private func isWaterOnly(_ res: ResourceDef) -> Bool { res.terrainsCanBeFoundOn.allSatisfy { rs.terrains[$0]?.type == .water } }   // Unciv: vacuously true for an empty list
-    /// Unciv `utils/CollectionExtensions.randomWeighted(weights, random)` — birebir:
+    /// Unciv `utils/CollectionExtensions.randomWeighted(weights, random)` - exactly:
     ///   `totalWeight = weights.sum()` (Float), `randDouble = random.nextDouble()`,
     ///   `sum += weights[i] / totalWeight` (Float), `if (randDouble <= sum) return this[i]`,
-    ///   aksi hâlde `return last()`.
-    /// Üç davranış kritik:
-    ///   * `nextDouble()` **her zaman** bir kez çekilir — tek öğede de, toplam 0'da da.
-    ///   * Toplam 0 ise `w / 0f` NaN (ya da ±Inf) verir, karşılaştırma hep false kalır ve
-    ///     **ek çekim yapmadan** son öğe döner. Eski `rng.pick(items)` dalı hem farklı öğe
-    ///     seçiyor hem de akıştan fazladan bir `nextInt` tüketiyordu.
-    ///   * Ağırlıklar Float; toplam da Float olarak birikir (Double ile sınırda farklı öğe çıkar).
-    /// Unciv boş listede `NoSuchElementException` atar; biz hiç çekim yapmadan nil döneriz.
+    ///   otherwise `return last()`.
+    /// Three behaviours matter:
+    ///   * `nextDouble()` is **always** drawn once - for a single item and for a total of 0 too.
+    ///   * With a total of 0, `w / 0f` is NaN (or ±Inf), the comparison stays false and the last item is
+    ///     returned **without another draw**. The old `rng.pick(items)` branch both chose a different item
+    ///     and consumed an extra `nextInt` from the stream.
+    ///   * The weights are Float and the sum accumulates as Float (Double picks a different item at the boundary).
+    /// Unciv throws `NoSuchElementException` on an empty list; we return nil without drawing.
     private static func randomWeighted<T>(_ items: [T], _ rng: inout SeededRandom, _ weight: (T) -> Double) -> T? {
         if items.isEmpty { return nil }
         let ws = items.map { Float(weight($0)) }
@@ -216,14 +252,14 @@ final class MapRegions {
         }
         return items.last
     }
-    /// Karonun Unciv (x, y) konumu — harita üretimi `stateBasedRandom` tohumları bundan türer.
-    /// `Frame.forExport` yalnızca harita boyutlarına bakar, süreçler arası kararlıdır.
+    /// The tile's Unciv (x, y) position - map generation's `stateBasedRandom` seeds derive from it.
+    /// `Frame.forExport` looks only at the map's dimensions and is stable across processes.
     private func uncivPosition(_ i: Int) -> (x: Int, y: Int) {
         let c = map.tiles[i].coord
-        return UncivSave.Frame.forExport(width: map.width, height: map.height).unciv(col: c.offsetCol, row: c.offsetRow)
+        return UncivSave.Frame.forMap(map).unciv(col: c.offsetCol, row: c.offsetRow)
     }
-    /// Unciv `GameContext.hashCode()` içindeki `Region?.hash() = rect.hashCode()` — libGDX
-    /// `Rectangle.hashCode()`. Yalnızca `rect` girer; bölgenin karoları, tipi, lüksü girmez.
+    /// `Region?.hash() = rect.hashCode()` inside Unciv's `GameContext.hashCode()` - libGDX
+    /// `Rectangle.hashCode()`. Only `rect` goes in; the region's tiles, type and luxury do not.
     private func regionRectHash(_ r: Region) -> Int32 {
         gdxRectangleHash(x: r.rect.x, y: r.rect.y, width: r.rect.width, height: r.rect.height)
     }
@@ -257,7 +293,7 @@ final class MapRegions {
     /// Unciv HexMath.getColumn / getRow: a tile's place in Unciv's own hex space. getRow is `(x + y) / 2`, which
     /// truncates towards zero - one row too high for an odd column below row 0. Only the trimming reads it.
     private func uncivColRow(_ t: Tile) -> (col: Double, row: Double) {
-        let p = UncivSave.Frame.forExport(width: map.width, height: map.height).unciv(col: t.coord.offsetCol, row: t.coord.offsetRow)
+        let p = UncivSave.Frame.forMap(map).unciv(col: t.coord.offsetCol, row: t.coord.offsetRow)
         return (Double(p.y - p.x), Double((p.x + p.y) / 2))
     }
     /// Unciv measures every region rectangle in its own column and row space, whatever the map's shape.
@@ -278,7 +314,7 @@ final class MapRegions {
     /// (x + radius, y - radius), else (x - radius, y + radius) - `2 * radius` columns west or east on the same row,
     /// radius being mapSize.width / 2 on a rectangular map.
     private func uncivTileIndex(_ x: Int, _ y: Int) -> Int? {
-        let o = UncivSave.Frame.forExport(width: map.width, height: map.height).ours(x: x, y: y)
+        let o = UncivSave.Frame.forMap(map).ours(x: x, y: y)
         func at(_ col: Int) -> Int? {
             guard col >= 0, col < map.width, o.row >= 0, o.row < map.height else { return nil }
             let i = o.row * map.width + col
@@ -458,7 +494,7 @@ final class MapRegions {
         return nil
     }
     private func assignRegionTypes() {
-        let types = rs.terrains.values.filter { regionPriority($0) != nil }.sorted { (regionPriority($0) ?? 0, $0.name) < (regionPriority($1) ?? 0, $1.name) }
+        let types = rs.terrainOrder.compactMap { rs.terrains[$0] }.filter { regionPriority($0) != nil }.enumerated().sorted { (regionPriority($0.element) ?? 0, $0.offset) < (regionPriority($1.element) ?? 0, $1.offset) }.map { $0.element }   // MapRegions.kt:394-395: a stable sortedBy over Terrains.json order
         for region in regions {
             countTerrains(region)
             for type in types {
@@ -476,7 +512,7 @@ final class MapRegions {
         if !isCoastal(t) && neighborIndices(i).contains(where: { isCoastal(map.tiles[$0]) }) { d.isTwoFromCoast = true }
         let region = regionOf(i)
         let features = t.features.compactMap { rs.terrains[$0] }
-        let toCheck: Terrain? = features.isEmpty ? rs.terrains[t.baseTerrain] : (features.first { $0.unbuildable } ?? features.first)
+        let toCheck: Terrain? = features.isEmpty ? rs.terrains[baseObject(t)] : (features.first { $0.unbuildable } ?? features.first)
         guard let terrain = toCheck else { return d }
         let qualities = terrain.uniqueObjects.filter { $0.pattern == "Considered [] when determining start locations" }
         for u in qualities where conditionalsApply(u, tile: t, region: region) {
@@ -496,6 +532,7 @@ final class MapRegions {
         return d
     }
     private func placeImpact(_ type: ImpactType, _ i: Int, radius: Int) {
+        MeasureSetup.log("IMP \(type.uncivName) \(uncivPosition(i).x),\(uncivPosition(i).y) \(radius)")
         tileData[i].impacts[type] = 99
         guard radius > 0 else { return }
         for ring in 1...radius {
@@ -518,12 +555,13 @@ final class MapRegions {
         // Unciv `regions.firstOrNull { it.tiles.contains(tile) }`: the first region holding the tile
         for (ri, r) in regions.enumerated() { for i in r.tiles where regionOfTile[i] == -1 { regionOfTile[i] = ri } }
         tileData = (0..<map.tiles.count).map { evaluateTileData($0) }
-        let dbgF = UncivSave.Frame.forExport(width: map.width, height: map.height)
+        let dbgF = UncivSave.Frame.forMap(map)
         func dbgP(_ i: Int) -> String { let p = dbgF.unciv(col: map.tiles[i].coord.offsetCol, row: map.tiles[i].coord.offsetRow); return "\(p.x),\(p.y)" }
         if let f = MapRegions.debugRegionDump { for i in map.uncivTileListOrder() { let d = tileData[i]; f("TF \(dbgP(i)) j=\(d.isJunk) f=\(d.isFood) p=\(d.isProd) g=\(d.isGood) two=\(d.isTwoFromCoast) coast=\(isCoastal(map.tiles[i])) riv=\(map.tiles[i].riverAdjacent)\n") } }
-        for region in regions.sorted(by: { $0.totalFertility < $1.totalFertility }) { findStart(region)
+        // Unciv MapRegions.kt:250 `regions.sortedBy { it.totalFertility }` - stable: equal fertility keeps the regions' order
+        for region in regions.enumerated().sorted(by: { ($0.element.totalFertility, $0.offset) < ($1.element.totalFertility, $1.offset) }).map(\.element) { findStart(region)
             if let f = MapRegions.debugRegionDump { let k = regions.firstIndex { $0 === region } ?? -1; for i in map.uncivTileListOrder() { let d = tileData[i]; if d.startScore != 0 || d.closeStartPenalty != 0 { f("TD \(k) \(dbgP(i)) s=\(d.startScore) g=\(d.isGoodStart) pen=\(d.closeStartPenalty)\n") } } } }
-        if let f = MapRegions.debugRegionDump { for (k, r) in regions.enumerated() { let p = r.startPosition.map { UncivSave.Frame.forExport(width: map.width, height: map.height).unciv(col: $0.offsetCol, row: $0.offsetRow) }; f("START \(k) type=\(r.type) pos=HexCoord(x=\(p?.x ?? 999), y=\(p?.y ?? 999))\n") } }
+        if let f = MapRegions.debugRegionDump { for (k, r) in regions.enumerated() { let p = r.startPosition.map { UncivSave.Frame.forMap(map).unciv(col: $0.offsetCol, row: $0.offsetRow) }; f("START \(k) type=\(r.type) pos=HexCoord(x=\(p?.x ?? 999), y=\(p?.y ?? 999))\n") } }
         for region in regions { if let s = region.startPosition, let i = index(s) { normalizeStart(i, isMinorCiv: false) } }
         var biases: [String: [String]] = [:]
         for civ in civs { biases[civ] = noStartBias ? [] : startBias(nation: civ) }
@@ -573,8 +611,8 @@ final class MapRegions {
         }
         for civ in randomCivs {
             // Unciv MapRegions.kt:382 `civ.state.stateBasedRandom("MapRegions.assignRegions")`.
-            // Harita üretimi sırasında `civ.state` hâlâ `GameContext.EmptyState`'tir (hash 1237),
-            // yani her civ AYNI tohumu alır. Unciv'de de öyle — birebir kopyalandı.
+            // During map generation `civ.state` is still `GameContext.EmptyState` (hash 1237),
+            // so every civ gets the SAME seed. It is so in Unciv too - copied exactly.
             var civRng = mapGenCivStateRandom("MapRegions.assignRegions")
             guard let r = civRng.pick(unpicked) else { break }
             take(civ, r)
@@ -667,7 +705,7 @@ final class MapRegions {
         // Panic: turn the rectangle origin into land.
         let c = map.normalize(HexCoord.fromOffset(col: Int(region.rect.x), row: Int(region.rect.y)))
         guard let i = index(c) ?? region.tiles.first ?? map.tiles.indices.first else { return }
-        map.tiles[i].baseTerrain = rs.terrains.values.first { $0.type == .land }?.name ?? "Grassland"
+        setBaseTerrainName(i, rs.terrainOrder.lazy.compactMap({ self.rs.terrains[$0] }).first { $0.type == .land }?.name ?? "Grassland")   // Unciv RegionStartFinder.kt:130 ruleset.terrains.values.first: Terrains.json order
         map.tiles[i].features = []
         setRegionStart(region, i)
     }
@@ -727,7 +765,7 @@ final class MapRegions {
         }
         var list = Stats()
         var nullified = false
-        for name in [t.baseTerrain] + (t.naturalWonder.map { [$0] } ?? []) + t.features {
+        for name in [baseObject(t)] + (t.naturalWonder.map { [$0] } ?? []) + t.features {
             guard let terrain = rs.terrains[name] else { continue }
             if terrain.uniqueObjects.contains(where: { $0.pattern == "Nullifies all other stats this tile provides" && conditionalsApply($0, tile: t, region: nil) }) {
                 list = singleTerrainStats(terrain); nullified = true; break
@@ -747,7 +785,7 @@ final class MapRegions {
         let t = map.tiles[i]
         let base = startNormalizerTileStats(t)[stat]
         if unimproved { return base }
-        let lastName = t.features.last ?? t.naturalWonder ?? t.baseTerrain   // Unciv tile.lastTerrain
+        let lastName = t.features.last ?? t.naturalWonder ?? baseObject(t)   // Unciv tile.lastTerrain
         let best = rs.improvements.values.filter { !$0.isGreatImprovement && $0.uniqueTo == nil && $0.terrainsCanBeBuiltOn.contains(lastName) }.map { $0.stats[stat] }.max() ?? 0
         return base + best
     }
@@ -760,6 +798,7 @@ final class MapRegions {
         if !isMinorCiv && strategicBalance { placeStrategicBalanceResources(i) }
         normalizeProduction(i, isMinorCiv: isMinorCiv)
         let needed = calculateFoodBonusesNeeded(i, isMinorCiv: isMinorCiv)
+        MeasureSetup.log("SNF \(uncivPosition(i).x),\(uncivPosition(i).y) minor=\(isMinorCiv) needed=\(needed)")
         placeFoodBonuses(i, isMinorCiv: isMinorCiv, needed: needed)
         if isMinorCiv { return }
         addProductionBonuses(i)
@@ -772,11 +811,11 @@ final class MapRegions {
         let early = tilesInRange(c, 1...2).reduce(0) { $0 + (potentialYield($1, "Food", unimproved: true) > 0 ? Int(potentialYield($1, "Production", unimproved: true)) : 0) }
         if inner == 0 || (inner < 2 && outer < 8) || (isMinorCiv && inner < 4) {
             let spots = neighborIndices(i).filter { let t = map.tiles[$0]; return t.isLand && t.features.isEmpty && !adjacentToFreshWater(t) && !t.isImpassable }
-            let hill = rs.terrains.values.filter { $0.type == .terrainFeature && $0.stats.production >= 2 && !$0.uniques.contains("Rare feature") }.sorted { $0.name < $1.name }.first?.name
+            let hill = rs.terrainOrder.lazy.compactMap { self.rs.terrains[$0] }.first { $0.type == .terrainFeature && $0.stats.production >= 2 && !$0.uniques.contains("Rare feature") }?.name   // ruleset.terrains.values.firstOrNull (StartNormalizer.kt:73)
             // Unciv StartNormalizer.kt:52 `GameContext(civInfo = startTile.getOwner(), tile = startTile)`.
-            // Harita üretiminde karo sahipsizdir (`Tile.getOwner() = getCity()?.civ`, şehir yok), yani
-            // bağlam `GameContext(tile = startTile)` ile AYNI hash'i verir — Unciv.jar'da ölçüldü.
-            // Aşağıdaki iki `rng.shuffled` Unciv'de tohumsuz `shuffled()`; paylaşılan akışta bırakıldı.
+            // During map generation the tile has no owner (`Tile.getOwner() = getCity()?.civ`, no city), so the
+            // context gives the SAME hash as `GameContext(tile = startTile)` - measured on Unciv.jar.
+            // The two `rng.shuffled` below are unseeded `shuffled()` in Unciv; left on the shared stream.
             let prodPos = uncivPosition(i)
             var prodRng = mapGenTileRandom("StartNormalizer.normalizeProduction", x: prodPos.x, y: prodPos.y)
             if let s = prodRng.pick(spots), let h = hill { map.tiles[s].features.append(h) }
@@ -784,14 +823,26 @@ final class MapRegions {
         if !isMinorCiv && inner < 3 && early < 6 {
             let lastEra = rs.eras.count - 1
             let earlyEras = Set(rs.eras.enumerated().filter { $0.offset <= lastEra / 3 }.map { $0.element.name })
-            let valid = rng.shuffled(rs.resourcesInOrder.filter { r in r.resourceType == "Strategic" && (r.revealedBy == nil || earlyEras.contains(rs.techs[r.revealedBy!]?.era ?? "")) })
+            let valid = MeasureSetup.shuffled("StartNormalizer:92", rs.resourcesInOrder.filter { r in r.resourceType == "Strategic" && (r.revealedBy == nil || earlyEras.contains(rs.techs[r.revealedBy!]?.era ?? "")) }, &rng)
+            // (measured: Unciv's lazy Sequence, every resource's try walking it afresh from the one Random)
+            if let lazy = MeasureSetup.lazyShuffled("StartNormalizer:93", tilesAtDistance(c, 2)) {
+                for r in valid { if tryAddingResource(r, amount: 1, tiles: lazy) > 0 { break } }
+                return
+            }
             let candidates = rng.shuffled(tilesAtDistance(c, 2))
             for r in valid { if tryAddingResource(r, amount: 1, tiles: candidates) > 0 { break } }
         }
     }
     private func placeStrategicBalanceResources(_ i: Int) {
         let c = map.tiles[i].coord
-        let candidates = rng.shuffled(tilesInRange(c, 1...2)) + rng.shuffled(tilesAtDistance(c, 3))
+        // (measured: Unciv's two lazy Sequences joined, walked afresh by every try and the fallback's filter)
+        if let a = MeasureSetup.lazyShuffled("StartNormalizer:108", tilesInRange(c, 1...2)), let b = MeasureSetup.lazyShuffled("StartNormalizer:109", tilesAtDistance(c, 3)) {
+            placeStrategicBalanceResources(candidates: [a, b].joined())
+            return
+        }
+        placeStrategicBalanceResources(candidates: rng.shuffled(tilesInRange(c, 1...2)) + rng.shuffled(tilesAtDistance(c, 3)))
+    }
+    private func placeStrategicBalanceResources<S: Sequence>(candidates: S) where S.Element == Int {
         for r in rs.resourcesInOrder.filter({ $0.uniques.contains("Guaranteed with Strategic Balance resource option") }) {
             if tryAddingResource(r, amount: 1, tiles: candidates, majorDeposit: true) == 0 {
                 let tiles = isWaterOnly(r) ? candidates.filter { map.tiles[$0].isWater && !map.tiles[$0].isImpassable } : candidates.filter { map.tiles[$0].isLand && !map.tiles[$0].isImpassable }
@@ -806,14 +857,14 @@ final class MapRegions {
         var needed = grass.count >= 9 && plains.isEmpty ? 2 : (grass.count >= 6 && plains.count <= 4 ? 1 : 0)
         let bonuses = rs.resourcesInOrder.filter { $0.resourceType == "Bonus" && $0.stats.production > 0 }
         guard !bonuses.isEmpty else { return }
-        // Unciv StartNormalizer.kt:140 `GameContext(gameInfo = startTile.tileMap.gameInfo)` — karo
-        // DEĞİL, oyun bağlamı: tohum yalnızca gameId/harita tohumuna bağlı, her start için aynı akış.
+        // Unciv StartNormalizer.kt:140 `GameContext(gameInfo = startTile.tileMap.gameInfo)` - the game
+        // context, NOT the tile: the seed depends only on the gameId / map seed, the same stream for every start.
         var bonusRng = mapGenGameRandom("StartNormalizer.addProductionBonuses", gameHash: gameHash)
         while needed > 0, !grass.isEmpty {
             let plot = bonusRng.pick(grass)!
             grass.removeAll { $0 == plot }
             if map.tiles[plot].resource != nil { continue }
-            if let b = bonusRng.pick(bonuses.filter { generatesNaturallyOn($0, map.tiles[plot]) }) { map.tiles[plot].resource = b.name; needed -= 1 }
+            if let b = bonusRng.pick(bonuses.filter { generatesNaturallyOn($0, map.tiles[plot]) }) { map.tiles[plot].resource = b.name; traceResource(plot, "StartNormalizer.addProductionBonuses"); needed -= 1 }
         }
     }
     private func calculateFoodBonusesNeeded(_ i: Int, isMinorCiv: Bool) -> Int {
@@ -836,36 +887,36 @@ final class MapRegions {
         }
         if legendaryStart { needed += 2 }
         if !isMinorCiv && needed < 3 && totalTwo == 0 {
-            let twoFood = rs.terrains.values.filter { $0.type == .land && $0.stats.food >= 2 }.sorted { $0.name < $1.name }.first?.name
+            let twoFood = rs.terrainOrder.lazy.compactMap { self.rs.terrains[$0] }.first { $0.type == .land && $0.stats.food >= 2 }?.name   // StartNormalizer.kt:227: Terrains.json order
             let innerSpots = neighborIndices(i).filter { let t = map.tiles[$0]; return t.isLand && !t.isImpassable && t.features.isEmpty && t.resource == nil }
             let outerSpots = tilesAtDistance(c, 2).filter { let t = map.tiles[$0]; return t.isLand && !t.isImpassable && t.features.isEmpty && t.resource == nil }
-            if let terrain = twoFood, let spot = rng.pick(innerSpots) ?? rng.pick(outerSpots) { map.tiles[spot].baseTerrain = terrain } else { needed = 3 }
+            if let terrain = twoFood, let spot = MeasureSetup.seqFirst("StartNormalizer:233", innerSpots, &rng) ?? MeasureSetup.seqFirst("StartNormalizer:233b", outerSpots, &rng) { setBaseTerrainName(spot, terrain) } else { needed = 3 }
         }
         return needed
     }
     private func placeFoodBonuses(_ i: Int, isMinorCiv: Bool, needed: Int) {
         let c = map.tiles[i].coord
         // Unciv StartNormalizer.kt:249 `GameContext(tile = startTile).stateBasedRandom("StartNormalizer.placeFoodBonuses")`
-        // — üreteç fonksiyon başında bir kez kurulur. Aday listesinin `shuffled()`'ı Unciv'de
-        // tohumsuzdur; paylaşılan akışta bırakıldı.
+        // - the generator is built once at the top of the function. The candidate list's `shuffled()` is
+        // unseeded in Unciv; left on the shared stream.
         let foodPos = uncivPosition(i)
         var foodRng = mapGenTileRandom("StartNormalizer.placeFoodBonuses", x: foodPos.x, y: foodPos.y)
         var still = needed
-        let oasis = rs.terrains.values.filter { t in t.type == .terrainFeature && t.uniques.contains("Rare feature") && t.stats.food >= 2 && t.stats.food + t.stats.production + t.stats.gold >= 3 && t.occursOn.contains { rs.terrains[$0]?.type == .land } }.sorted { $0.name < $1.name }.first
+        let oasis = rs.terrainOrder.lazy.compactMap { self.rs.terrains[$0] }.first { t in t.type == .terrainFeature && t.uniques.contains("Rare feature") && t.stats.food >= 2 && t.stats.food + t.stats.production + t.stats.gold >= 3 && t.occursOn.contains { self.rs.terrains[$0]?.type == .land } }   // StartNormalizer.kt:251: Terrains.json order
         var canPlaceOasis = oasis != nil
         var placedFirst = 0, placedSecond = 0
         let range = isMinorCiv ? 2 : 3
-        var candidates = rng.shuffled(tilesInRange(c, 1...range).filter { i in map.tiles[i].resource == nil && !(oasis.map { map.tiles[i].features.contains($0.name) } ?? false) })
+        var candidates = MeasureSetup.seqShuffled("StartNormalizer:267", tilesInRange(c, 1...range).filter { i in map.tiles[i].resource == nil && !(oasis.map { map.tiles[i].features.contains($0.name) } ?? false) }, &rng)
         candidates.sort { map.tiles[$0].coord.distance(to: c) < map.tiles[$1].coord.distance(to: c) }
         while still > 0, !candidates.isEmpty {
             let plot = candidates.removeFirst()
             let t = map.tiles[plot]
-            if rs.terrains[t.baseTerrain]?.uniqueObjects.contains(where: { $0.pattern == "Never receives any resources" && conditionalsApply($0, tile: t, region: nil) }) == true { continue }
+            if rs.terrains[baseObject(t)]?.uniqueObjects.contains(where: { $0.pattern == "Never receives any resources" && conditionalsApply($0, tile: t, region: nil) }) == true { continue }
             let valid = rs.resourcesInOrder.filter { $0.resourceType == "Bonus" && $0.stats.food >= 1 && generatesNaturallyOn($0, t) }
-            let goodForOasis = canPlaceOasis && (oasis!.occursOn.contains(t.features.last ?? t.baseTerrain))
+            let goodForOasis = canPlaceOasis && (oasis!.occursOn.contains(lastTerrain(t)?.name ?? ""))
             if !valid.isEmpty || goodForOasis {
                 if goodForOasis { map.tiles[plot].features.append(oasis!.name); canPlaceOasis = false }
-                else if let r = foodRng.pick(valid) { map.tiles[plot].resource = r.name }
+                else if let r = foodRng.pick(valid) { map.tiles[plot].resource = r.name; traceResource(plot, "StartNormalizer.placeFoodBonuses") }
                 let d = t.coord.distance(to: c)
                 if d == 1 { placedFirst += 1; if placedFirst == 2 { candidates.sort { abs(map.tiles[$0].coord.distance(to: c) * 10 - 22) < abs(map.tiles[$1].coord.distance(to: c) * 10 - 22) } } }
                 else if d == 2 { placedSecond += 1; if placedSecond == 3 { candidates.sort { abs(map.tiles[$0].coord.distance(to: c) * 10 - 17) > abs(map.tiles[$1].coord.distance(to: c) * 10 - 17) } } }
@@ -899,13 +950,17 @@ final class MapRegions {
         var amount: [String: Int] = [:]
         for r in rs.resources.values { amount[r.name] = 0 }
         // Unciv LuxuryResourcePlacementLogic.kt:29 `GameContext(gameInfo = regions[0].tileMap.gameInfo)`
-        // — dört şehir devleti lüksü boyunca TEK akış (`assignCityStateLuxuries(..., globalRng)`).
+        // - ONE stream across the four city-state luxuries (`assignCityStateLuxuries(..., globalRng)`).
         var globalRng = mapGenGameRandom("LuxuryResourcePlacementLogic.assignLuxuries", gameHash: gameHash)
-        for region in regions.sorted(by: { (regionPriority(rs.terrains[$0.type]) ?? 99999) < (regionPriority(rs.terrains[$1.type]) ?? 99999) }) {
+        // Unciv LuxuryResourcePlacementLogic.kt:51 `regions.sortedBy { getRegionPriority(ruleset.terrains[it.type]) }` - stable
+        // (every region of one type ties), and Kotlin's compareValues puts a null priority (a type no region requirement
+        // names, which only a mod's terrain can be) before every number; "Hybrid", no terrain at all, is 99999
+        func luxuryOrder(_ region: Region) -> Int { regionPriority(rs.terrains[region.type]) ?? Int.min }
+        for region in regions.enumerated().sorted(by: { (luxuryOrder($0.element), $0.offset) < (luxuryOrder($1.element), $1.offset) }).map(\.element) {
             let candidates = candidateLuxuries(assignable, amount, maxRegionsWithLuxury, fallbackWeightings, region)
             if candidates.isEmpty { continue }
             // Unciv LuxuryResourcePlacementLogic.kt:52 `GameContext(gameInfo = ..., region = region)`
-            // — bölge başına YENİ akış; bölgenin katkısı yalnızca `rect.hashCode()`'udur.
+            // - a NEW stream per region; the region contributes only its `rect.hashCode()`.
             var regionRng = mapGenGameRandom("LuxuryResourcePlacementLogic.assignLuxuries", gameHash: gameHash, regionRectHash: regionRectHash(region))
             guard let picked = MapRegions.randomWeighted(candidates, &regionRng, { r in
                 let w = r.uniqueObjects.first { $0.pattern == "Generated with weight []" && conditionalsApply($0, tile: nil, region: region) }?.double(0) ?? 1
@@ -920,7 +975,7 @@ final class MapRegions {
             guard let picked = MapRegions.randomWeighted(candidates, &globalRng, { r in r.uniqueObjects.first { $0.pattern == "Generated near City States with weight []" }?.double(0) ?? 1 }) else { break }
             cityStateLuxuries.append(picked.name); amount[picked.name] = 1
         }
-        let remaining = rng.shuffled(assignable.filter { amount[$0.name] == 0 }.map { $0.name })
+        let remaining = MeasureSetup.shuffled("LuxuryResourcePlacementLogic:96", assignable.filter { amount[$0.name] == 0 }.map { $0.name }, &rng)
         let disabledPercent = 100 - Int(min(pow(Double(map.realTileCount), 0.2) * 16, 100))
         let disabled = (remaining.count * disabledPercent) / 100
         return (cityStateLuxuries, Array(remaining.dropFirst(disabled)))
@@ -944,7 +999,7 @@ final class MapRegions {
         for s in specials {
             let target = Int(Double(regions.count) * resourceSetting.specialLuxuriesTargetFactor)
             let n = max(2, target - (placedSpecials[s.name] ?? 0))
-            _ = tryAddingResource(s, amount: n, tiles: rng.shuffled(realIndices), ratio: 1, respectImpacts: true, baseImpact: 6, randomImpact: 0)
+            _ = tryAddingResource(s, amount: n, tiles: MeasureSetup.isOn ? MeasureSetup.seqShuffled("LuxuryResourcePlacementLogic:225", map.uncivTileListOrder(), &rng) : rng.shuffled(realIndices), ratio: 1, respectImpacts: true, baseImpact: 6, randomImpact: 0)
         }
     }
     private func placeLuxuriesAtMajorStarts(_ randomLuxuries: [String]) {
@@ -965,19 +1020,21 @@ final class MapRegions {
             // `getTilesInDistanceRange(1..2).shuffled().sortedBy {}` is a lazy Sequence (Sequence.shuffled builds a
             // `sequence {}`): every pass over it shuffles and sorts afresh - the first pass, the second pass's head
             // and each compensation try
-            func firstPass() -> [Int] { byFertility(rng.shuffled(tilesInRange(s, 1...2))) }
+            // (measured: Unciv's one Random of that shuffled(), each pass drawing on from it)
+            let lazyFirst = MeasureSetup.lazyShuffled("LuxuryResourcePlacementLogic:400", tilesInRange(s, 1...2))
+            func firstPass() -> [Int] { byFertility(lazyFirst.map { Array($0) } ?? rng.shuffled(tilesInRange(s, 1...2))) }
             target -= tryAddingResource(lux, amount: target, tiles: firstPass(), ratio: 0.5)
             if target > 0 {
                 let head = firstPass()
-                let second = head + byFertility(rng.shuffled(tilesAtDistance(s, 3)))
+                let second = head + byFertility(MeasureSetup.seqShuffled("LuxuryResourcePlacementLogic:411", tilesAtDistance(s, 3), &rng))
                 target -= tryAddingResource(lux, amount: target, tiles: second)
             }
             if target > 0 { for name in randomLuxuries { if let r = rs.resources[name], tryAddingResource(r, amount: 1, tiles: firstPass()) > 0 { break } } }
         }
     }
     private func placeLuxuriesAtMinorStarts(randomLuxuries: [String], cityStateLuxuries: [String]) {
-        // Unciv LuxuryResourcePlacementLogic.kt:354 — üreteç döngüden ÖNCE bir kez kurulur ve
-        // yalnızca `rng.nextInt(100)` ondan çekilir; listelerin `shuffled()`'ı Unciv'de tohumsuzdur.
+        // Unciv LuxuryResourcePlacementLogic.kt:354 - the generator is built once BEFORE the loop and only
+        // `rng.nextInt(100)` is drawn from it; the lists' `shuffled()` is unseeded in Unciv.
         var minorLuxRng = mapGenGameRandom("LuxuryResourcePlacementLogic.placeLuxuriesAtMinorCivStartLocations", gameHash: gameHash)
         // `startingLocationsByNation.filterKeys { isCityState }`: the HashMap's bucket order over ALL its keys
         // (the capacity counts the majors too), filtered afterwards
@@ -986,13 +1043,15 @@ final class MapRegions {
             let region = regionOf(i)
             let tiles = tilesInRange(s, 1...2)
             let global = region?.luxury != nil ? randomLuxuries + [region!.luxury!] : randomLuxuries
-            let candidates = minorLuxRng.nextInt(below: 100) >= 25 ? rng.shuffled(cityStateLuxuries) + rng.shuffled(global) : rng.shuffled(global) + rng.shuffled(cityStateLuxuries)
+            let candidates = minorLuxRng.nextInt(below: 100) >= 25
+                ? MeasureSetup.shuffled("LuxuryResourcePlacementLogic:364", cityStateLuxuries, &rng) + MeasureSetup.shuffled("LuxuryResourcePlacementLogic:364b", global, &rng)
+                : MeasureSetup.shuffled("LuxuryResourcePlacementLogic:366", global, &rng) + MeasureSetup.shuffled("LuxuryResourcePlacementLogic:366b", cityStateLuxuries, &rng)
             for name in candidates { if let r = rs.resources[name], tryAddingResource(r, amount: 1, tiles: tiles) > 0 { break } }
         }
     }
     private func addRegionalLuxuries() {
-        // Unciv LuxuryResourcePlacementLogic.kt:309 — tek akış, bütün bölgeler boyunca sürüyor.
-        // Çekim `nextFloat()`, `nextDouble()` DEĞİL (aynı tohumdan farklı sayı dizisi verirler).
+        // Unciv LuxuryResourcePlacementLogic.kt:309 - one stream, running across all regions.
+        // The draw is `nextFloat()`, NOT `nextDouble()` (they give different sequences from the same seed).
         var regionalRng = mapGenGameRandom("LuxuryResourcePlacementLogic.addRegionalLuxuries", gameHash: gameHash)
         let size = map.realTileCount
         let ideal = max(2, size / 500)
@@ -1016,18 +1075,21 @@ final class MapRegions {
     }
     private func addRandomLuxuries(_ randomLuxuries: [String]) {
         guard !randomLuxuries.isEmpty else { return }
-        // Unciv LuxuryResourcePlacementLogic.kt:274 — tek çekim: `rng.nextInt(regions.size)`.
+        // Unciv LuxuryResourcePlacementLogic.kt:274 - a single draw: `rng.nextInt(regions.size)`.
         var randomLuxRng = mapGenGameRandom("LuxuryResourcePlacementLogic.addRandomLuxuries", gameHash: gameHash)
         var target = Int(pow(Double(map.realTileCount), 0.45))
         target = target * resourceSetting.randomLuxuriesPercent / 100
         target += randomLuxRng.nextInt(below: regions.count)
         let minimum = Int(pow(Double(map.realTileCount), 0.2))
         // `tileMap.values.asSequence().shuffled()` is a lazy Sequence: each luxury's pass over it is a new permutation
-        for (idx, name) in rng.shuffled(randomLuxuries).enumerated() {
+        // (measured: Unciv's one lazy Sequence, every luxury walking it afresh from the one Random)
+        let worldTiles = MeasureSetup.lazyShuffled("LuxuryResourcePlacementLogic:280", map.uncivTileListOrder())
+        for (idx, name) in MeasureSetup.shuffled("LuxuryResourcePlacementLogic:281", randomLuxuries, &rng).enumerated() {
             guard let r = rs.resources[name] else { continue }
             let forThis: Int
             if randomLuxuries.count > 8 { forThis = target / 10 }
             else { forThis = max(max(3, minimum - idx), Int(Double(target) * (MapRegions.randomLuxuryRatios[randomLuxuries.count]?[idx] ?? 0.1) + 0.5)) }
+            if let w = worldTiles { _ = tryAddingResource(r, amount: forThis, tiles: w, ratio: 0.25, respectImpacts: true, baseImpact: 4, randomImpact: 2); continue }
             _ = tryAddingResource(r, amount: forThis, tiles: rng.shuffled(map.uncivTileListOrder()), ratio: 0.25, respectImpacts: true, baseImpact: 4, randomImpact: 2)
         }
     }
@@ -1036,10 +1098,10 @@ final class MapRegions {
         for region in regions {
             guard let s = region.startPosition else { continue }
             let tiles = tilesInRange(s, 1...2)
-            var candidates = rng.shuffled(randomLuxuries)
-            if !strategicBalance { candidates += rng.shuffled(specials.map { $0.name }) }
-            candidates += rng.shuffled(cityStateLuxuries)
-            candidates += rng.shuffled(regions.compactMap { $0.luxury })
+            var candidates = MeasureSetup.shuffled("LuxuryResourcePlacementLogic:244", randomLuxuries, &rng)
+            if !strategicBalance { candidates += MeasureSetup.shuffled("LuxuryResourcePlacementLogic:246", specials.map { $0.name }, &rng) }
+            candidates += MeasureSetup.shuffled("LuxuryResourcePlacementLogic:248", cityStateLuxuries, &rng)
+            candidates += MeasureSetup.shuffled("LuxuryResourcePlacementLogic:249", regions.compactMap { $0.luxury }, &rng)
             for name in candidates {
                 if let r = rs.resources[name], tryAddingResource(r, amount: 1, tiles: tiles) > 0 {
                     if placedSpecials[name] != nil { placedSpecials[name]! += 1 }
@@ -1075,12 +1137,17 @@ final class MapRegions {
             if !common.isEmpty && common.count <= unassigned.count { for r in common { r.assignedMinorCivs.append(unassigned.removeFirst()) } }
         }
         while !unassigned.isEmpty && unassigned.count >= regions.count && !regions.isEmpty { for r in regions { r.assignedMinorCivs.append(unassigned.removeFirst()) } }
-        if !unassigned.isEmpty { for r in regions.sorted(by: { $0.totalFertility < $1.totalFertility }).prefix(unassigned.count) { r.assignedMinorCivs.append(unassigned.removeFirst()) } }
+        // Unciv MinorCivPlacer.kt:151 `regions.sortedBy { it.totalFertility }.take(unassignedCivs.size)` - stable
+        if !unassigned.isEmpty {
+            for r in regions.enumerated().sorted(by: { ($0.element.totalFertility, $0.offset) < ($1.element.totalFertility, $1.offset) }).map(\.element).prefix(unassigned.count) {
+                r.assignedMinorCivs.append(unassigned.removeFirst())
+            }
+        }
         tryPlaceMinorCivs(&toUninhabited, in: uninhabitedCoastal)
         tryPlaceMinorCivs(&toUninhabited, in: uninhabitedHinterland)
         // Unciv MinorCivPlacer.kt:179 `unplacedCiv.state.stateBasedRandom("MinorCivPlacer.placeAssignedMinorCivs")`.
-        // `civ.state` harita üretiminde `GameContext.EmptyState` olduğu için her civ aynı tohumu ve
-        // (liste değişmediğinden) aynı bölgeyi alır. Unciv'de de böyle.
+        // `civ.state` is `GameContext.EmptyState` during map generation, so every civ gets the same seed and
+        // (the list being unchanged) the same region. It is so in Unciv too.
         for civ in toUninhabited {
             var civRng = mapGenCivStateRandom("MinorCivPlacer.placeAssignedMinorCivs")
             civRng.pick(regions)?.assignedMinorCivs.append(civ)
@@ -1091,26 +1158,28 @@ final class MapRegions {
     private func assignMinorCivsDirectlyToRegions(_ civs: [String]) -> [String] {
         let ratio = Double(civs.count) / Double(max(1, regions.count))
         let perRegion = ratio > 14 ? 10 : ratio > 11 ? 8 : ratio > 8 ? 6 : ratio > 5.7 ? 4 : ratio > 4.35 ? 3 : ratio > 2.7 ? 2 : ratio > 1.35 ? 1 : 0
-        var unassigned = rng.shuffled(civs)
+        var unassigned = MeasureSetup.shuffled("MinorCivPlacer:206", civs, &rng)
+        MeasureSetup.log("MCA in=\(civs) shuffled=\(unassigned) perRegion=\(perRegion)")
         if perRegion > 0 { for r in regions { let take = Array(unassigned.prefix(perRegion)); r.assignedMinorCivs += take; unassigned.removeFirst(take.count) } }
         return unassigned
     }
     private func prefersCoast(_ nation: String) -> Bool { startBias(nation: nation).contains("Coast") }
     private func canPlaceMinorCiv(_ i: Int) -> Bool {
         let t = map.tiles[i]
-        return !t.isWater && !t.isImpassable && !tileData[i].isJunk && !(rs.terrains[t.baseTerrain]?.uniqueObjects.contains { u in u.pattern == "Considered [] when determining start locations" && u.param(0) == "Undesirable" } ?? false) && map.neighbors(of: t.coord).count == 6
+        return !t.isWater && !t.isImpassable && !tileData[i].isJunk && !(rs.terrains[baseObject(t)]?.uniqueObjects.contains { u in u.pattern == "Considered [] when determining start locations" && u.param(0) == "Undesirable" } ?? false) && map.neighbors(of: t.coord).count == 6
     }
     private func tryPlaceMinorCivs(_ civs: inout [String], in tiles: [Int]) {
         var pool = tiles
         civs.sort { (startBias(nation: $0).count, prefersCoast($0) ? 1 : 0) > (startBias(nation: $1).count, prefersCoast($1) ? 1 : 0) }
         while !pool.isEmpty, let civ = civs.first {
             let preferred = filterTilesByStartBias(pool, startBias(nation: civ))
-            // Unciv MinorCivPlacer.kt:242 `GameContext(gameInfo = tileMap.gameInfo)` — üreteç while
-            // döngüsünün İÇİNDE kuruluyor, yani her turda aynı tohumla sıfırlanıyor; havuz küçüldükçe
-            // seçilen indeks değişiyor. Caller dizesindeki yazım hatası ("MinorCivPlcer") Unciv'in
-            // kendi kaynağında böyle ve TOHUMA GİRİYOR — düzeltilmedi.
+            // Unciv MinorCivPlacer.kt:242 `GameContext(gameInfo = tileMap.gameInfo)` - the generator is built INSIDE
+            // the while loop, so it restarts from the same seed on every pass; the chosen index changes as the
+            // pool shrinks. The misspelling in the caller string ("MinorCivPlcer") is in Unciv's own source and
+            // GOES INTO THE SEED - not corrected.
             var poolRng = mapGenGameRandom("MinorCivPlcer.tryPlaceMinorCivsInTiles", gameHash: gameHash)
             guard let chosen = poolRng.pick(preferred.isEmpty ? pool : preferred) else { break }
+            MeasureSetup.log("MCP \(civ) pool=\(pool.count) pref=\(preferred.count) chosen=\(uncivPosition(chosen).x),\(uncivPosition(chosen).y) skip=\(tileData[chosen].impacts[.minorCiv] != nil)")
             pool.removeAll { $0 == chosen }
             if tileData[chosen].impacts[.minorCiv] != nil { continue }
             civs.removeFirst()
@@ -1142,7 +1211,10 @@ final class MapRegions {
             let elevated = rs.terrains.values.filter { t in t.type == .terrainFeature && t.uniqueObjects.contains { $0.pattern == "Has an elevation of [] for visibility calculations" } }.map { $0.name }.sorted()
             return anonymized(Unique("RULE <in [\(terrain.name)] tiles> " + elevated.map { "<in tiles without [\($0)]>" }.joined(separator: " ")))
         }
-        return anonymized(Unique("RULE <in [Featureless] [\(terrain.name)] tiles>"))
+        // Unciv 4.22.18 getTerrainRule (b7a99ea78, #15958): `<in [{Featureless} {terrain}] tiles>` - the multi-filter the
+        // rulesets' own rules use, so the terrain's list is found (before, "<in [Featureless] [Coast] tiles>" matched no
+        // rule and no tile, and no major deposit was ever placed on a base terrain: coastal oil never came)
+        return anonymized(Unique("RULE <in [{Featureless} {\(terrain.name)}] tiles>"))
     }
     private func placeStrategicAndBonuses() {
         let strategic = rs.resourcesInOrder.filter { $0.resourceType == "Strategic" }
@@ -1164,13 +1236,13 @@ final class MapRegions {
         }
         if fallbackStrategic {
             for terrain in Set(strategic.flatMap { $0.terrainsCanBeFoundOn }).compactMap({ rs.terrains[$0] }) {
-                let key = terrain.type == .terrainFeature ? anonymized(Unique("RULE <in [\(terrain.name)] tiles>")) : anonymized(Unique("RULE <in [Featureless] [\(terrain.name)] tiles>"))
+                let key = terrain.type == .terrainFeature ? anonymized(Unique("RULE <in [\(terrain.name)] tiles>")) : anonymized(Unique("RULE <in [{Featureless} {\(terrain.name)}] tiles>"))   // 4.22.18 (#15958)
                 if ruleLists[key] == nil { ruleLists[key] = []; ruleUniques[key] = Unique(key) }
             }
         }
-        for i in rng.shuffled(realIndices) {
+        for i in MeasureSetup.isOn ? MeasureSetup.seqShuffled("StrategicBonusResourcePlacementLogic:58", map.uncivTileListOrder(), &rng) : rng.shuffled(realIndices) {
             let t = map.tiles[i]
-            if rs.terrains[t.baseTerrain]?.uniqueObjects.contains(where: { $0.pattern == "Never receives any resources" && conditionalsApply($0, tile: t, region: nil) }) == true { continue }
+            if rs.terrains[baseObject(t)]?.uniqueObjects.contains(where: { $0.pattern == "Never receives any resources" && conditionalsApply($0, tile: t, region: nil) }) == true { continue }
             if t.isLand { landList.append(i) }
             let region = regionOf(i)
             for (key, u) in ruleUniques where conditionalsApply(u, tile: t, region: region) { ruleLists[key]!.append(i) }
@@ -1188,7 +1260,7 @@ final class MapRegions {
         let lastEra = rs.eras.count - 1
         let modern = strategic.filter { r in r.revealedBy != nil && rs.eraIndex(rs.techs[r.revealedBy!]?.era ?? "") >= lastEra / 2 }
         if !modern.isEmpty {
-            // Unciv StrategicBonusResourcePlacementLogic.kt:265 — tek akış, bütün şehir devletleri boyunca.
+            // Unciv StrategicBonusResourcePlacementLogic.kt:265 - one stream, across all city-states.
             var modernRng = mapGenGameRandom("StrategicBonusResourcePlacementLogic.placeSmallDepositsOfModernStrategicResourcesOnCityStates", gameHash: gameHash)
             // `startingLocationsByNation.filterKeys { isCityState }`: HashMap bucket order over all the nations
             for nation in javaHashMapOrder(startingLocationOrder) where rs.nations[nation]?.isCityState == true {
@@ -1198,7 +1270,7 @@ final class MapRegions {
         }
         // Minor deposits on land
         // Unciv StrategicBonusResourcePlacementLogic.kt:227 `GameContext(gameInfo = landList[0].tileMap.gameInfo)`
-        // — tek akış; hem ağırlıklı seçim hem de etki yarıçapı ondan çekiliyor.
+        // - one stream; both the weighted choice and the impact radius are drawn from it.
         var minorRng = mapGenGameRandom("StrategicBonusResourcePlacementLogic.placeMinorDepositsOnLand", gameHash: gameHash)
         let frequency = max(1, Int(Double(MapRegions.baseMinorDepositFrequency) * bonusMultiplier))
         let minorToAdd = landList.count / frequency + 1
@@ -1212,11 +1284,12 @@ final class MapRegions {
                 return r.uniqueObjects.filter { $0.pattern == "Minor deposits generated with weight []" && conditionalsApply($0, tile: t, region: regionOf(i)) }.reduce(0.0) { $0 + $1.double(0) }
             }
             if weights.reduce(0, +) <= 0 { continue }
-            // Unciv: `strategicResources.randomWeighted(weightings, rng)` — Float toplam, tek `nextDouble()`,
-            // `randDouble <= sum` karşılaştırması. Elle yazılmış `roll -= w` sürümü sınırda başka öğe seçiyordu.
+            // Unciv: `strategicResources.randomWeighted(weightings, rng)` - a Float sum, a single `nextDouble()`,
+            // the `randDouble <= sum` comparison. A hand-written `roll -= w` version chose another item at the boundary.
             guard let k = MapRegions.randomWeighted(Array(weights.indices), &minorRng, { weights[$0] }) else { continue }
             let picked = strategic[k]
             map.tiles[i].resource = picked.name
+            traceResource(i, "StrategicBonusResourcePlacementLogic.placeMinorDepositsOnLand")
             map.tiles[i].resourceAmount = Tile.depositAmount(picked, on: map.tiles[i], major: false, setting: resourceSettingName)   // Unciv StrategicBonusResourcePlacementLogic: minor deposits
             placeImpact(.strategic, i, radius: minorRng.nextInt(below: 2) + minorRng.nextInt(below: 2))
             totalPlaced[picked.name, default: 0] += 1
@@ -1231,7 +1304,7 @@ final class MapRegions {
         for r in strategic {
             let extra = min(2, regions.count - (totalPlaced[r.name] ?? 0))
             if extra > 0 {
-                let tiles = isWaterOnly(r) ? rng.shuffled(realIndices.filter { map.tiles[$0].isWater }) : landList
+                let tiles = isWaterOnly(r) ? (MeasureSetup.isOn ? MeasureSetup.seqShuffled("StrategicBonusResourcePlacementLogic:181", map.uncivTileListOrder().filter { map.tiles[$0].isWater }, &rng) : rng.shuffled(realIndices.filter { map.tiles[$0].isWater })) : landList
                 _ = tryAddingResource(r, amount: extra, tiles: tiles, respectImpacts: true)
             }
         }
@@ -1246,13 +1319,14 @@ final class MapRegions {
                 _ = placeResourcesInTiles(frequency: Int(rule.double(0) * bonusMultiplier), tiles: list, options: [r], baseImpact: extra, randomImpact: 2 + extra, majorDeposit: false)
             }
             if useFallbackBonuses && r.resourceType == "Bonus" {
-                let list = rng.shuffled(realIndices.filter { r.terrainsCanBeFoundOn.contains(map.tiles[$0].features.last ?? map.tiles[$0].baseTerrain) })
+                let list = MeasureSetup.isOn ? MeasureSetup.shuffled("StrategicBonusResourcePlacementLogic:153", map.uncivTileListOrder().filter { r.terrainsCanBeFoundOn.contains(lastTerrain(map.tiles[$0])?.name ?? "") }, &rng)
+                    : rng.shuffled(realIndices.filter { r.terrainsCanBeFoundOn.contains(lastTerrain(map.tiles[$0])?.name ?? "") })
                 _ = placeResourcesInTiles(frequency: Int(20 * bonusMultiplier), tiles: list, options: [r], baseImpact: 2 + extra, randomImpact: 2 + extra, majorDeposit: false)
             }
         }
         // Bonus in the third ring of every start
-        // Unciv StrategicBonusResourcePlacementLogic.kt:86 — tek akış, bütün bölgeler boyunca.
-        // `tilesAtDistance(s, 3).shuffled()` Unciv'de tohumsuz; paylaşılan akışta bırakıldı.
+        // Unciv StrategicBonusResourcePlacementLogic.kt:86 - one stream, across all regions.
+        // `tilesAtDistance(s, 3).shuffled()` is unseeded in Unciv; left on the shared stream.
         var thirdRingRng = mapGenGameRandom("StrategicBonusResourcePlacementLogic.placeBonusInThirdRingOfStart", gameHash: gameHash)
         for region in regions {
             guard let s = region.startPosition else { continue }
@@ -1275,6 +1349,14 @@ final class MapRegions {
                 let possible = rs.resourcesInOrder.filter { $0.resourceType == "Bonus" && $0.terrainsCanBeFoundOn.contains(terrain) }
                 guard let r = thirdRingRng.pick(possible) else { continue }
                 resource = r
+            }
+            // (measured: Unciv's lazy Sequence, the fish's try walking it afresh from the one Random)
+            if let lazy = MeasureSetup.lazyShuffled("StrategicBonusResourcePlacementLogic:101", tilesAtDistance(s, 3)) {
+                if tryAddingResource(resource, amount: extraUnique != nil ? 2 : 1, tiles: lazy) == 0 {
+                    let fishy = rs.resourcesInOrder.filter { r in r.resourceType == "Bonus" && r.terrainsCanBeFoundOn.contains { rs.terrains[$0]?.type == .water } }
+                    if let f = thirdRingRng.pick(fishy) { _ = tryAddingResource(f, amount: 1, tiles: lazy) }
+                }
+                continue
             }
             let candidates = rng.shuffled(tilesAtDistance(s, 3))
             if tryAddingResource(resource, amount: extraUnique != nil ? 2 : 1, tiles: candidates) == 0 {
@@ -1306,15 +1388,16 @@ final class MapRegions {
         for o in options { detailed[o.name] = 0 }
         var fallbackTiles: [Int] = []
         func put(_ i: Int) {
-            // Unciv MapRegionResources.kt:57 ve :73 —
+            // Unciv MapRegionResources.kt:57 and :73 -
             //   val rng = GameContext(tile = tile).stateBasedRandom("MapRegionResources.placeResourcesInTiles")
-            // Hem ağırlıklı seçim hem de `baseImpact + rng.nextInt(randomImpact + 1)` bu akıştan gelir;
-            // paylaşılan `rng` akışından tek bir sayı bile tüketilmez.
+            // Both the weighted choice and `baseImpact + rng.nextInt(randomImpact + 1)` come from this stream;
+            // not a single number is consumed from the shared `rng` stream.
             let p = uncivPosition(i)
             var tileRng = mapGenTileRandom("MapRegionResources.placeResourcesInTiles", x: p.x, y: p.y)
             let possible = options.filter { generatesNaturallyOn($0, map.tiles[i]) }
             guard let r = MapRegions.randomWeighted(possible, &tileRng, { weights[$0.name] ?? 0 }) else { return }
             map.tiles[i].resource = r.name
+            traceResource(i, "MapRegionResources.placeResourcesInTiles")
             map.tiles[i].resourceAmount = Tile.depositAmount(r, on: map.tiles[i], major: majorDeposit, setting: resourceSettingName)
             placeImpact(type, i, radius: baseImpact + tileRng.int(0...randomImpact))
             placed += 1; detailed[r.name, default: 0] += 1
@@ -1322,6 +1405,7 @@ final class MapRegions {
         for i in tiles {
             if map.tiles[i].resource != nil { continue }
             if !options.contains(where: { generatesNaturallyOn($0, map.tiles[i]) }) { continue }
+            MeasureSetup.log("PRT \(options[0].name) \(uncivPosition(i).x),\(uncivPosition(i).y) imp=\(tileData[i].impacts[type] != nil)")
             if tileData[i].impacts[type] != nil { fallbackTiles.append(i) }
             else { put(i); if placed >= amountToPlace { return detailed } }
         }
@@ -1334,14 +1418,17 @@ final class MapRegions {
     }
     /// Unciv MapRegionResources.tryAddingResourceToTiles
     @discardableResult
-    private func tryAddingResource(_ r: ResourceDef, amount: Int, tiles: [Int], ratio: Double = 1, respectImpacts: Bool = false, baseImpact: Int = -1, randomImpact: Int = 0, majorDeposit: Bool = false) -> Int {
+    private func tryAddingResource<S: Sequence>(_ r: ResourceDef, amount: Int, tiles: S, ratio: Double = 1, respectImpacts: Bool = false, baseImpact: Int = -1, randomImpact: Int = 0, majorDeposit: Bool = false) -> Int where S.Element == Int {
         guard amount > 0 else { return 0 }
-        var added = 0, progress = 1.0
+        // Unciv `var ratioProgress = 1f` and `ratioProgress += ratio` with a Float ratio (0.4f, 0.25f...): Float sums
+        var added = 0, progress: Float = 1
         let type = impactType(r)
         for i in tiles {
             guard map.tiles[i].resource == nil, generatesNaturallyOn(r, map.tiles[i]) else { continue }
+            MeasureSetup.log("TAR \(r.name) \(uncivPosition(i).x),\(uncivPosition(i).y) p=\(progress) imp=\(tileData[i].impacts[type] != nil) f=\(fertility(map.tiles[i], checkCoasts: false))")
             if progress >= 1 && !(respectImpacts && tileData[i].impacts[type] != nil) {
                 map.tiles[i].resource = r.name
+                traceResource(i, "MapRegionResources.tryAddingResourceToTiles")
                 map.tiles[i].resourceAmount = Tile.depositAmount(r, on: map.tiles[i], major: majorDeposit, setting: resourceSettingName)
                 progress -= 1; added += 1
                 if baseImpact + randomImpact >= 0 {
@@ -1353,7 +1440,7 @@ final class MapRegions {
                 }
                 if added >= amount { break }
             }
-            progress += ratio
+            progress += Float(ratio)
         }
         return added
     }

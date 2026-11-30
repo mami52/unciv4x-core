@@ -43,7 +43,20 @@ final class GameController: ObservableObject {
     static weak var current: GameController? = nil
     /// Unciv UnitActionsTable.update: another unit (or none) starts on page 0; UnitPresenter.selectUnit ends swapping and road connecting,
     /// and resets the Paradrop / Air Sweep action the unit was preparing (a per-unit action there, so another unit never inherits it)
-    @Published var selectedUnitId: Int? = nil { didSet { if oldValue != selectedUnitId { unitActionPage = 0; resetSelectUnitModes() } } }
+    /// Every assignment is UnitPresenter.selectUnit(unit) without `append`: `selectedUnits.clear()` first, so the units
+    /// Shift added (extraSelectedUnitIds) go with it - the same unit selected again included.
+    @Published var selectedUnitId: Int? = nil { didSet { if !extraSelectedUnitIds.isEmpty { extraSelectedUnitIds = [] }; if oldValue != selectedUnitId { unitActionPage = 0; resetSelectUnitModes() } } }
+    /// Unciv UnitPresenter.selectedUnits after the first (selectedUnit, ours selectedUnitId): the units a tap with Shift held
+    /// added (UnitTable.tileSelected: `selectUnit(nextUnitView, Gdx.input.isShiftKeyPressed())`), in the order they were added
+    @Published var extraSelectedUnitIds: [Int] = []
+    /// Unciv UnitPresenter.selectedUnits: the selected unit and the ones Shift added that still exist and are ours
+    var selectedUnits: [Unit] {
+        guard let first = selectedUnit else { return [] }
+        return [first] + extraSelectedUnitIds.compactMap { state.unit($0) }.filter { $0.civId == first.civId && Ruleset.shared.units[$0.name] != nil }
+    }
+    /// Unciv MoveHereOverlayButtonData.unitToTurnsToDestination beyond pendingMove's own unit: with several units selected,
+    /// the others that can get to the button's tile, each with its unitMovementPaths entry
+    var pendingMoveOthers: [(unitId: Int, path: [HexCoord])] = []
     /// Unciv UnitPresenter.selectUnit: `selectedUnitIsSwapping = false; selectedUnitIsConnectingRoad = false`, and a unit
     /// isPreparingParadrop / isPreparingAirSweep gets tryResetAction - also when the same unit is selected again.
     func resetSelectUnitModes() { swapMode = false; connectRoadMode = false; sweepMode = false; paradropMode = false }
@@ -57,7 +70,8 @@ final class GameController: ObservableObject {
     /// Unciv AttackableTile.tileToAttackFrom of the first getAttackableEnemies entry per target (refreshed with `attackable`):
     /// the BattleTable simulates from it, and the crosshair is half strength when it is not the unit's own tile.
     var attackOrigins: [HexCoord: HexCoord] = [:]
-    @Published var banner: String? = nil
+    /// Unciv ToastPopups on the world screen, shown one after another (ToastStack)
+    @Published var toasts: [ToastItem] = []
     /// Unciv CityScreen.exit → popScreen: a city opened from the overview goes back to it (popToOverview), and the world
     /// screen shown again updates in its next render - UncivGame.setScreen: `if (newScreen is WorldScreen) newScreen.shouldUpdate
     /// = true` - with the selection the exit dropped (CityButton.update moves the button up) and what was changed meanwhile.
@@ -76,10 +90,18 @@ final class GameController: ObservableObject {
     }
     @Published var showTech = false
     var techPickerCenterOn: String? = nil   // Unciv TechPickerScreen(centerOnTech): the tech a notification points at
+    /// The TechPickerScreen as it was when the Civilopedia was pushed over it (reopenAfterPush)
+    struct TechPickerSnapshot { var selected: String?; var temp: [String]; var free: Bool; var buttonText: String; var buttonEnabled: Bool }
+    var techPickerRestore: TechPickerSnapshot? = nil
+    /// The ImprovementPickerScreen's / PromotionPickerScreen's selection when a screen pushed over it closes (reopenAfterPush)
+    var pickerSelectionRestore: String? = nil
     @Published var showDiplomacy = false
     @Published var showMenu = false
     @Published var showPolicies = false
-    @Published var showPromotions = false
+    @Published var showPromotions = false { didSet { if showPromotions && !oldValue { promotionCloseOnPick = true } } }
+    /// Unciv PromotionPickerScreen.closeOnPick: true for the picker a visit opens; a pick that keeps it open recreates it with
+    /// false, so later picks of the same visit leave it open too
+    var promotionCloseOnPick = true
     @Published var showVictory = false
     @Published var showCivilopedia = false
     /// Unciv ICivilopediaText.makeLink(): "Category/Name", the entry the pedia should open on.
@@ -90,9 +112,20 @@ final class GameController: ObservableObject {
     var editorPaint: ((HexCoord) -> Void)? = nil
     /// Unciv EditorMapHolder's drag-paint listener: `editorScreen.tabs.edit.paintTilesWithBrush(tile)`
     var editorDragPaint: ((HexCoord) -> Void)? = nil
-    /// Unciv MapEditorScreen.highlightTile for a continent (MapEditorViewTab's "Continent" link): the tiles tinted
-    /// Color.BROWN.darken(0.5f) - while there are any, the tapped tile's own highlight is hidden (hideSelection)
-    var editorHighlight: [HexCoord] = []
+    /// Unciv MapEditorScreen.highlightTile / hideSelection: the editor's highlighted tiles, each with its colour
+    /// (showHighlight's alpha 0.3) - the View tab's tapped tile CORAL, its continent link BROWN.darken(0.5f), a river's
+    /// chosen ends BLUE and the tiles it ran through SKY. The map editor draws only these: the WHITE of painted tiles is
+    /// hidden at once by the updateTile that follows (TileGroup.update -> hideHighlight), and so is any highlight on a
+    /// tile whose resource abundance the View tab's slider changes.
+    var editorHighlight: [EditorHighlight] = []
+    struct EditorHighlight {
+        let coord: HexCoord
+        let color: UIColor
+        static let blue = UIColor(red: 0, green: 0, blue: 1, alpha: 1)                                              // Color.BLUE
+        static let sky = UIColor(red: 0x87 / 255.0, green: 0xce / 255.0, blue: 0xeb / 255.0, alpha: 1)               // Color.SKY
+        static let coral = UIColor(red: 1, green: 0x7f / 255.0, blue: 0x50 / 255.0, alpha: 1)                       // Color.CORAL
+        static let continent = UIColor(red: 0x8b / 255.0 * 0.5, green: 0x45 / 255.0 * 0.5, blue: 0x13 / 255.0 * 0.5, alpha: 1)   // Color.BROWN.darken(0.5f)
+    }
     @Published var sweepMode = false
     /// Unciv WorldScreen.fogOfWar: UI state only, true by default, toggled by a spectator's "Fog of War" button
     @Published var fogOfWar = true
@@ -117,7 +150,8 @@ final class GameController: ObservableObject {
     var overviewPage: String? = nil
     var overviewSelect: String = ""
     /// Unciv ReligionTabPersistableData.selectedReligion: the religion the Religion page shows, kept while the app runs
-    var overviewReligionSelection: String? = nil
+    /// (GameSettings.overview is one object for the run, whatever game is loaded - OverviewMemory)
+    var overviewReligionSelection: String? { get { OverviewMemory.religion } set { OverviewMemory.religion = newValue } }
     /// Unciv game.pushScreen over the EmpireOverviewScreen: CityScreen, DiplomacyScreen, PromotionPickerScreen and the
     /// Civilopedia are pushed over it, and popping one (EmpireOverviewScreen.resume → the page's activated("")) shows it
     /// again on the same page, refreshed; a jump to the map (resetToWorldScreen) drops it. Ours closes the overview
@@ -140,13 +174,23 @@ final class GameController: ObservableObject {
     func overviewDismissed() { overviewPage = nil; overviewSelect = ""; religionHighlight = nil; flushPendingSheet() }
     func diplomacyDismissed() {
         showTrade = false
-        if reopenDiplomacyOn == nil { popToOverview(from: "diplomacy") }   // not on its way to the Civilopedia
+        // Unciv: every DiplomacyScreen is a new one - the top bar's opens with no civ selected (TechPolicyDiplomacyButtons:
+        // `DiplomacyScreen(selectedCiv)`), so a civ picked before (Go to on map, a quest, a marriage) is not carried over;
+        // only the trip to the Civilopedia comes back to it (reopenDiplomacyOn)
+        if reopenDiplomacyOn == nil { diplomacyCiv = nil; popToOverview(from: "diplomacy") }   // not on its way to the Civilopedia
         flushPendingSheet()
     }
-    func promotionsDismissed() { promotionUnitId = nil; popToOverview(from: "promotions"); flushPendingSheet() }
+    func promotionsDismissed() {
+        // on its way to the Civilopedia (reopenAfterPush) the picker comes back on the same unit, not to the overview
+        if reopenAfterPush == nil { promotionUnitId = nil; popToOverview(from: "promotions") }
+        flushPendingSheet()
+    }
     func civilopediaDismissed() {
         civilopediaEntry = nil; civilopediaSearch = false
-        if let d = reopenDiplomacyOn {
+        if let r = reopenAfterPush {
+            reopenAfterPush = nil
+            afterSheetDismiss { r() }
+        } else if let d = reopenDiplomacyOn {
             reopenDiplomacyOn = nil
             afterSheetDismiss { [weak self] in self?.diplomacyCiv = d >= 0 ? d : nil; self?.showDiplomacy = true }
         } else { popToOverview(from: "civilopedia") }
@@ -157,6 +201,9 @@ final class GameController: ObservableObject {
     var promotionUnit: Unit? { promotionUnitId.flatMap { state.unit($0) }.flatMap { $0.civId == state.playerId || state.player.isSpectator ? $0 : nil } ?? selectedUnit }
     /// Unciv PolicyAction: the policy the notification points at.
     var policyHighlight: String? = nil
+    /// GreatPersonPickerScreen's theChosenOne while the Civilopedia is pushed over the picker (its description link): the
+    /// picker comes back with it chosen, as popping the Civilopedia shows the same picker screen again
+    var greatPersonPickerChoice: String? = nil
     /// Unciv ReligionAction: the religion the notification points at.
     var religionHighlight: String? = nil
     @Published var tradePartner: Int? = nil
@@ -164,14 +211,28 @@ final class GameController: ObservableObject {
     @Published var showMultiplayerStatus = false
     @Published var showMusic = false
     @Published var showDevConsole = false
-    /// Unciv ConsoleCivCommands `civ remove`: the ConfirmPopup "... Do you really want to annihilate the poor buggers?" -
-    /// set by the console, shown once the console is out of the way (or over it when it is kept open).
-    var pendingAnnihilation: (civId: Int, message: String)? = nil
+    /// Unciv ConsoleCivCommands `civ remove`: the ConfirmPopup "... Do you really want to annihilate the poor buggers?"
+    /// ("Yes"), and ConsoleGameCommands `game remove-spectator`: "Warning: This needs to save and reload an autosave"
+    /// ("Do it anyway") - set by the console, shown once the console is out of the way (or over it when it is kept open).
+    var pendingAnnihilation: IdentifiedAnnihilation? = nil
     @Published var confirmAnnihilation: IdentifiedAnnihilation? = nil
-    struct IdentifiedAnnihilation: Identifiable { let civId: Int; let message: String; var id: Int { civId } }
+    struct IdentifiedAnnihilation: Identifiable { let civId: Int; let message: String; var confirmText = "Yes"; var removeSpectator = false; var id: Int { civId } }
+    /// The console's ConfirmPopup confirmed: `civ remove`'s annihilate(), or `game remove-spectator`'s doRemoveSpectator -
+    /// the spectator removed, then "Saving and reloading clears up the rest": an autosave, and the latest autosave loaded.
+    func confirmConsoleAction(_ a: IdentifiedAnnihilation) {
+        guard !isProcessing else { return }
+        if !a.removeSpectator { state.annihilateCiv(a.civId); refresh(); return }
+        state.removeSpectator(a.civId)
+        SaveManager.autosave(state, nextTurn: false)
+        if let reloaded = try? SaveManager.loadLatestAutosave() { replaceState(reloaded) } else { refresh() }
+    }
     @Published var showGreatPersonPicker = false   // Unciv GreatPersonPickerScreen (freeGreatPeople > 0)
     @Published var showMayaCalendar = false        // Unciv MayaCalendar.openPopup (tap the year while the Long Count is displayed)
     @Published var foreignCityInfo: IdentifiedInt? = nil   // Unciv CityButton.foreignCityInfoPopup
+    /// The foreign city popup a "View" left open under the city screen it pushed (Unciv's popup stays on the world screen);
+    /// ours hides the sheet meanwhile - a city screen over a sheet is a presentation over a presentation - and shows it again
+    /// when the city screen closes
+    @Published var foreignCityInfoAfterCity: IdentifiedInt? = nil
     @Published var diplomacyCiv: Int? = nil      // Unciv: the diplomacy screen opens on the civilization you asked about
     @Published var minimapMaximized = false   // Unciv MinimapHolder.maximized
     @Published var showImprovementPicker = false
@@ -180,18 +241,27 @@ final class GameController: ObservableObject {
     var gppBreakdownPerson: String? = nil   // GreatPersonPointsBreakdownPopup(greatPerson): one great person, or nil for all
     @Published var showRenameCity = false
     @Published var showRenameUnit = false
-    @Published var roadOverlay: (tile: HexCoord, path: [HexCoord])? = nil   // Unciv ConnectRoadOverlayButtonData + unitConnectRoadPaths
+    @Published var roadOverlay: (tile: HexCoord, path: [HexCoord], unitId: Int)? = nil   // Unciv ConnectRoadOverlayButtonData(unitView, tileView) + unitConnectRoadPaths
     @Published var swapOverlayTile: HexCoord? = nil   // Unciv SwapWithOverlayButtonData: the tile carrying the swap button
     @Published var spyOverlayTile: HexCoord? = nil   // Unciv addMovingSpyOverlay: the tile carrying the move-spy button
     /// Unciv WorldMapHolder.addTileOverlays: the tapped tile whose units of ours are offered as round icons to tap
     /// (a city centre, or a tile with one of our air units); removeUnitActionOverlay drops it on the next tap.
     @Published var unitIconsTile: HexCoord? = nil
     @Published var battleTarget: HexCoord? = nil   // Unciv BattleTable: the enemy tile whose fight is being previewed
+    /// Unciv BattleTable's round close button sets `isVisible = false` and nothing else: the selected tile and its SKY
+    /// "attack here" highlight stay, and the next WorldScreen.update - BattleTable.update - shows the table again (BattleTable.kt:106-108)
+    @Published var battleTableHidden = false
     @Published var selectedSpyId: Int? = nil { didSet { if selectedSpyId == nil { spyOverlayTile = nil } } }      // Unciv SpyPresenter: a spy picked in the espionage overview, waiting for a city tap
     var foreignCityTapped: HexCoord? = nil   // Unciv CityButton.moveButtonDown: the city whose banner the last tap lowered
-    /// Unciv MoveHereOverlayButton: first tap shows it, second tap moves. `path` is Unciv's unitMovementPaths entry -
+    /// Unciv CityButton.isButtonMoved: the banners a tap lowered (moveButtonDown) - only the banner's own onClick lowers one
+    /// (and a spy being moved lowers them all, MapScene); a banner goes up again on the next update unless its city is the
+    /// selected one or a selected unit stands on its centre (CityButton.update's moveButtonUp), and when a tap on another
+    /// tile leaves the city it belonged to (WorldMapHolder.onTileClicked's `layerCityButton.moveUp()`). Selecting a city by
+    /// its tile, or at the turn's start, leaves its banner up: the first tap on it lowers it, the second enters.
+    var loweredCityButtons: Set<Int> = []
+    /// Unciv MoveHereOverlayButton: a tap on a tile raises it, a touch on the button moves (pressOverlayButton). `path` is Unciv's unitMovementPaths entry -
     /// the tile the unit stands on at the end of each turn on the way there, painted sky blue under the badge.
-    @Published var pendingMove: (tile: HexCoord, turns: Int, unitId: Int, path: [HexCoord])? = nil
+    @Published var pendingMove: (tile: HexCoord, turns: Int, unitId: Int, path: [HexCoord])? = nil { didSet { pendingMoveOthers = [] } }
     @Published var showUpgradeMenu = false        // Unciv UnitUpgradeMenu (long-press on Upgrade)
     /// Unciv CityScreen.pickTileData: a CreatesOneImprovement building waits for its tile before it is queued (or bought)
     struct PickTileForImprovement: Equatable { let building: Production; let improvement: String; let isBuying: Bool; let stat: String }
@@ -199,7 +269,13 @@ final class GameController: ObservableObject {
     @Published var showVotePicker = false         // Unciv DiplomaticVotePickerScreen
     @Published var showVoteResult = false         // Unciv DiplomaticVoteResultScreen
     @Published var cityTile: HexCoord? = nil       // Unciv CityScreenTileTable: tile picked on the city map
-    @Published var connectRoadMode = false { didSet { if !connectRoadMode { roadOverlay = nil } } }        // Unciv "Connect road": next tapped tile is the road target
+    /// Unciv CityScreen.askToBuyTile: the tile whose purchase ConfirmPopup is open - the tile table's Buy button, or a tap on a
+    /// PURCHASABLE tile's Buy icon (tileWorkedIconOnClick, CityScreen.kt:418-420)
+    @Published var cityAskBuyTile: HexCoord? = nil
+    /// Unciv "Connect road" (UnitPresenter.selectedUnitIsConnectingRoad): the next tapped tile is the road target. Turning it
+    /// off leaves the Connect road button: selecting another unit on the tapped tile (UnitPresenter.selectUnit's reset) keeps
+    /// the button up for the worker that raised it; removeUnitActionOverlay takes it down (roadOverlay = nil where it runs)
+    @Published var connectRoadMode = false
     @Published var unitActionPage = 0             // Unciv UnitActionsTable paging ("Show more" / "Back")
     /// Unciv NotificationsScroll.oneTimeNotification: an entry from the overview to show once more in the world's list,
     /// waiting for the next update, which takes it (updateContent sets it back to null once it is the highlight)
@@ -318,7 +394,16 @@ final class GameController: ObservableObject {
     func noteWorldScreenShown() {
         let pushed = screenPushedOverWorld
         defer { worldScreenWasPushed = pushed }
-        if worldScreenWasPushed && !pushed { requestNotificationsUpdate() }
+        if worldScreenWasPushed && !pushed {
+            requestNotificationsUpdate()
+            // the world screen's render again: its tutorials (WorldScreen.render → showTutorialsOnNextTurn) and update()'s
+            // free great person picker, held while the screen was covered
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.screenPushedOverWorld else { return }
+                self.updateTip()
+                if self.freeGreatPersonPickerDue && !self.showGreatPersonPicker { self.showGreatPersonPicker = true }
+            }
+        }
     }
     /// Unciv ListItem.onClick: `notification.execute(worldScreen); clickedNotification = notification;
     /// GUI.setUpdateWorldOnNextRender()` - the update that follows highlights the entry. Ours is asked for before the
@@ -347,17 +432,20 @@ final class GameController: ObservableObject {
     /// starts over - no one-time entry, click or highlight, every category open - and whose UI is on. (notificationReveal
     /// keeps its serial.)
     func freshWorldScreen() {
+        state.lastCycledUnitId = nil   // Unciv 5.0.1 (3943b280b): WorldScreen.lastCycledUnit starts null on each new WorldScreen
         notificationsScrollSetting = nil; notificationsHash = 0; uiEnabled = true
         oneTimeNotification = nil; oneTimeNotificationInList = false; clickedNotification = nil; additionalNotification = nil; enlargedNotification = nil; collapsedNotificationCategories = []
     }
     /// Unciv KeyShortcutDispatcherVeto.createPopupBasedDispatcherVetoer: while a Popup is open the world screen's global
     /// shortcuts are skipped and so is every actor outside the popup, and a screen pushed over the world (the CityScreen,
     /// the pickers, the overview...) brings shortcuts of its own only. The world's keys - WorldKeyboardShortcuts, the unit
-    /// action keys, the small unit button's Cycle - answer only while none of these is up; the sheets and covers the views
-    /// present themselves (save, load, options, the top bar's overview) are caught as the key is pressed (worldKeysBlocked).
+    /// action keys, the small unit button's Cycle - answer only while none of these is up; a sheet, cover or popup window
+    /// presented over the root takes the keys from it in KeyDispatcher.
     var worldShortcutsVetoed: Bool {
-        // popups over the world screen (the tutorial popup, the alerts and the trade popups, menus, confirmations)
+        // popups over the world screen (the tutorial popup, the alerts and the trade popups, menus, confirmations); a
+        // ToastPopup is the stage's activePopup too (Popup.kt:454-455)
         if state.outcome == nil && (currentAlert != nil || tradeThanksFrom != nil || !(currentTip?.steps.isEmpty ?? true)) { return true }
+        if !toasts.isEmpty { return true }
         if showMenu || showAutoPlayMenu || showNextTurnMenu || showUpgradeMenu || showRenameCity || showRenameUnit || showMusic
             || showMayaCalendar || confirmNextTurn || confirmPillage != nil || confirmDisband != nil || confirmBreakPromise != nil
             || confirmAnnihilation != nil || uploadErrorPopup != nil || authRequest != nil || loadingLatestState || latestStateError != nil
@@ -365,22 +453,29 @@ final class GameController: ObservableObject {
         // screens pushed over it (the VictoryScreen of a finished game among them)
         if state.outcome != nil || showCity || showTech || showDiplomacy || showPolicies || showPromotions || showVictory || showCivilopedia
             || showReligion || showEspionage || showOverview || showChat || showMultiplayerStatus || showDevConsole || showGreatPersonPicker
-            || showImprovementPicker || showFoundReligion || showEnhanceReligion || showFreeBeliefs || showVotePicker || showVoteResult
+            || showImprovementPicker || showFoundReligion || showEnhanceReligion || showFreeBeliefs || showVotePicker || voteResultDue
             || foreignCityInfo != nil { return true }
         // Not the next turn: Unciv's keys answer while it runs "so the user can explore their world" (KeyboardPanningListener,
         // the global shortcuts, the AutoPlay button's). The ones that load, quick-load or start a game refuse it themselves
         // (GameView), as they rebuild the shared ruleset the turn's thread reads; the rest are closed by canChangeState.
         return false
     }
-    /// The veto at the moment a key is pressed: the states above, or anything presented over the root view.
-    var worldKeysBlocked: Bool { worldShortcutsVetoed || FunctionKeys.rootIsCovered }
+    /// Unciv BaseScreen.createDispatcherVetoer on the CityScreen: while a Popup is open on its stage (activePopup, a ToastPopup
+    /// among them - Popup.kt:454-455) every shortcut outside it is skipped, the screen's globalShortcuts too
+    /// (KeyShortcutDispatcherVeto.createPopupBasedDispatcherVetoer): ESC goes to the popup's close button, not to "Exit
+    /// city". The popups kept here - CityRenamePopup, DetailedStatsPopup, GreatPersonPointsBreakdownPopup, the tile's
+    /// purchase ConfirmPopup, a tutorial, the toasts; CityScreen adds its own (CityKeyboardShortcuts.popupOpen).
+    var cityPopupOpen: Bool {
+        showRenameCity || showDetailedStats || showGPPBreakdown || cityAskBuyTile != nil
+            || !(currentTip?.steps.isEmpty ?? true) || !toasts.isEmpty
+    }
     /// Unciv: the multi-turn AutoPlay goes on only from NextTurnButton.update, which WorldScreen.render reaches - while a
     /// screen is pushed over the world (the city screen, the pickers, the overview, the Civilopedia, save / load / new
     /// game, the vote screens...) no AutoPlay turn starts, and it goes on once the world is back; a popup leaves it going.
     var screenPushedOverWorld: Bool {
         showCity || showTech || showDiplomacy || showPolicies || showPromotions || showVictory || showCivilopedia || showReligion
             || showEspionage || showOverview || showGreatPersonPicker || showImprovementPicker || showFoundReligion
-            || showEnhanceReligion || showFreeBeliefs || showVotePicker || showVoteResult || !viewScreensPushed.isEmpty
+            || showEnhanceReligion || showFreeBeliefs || showVotePicker || voteResultDue || !viewScreensPushed.isEmpty
     }
     /// The screens the views present themselves, reported here: GameView's save, load and new game, the top bar's overview.
     var viewScreensPushed: Set<String> = []
@@ -394,22 +489,39 @@ final class GameController: ObservableObject {
     @Published var uiEnabled = true
     func toggleUI() { uiEnabled.toggle() }
     /// Unciv NotificationsTabPersistableData: the count seen last time in this turn, and the turns the player closed
-    var overviewNotificationsLastCount: (turn: Int, count: Int)? = nil
-    @Published var overviewClosedTurns: Set<Int> = []
+    var overviewNotificationsLastCount: (turn: Int, count: Int)? { get { OverviewMemory.lastCount } set { OverviewMemory.lastCount = newValue } }
+    @Published var overviewClosedTurns: Set<Int> = OverviewMemory.closedTurns { didSet { OverviewMemory.closedTurns = overviewClosedTurns } }
     /// Unciv DiplomacyTabPersistableData: the diagram instead of the table, city-states in it
-    @Published var overviewShowDiagram = false
-    @Published var overviewDiagramCityStates = false
+    /// (written with the settings, so kept from one game and one app run to the next - UserSettings)
+    @Published var overviewShowDiagram = UserSettings.overviewShowDiagram { didSet { UserSettings.overviewShowDiagram = overviewShowDiagram } }
+    @Published var overviewDiagramCityStates = UserSettings.overviewIncludeCityStates { didSet { UserSettings.overviewIncludeCityStates = overviewDiagramCityStates } }
     /// Unciv CityTabPersistableData / UnitTabPersistableData (SortableGrid.ISortState): each grid keeps its own column and
     /// direction, and the overview opens on them again. An empty column is SortDirection.None - the data's own order
     /// (civ.cities, getCivUnits) - which a header click never goes back to.
     struct OverviewSort: Equatable { var column = ""; var descending = false }
-    var overviewCitySort = OverviewSort()
-    var overviewUnitSort = OverviewSort()
-    var notificationRoundRobin: [String: Int] = [:]  // Unciv Notification.execute cycles through its actions
-    var autoPromote: Bool {
-        get { UserDefaults.standard.bool(forKey: "epochs.autoPromote") }
-        set { UserDefaults.standard.set(newValue, forKey: "epochs.autoPromote") }
+    /// The app run keeps the grid's sort as set; the settings file does not keep a sort by the name column that is not
+    /// Descending - Unciv's `isEmpty() = sortedBy == CityColumn / Name && direction != Descending` (CityOverviewTab.kt:23,
+    /// UnitOverviewTab.kt:28) leaves it out of the file, so the next run opens unsorted
+    private static var sessionCitySort: OverviewSort?, sessionUnitSort: OverviewSort?
+    var overviewCitySort: OverviewSort {
+        get { if let v = Self.sessionCitySort { return v }; let v = UserSettings.overviewCitySort; return OverviewSort(column: v.column, descending: v.descending) }
+        set { Self.sessionCitySort = newValue
+              UserSettings.overviewCitySort = newValue.column == L("City") && !newValue.descending ? ("", false) : (newValue.column, newValue.descending) }
     }
+    var overviewUnitSort: OverviewSort {
+        get { if let v = Self.sessionUnitSort { return v }; let v = UserSettings.overviewUnitSort; return OverviewSort(column: v.column, descending: v.descending) }
+        set { Self.sessionUnitSort = newValue
+              UserSettings.overviewUnitSort = newValue.column == L("Name") && !newValue.descending ? ("", false) : (newValue.column, newValue.descending) }
+    }
+    /// Unciv's NotificationsTabPersistableData and ReligionTabPersistableData: in GameSettings.overview for the app run only
+    enum OverviewMemory {
+        nonisolated(unsafe) static var religion: String?
+        nonisolated(unsafe) static var lastCount: (turn: Int, count: Int)?
+        nonisolated(unsafe) static var closedTurns: Set<Int> = []
+    }
+    var notificationRoundRobin: [String: Int] = [:]  // Unciv Notification.execute cycles through its actions
+    /// applyPromotions takes the player's units only while "Automatically choose promotions" is not Off (Unciv 4.22.16)
+    var autoPromote: Bool { UserSettings.automaticPromotions != "Off" }
     /// Unciv: the trade table only lives inside DiplomacyScreen (a counteroffer pushes DiplomacyScreen(viewingCiv, requestingCiv, trade))
     func openTrade(with civId: Int) { diplomacyCiv = civId; tradePartner = civId; showTrade = true; showDiplomacy = true }
     @Published var tradeThanksFrom: Int? = nil   // Unciv TradePopup.TradeThanksPopup after an accepted trade request
@@ -454,12 +566,13 @@ final class GameController: ObservableObject {
     @Published var showEnhanceReligion = false
     @Published var showFreeBeliefs = false   // Unciv ReformReligion picker
     @Published var waitingFor: String? = nil          // online: another player's turn
-    @Published var syncMessage: String? = nil
     /// Unciv WorldScreen.failedUpload: the next-turn button becomes "Retry Upload" until it succeeds.
     @Published var uploadFailed = false
     /// Unciv WorldScreen.nextTurn's popups after a failed upload: "Could not upload game! Reason: [..]" (with "Copy to
     /// clipboard") - shown over the game, which stays on the turn that could not be uploaded.
     @Published var uploadErrorPopup: String? = nil
+    /// whether that popup offers "Copy to clipboard": Unciv's FileStorageRateLimitReached popup has only Close (WorldScreen.kt:652-658)
+    @Published var uploadErrorCopyable = true
     /// Unciv AuthPopup raised by a MultiplayerAuthException: answered with whether authentication succeeded.
     @Published var authRequest: ((Bool) -> Void)? = nil
     /// Unciv loadLatestMultiplayerState: "Loading latest game state..." while the newer game downloads, and the
@@ -487,20 +600,23 @@ final class GameController: ObservableObject {
     /// Unciv UncivGame.loadGame's UncivShowableException on a load the world screen started (startNewScreenJob): back
     /// to the main menu, which shows this.
     @Published var mainMenuMessage: String? = nil
-    private var pollTask: Task<Void, Never>?
     private var featureSetWatch: AnyCancellable? = nil
 
     var isOnline: Bool { state.settings.isOnline }
     /// Unciv WorldScreen.isPlayersTurn: our turn - not while the next turn is being played (nextTurn sets it false, and
     /// canChangeState with it, until the new turn's WorldScreen arrives), and not after a failed upload, which leaves it
     /// false until the turn is uploaded (only "Retry Upload" is left to press).
-    var isMyTurn: Bool { !isProcessing && Multiplayer.isMyTurn(state) && !(isOnline && uploadFailed) }
+    /// (`&& isUpToDate`: Unciv WorldScreen.isPlayersTurn is false for an online game not known to be the latest, WorldScreen.kt:218)
+    var isMyTurn: Bool { !isProcessing && Multiplayer.isMyTurn(state) && !(isOnline && !state.isUpToDate) && !(isOnline && uploadFailed) }
 
     func replaceState(_ s: GameState) {
         // Unciv UncivGame.loadGame (an undo, the latest online state): `for (screen in screenStack) screen.dispose();
         // screenStack.clear()` - the city screen and whatever else was opened over the old WorldScreen go with it, and the
         // new one starts with nothing selected; the world it shows is updated at once (the city screen owes it nothing)
         closeScreensForNewWorldScreen()
+        // the new WorldScreen's UndoHandler starts at the game it shows (WorldScreen.kt:163, UndoHandler.kt:12): nothing
+        // to undo after a load, the latest online state or an undo
+        clearUndo()
         state = s
         freshWorldScreen()
         scene.resetTiles()
@@ -508,12 +624,18 @@ final class GameController: ObservableObject {
         // Unciv UncivGame.loadGame of the same game (an undo, the latest online state): the rebuilt WorldScreen selects the
         // capital's tile and restore() puts the old scroll and zoom back, so the camera stays where it was
         selectTurnStartTile(centerCamera: false)
+        // UncivGame.loadGame (UncivGame.kt:233-239): more than one human and not online - the "[civ] ready?" screen, after an
+        // undo too (UndoHandler.restoreCheckpoint loads the checkpoint through it)
+        if state.isHotSeat && !state.settings.isOnline { handoffTo = state.currentHuman.nation }
         updateOnlineStatus()
     }
 
     func updateOnlineStatus() {
         guard isOnline else { waitingFor = nil; return }
-        if Multiplayer.isMyTurn(state) { waitingFor = nil; selectTurnStartTile(centerCamera: false) }
+        // Unciv ChatStore.relayChatMessage asks `worldScreen?.gameInfo?.currentPlayer` - the civ whose turn it is, not the
+        // local seat - when it decides whether a message from the current game counts as unread
+        ChatStore.shared.currentPlayerCiv = state.currentHuman.nation
+        if Multiplayer.isMyTurn(state) && state.isUpToDate { waitingFor = nil; selectTurnStartTile(centerCamera: false) }
         else {
             let p = state.currentHuman
             waitingFor = p.nation   // Unciv NextTurnAction.Waiting: "Waiting for [${gameInfo.currentPlayerCiv}]..." - the civID
@@ -522,39 +644,45 @@ final class GameController: ObservableObject {
         // preview == null || !preview.isUsersTurn()`, and every server Epochs talks to is an UncivServer, not Dropbox.
         // Ours stopped polling on our own turn, so a skip or force-resign done meanwhile was never seen and our upload
         // at the end of the turn wrote over it.
-        startPolling()
+        markCurrentOnlineGame()
     }
 
-    /// Unciv Multiplayer's update loop: every 500 ms, `throttle(lastCurGameRefresh, currentGameRefreshDelay)` - the
-    /// first check at once, then one each time the delay (read afresh each round) has passed - runs the current
-    /// game's requestUpdate. Ours waited a fixed 20 s before its first check.
-    func startPolling() {
-        guard pollTask == nil, let gameId = state.settings.gameId else { return }
-        pollTask = Task { [weak self] in
-            var last: Date? = nil
-            while !Task.isCancelled {
-                // Unciv Multiplayer.multiplayerGameUpdater: every 500 ms, `throttle(lastCurGameRefresh, currentGameRefreshDelay,
-                // ...) { currentGame.requestUpdate() }` - the setting as it stands now (10 s unless changed), not a fixed 20 s
-                let delay = TimeInterval(max(1, Multiplayer.currentGameRefreshSeconds))
-                if last.map({ Date().timeIntervalSince($0) > delay }) ?? true {
-                    last = Date()
-                    guard await self?.syncFromServer(gameId: gameId) != nil else { return }
-                }
-                try? await Task.sleep(nanoseconds: 500_000_000)
-            }
-        }
+    /// Unciv Multiplayer.getCurrentGame (Multiplayer.kt:82-88) reads `UncivGame.Current.gameInfo` and its isOnlineMultiplayer:
+    /// the one update loop (MultiplayerStatus.startPolling) refreshes this game every currentGameRefreshDelay while the
+    /// multiplayer list holds it. Only the game in hand (MultiplayerStatus.currentGameId, set as this world screen came up)
+    /// - a controller whose turn finishes after another game was opened leaves the loop alone.
+    /// Ours ran a loop of its own per world screen, beside the loop of the other games: two loops where Unciv has one, the
+    /// current game's checks stopped at the main menu, and a world screen gone left its loop to notice it on the next round.
+    func markCurrentOnlineGame() {
+        guard let gameId = state.settings.gameId, MultiplayerStatus.shared.currentGameId == gameId else { return }
+        MultiplayerStatus.shared.currentGameIsOnline = true
     }
 
-    /// Unciv: the current game's MultiplayerGamePreview.requestUpdate (the preview only), then WorldScreen's
-    /// MultiplayerGameUpdated receiver - `if (isNextTurnUpdateRunning() || hasLatestGameState(gameInfo, preview)) return`,
-    /// else loadLatestMultiplayerState(). The poll plays no sound and flashes nothing: Unciv's update() is silent, and
-    /// loadLatestMultiplayerState's notifyTurnStarted only flashes a desktop window. (Ours downloaded the whole game
-    /// every time, played the current-game sound and flashed an invented "Your turn!".)
-    func syncFromServer(gameId: String) async {
+    /// Unciv WorldScreen's MultiplayerGameUpdated receiver (WorldScreen.kt:221-230), for an online game: an update whose turn
+    /// or current player moved (a CHANGED update of the loop or of the multiplayer screen's refresh, or an updatePreview) of
+    /// this game - `if (isNextTurnUpdateRunning() || hasLatestGameState(gameInfo, it.preview)) return`, else
+    /// loadLatestMultiplayerState(). A game not up to date (a Load game's, the Next Turn clone's) so waits for the server's
+    /// next state even when the one there already differs from it. The poll plays no sound and flashes nothing: Unciv's
+    /// update() is silent, and loadLatestMultiplayerState's notifyTurnStarted only flashes a desktop window. (Ours downloaded
+    /// the whole game every time, played the current-game sound and flashed an invented "Your turn!".)
+    func multiplayerGameUpdated(_ gameId: String, _ preview: GamePreview) {
+        guard isOnline, state.settings.gameId == gameId else { return }
+        guard !isProcessing, !loadingLatestState, !Multiplayer.hasLatestGameState(state, preview) else { return }
+        Task { await loadLatestMultiplayerState(gameId) }
+    }
+
+    /// The game menu's "Sync online game" (an iOS addition): the current game's MultiplayerGamePreview.requestUpdate now,
+    /// its CHANGED update going to the world screen's receiver as the loop's does (multiplayerGameUpdated); an unchanged
+    /// preview that a game up to date is behind is loaded too (a game up to date is the server's, so it differs only from
+    /// a preview the list had before it). `reportFailure`: says so when the server could not be reached.
+    func syncFromServer(gameId: String, reportFailure: Bool = false) async {
+        let updatesBefore = MultiplayerStatus.shared.updateCount[gameId, default: 0]
+        // (a failure is the game's error in MultiplayerStatus, as Unciv's MultiplayerGameUpdateFailed keeps it on the preview)
         guard let preview = await MultiplayerStatus.shared.requestUpdate(gameId) else {
-            syncMessage = MultiplayerStatus.shared.refreshErrors[gameId]; return
+            if reportFailure { flash("Couldn't download the latest game state!") }
+            return
         }
-        syncMessage = nil
+        if MultiplayerStatus.shared.updateCount[gameId, default: 0] != updatesBefore || !state.isUpToDate { return }
         guard !isProcessing, !loadingLatestState, state.settings.gameId == gameId, !Multiplayer.hasLatestGameState(state, preview) else { return }
         await loadLatestMultiplayerState(gameId)
     }
@@ -585,7 +713,7 @@ final class GameController: ObservableObject {
 
     /// Unciv ChatButton.refreshVisibility (at the world screen's start and on every MultiplayerServer.setFeatureSet): an
     /// online game on a server with chat (`featureSet.chatVersion > 0`) joins its chat, which starts the socket;
-    /// anything else stops the socket - ChatWebSocket.stop() leaves the chats themselves alone.
+    /// anything else stops the socket - ChatWebSocket.stop(), which clears the chats too (ChatStore.clear()).
     func refreshChatVisibility() {
         if state.settings.isOnline && ServerFeatures.shared.featureSet.chatVersion > 0, let g = state.settings.gameId {
             ChatStore.shared.join(gameId: g); ChatStore.shared.start()
@@ -599,7 +727,9 @@ final class GameController: ObservableObject {
     func answerAuthentication(_ ok: Bool) { let r = authRequest; authRequest = nil; r?(ok) }
     @Published var currentTip: TutorialTip? = nil
     @Published var tipStep: Int = 0
-    @Published var tutorialTaskCollapsed = false   // Unciv UncivGame.isTutorialTaskCollapsed
+    /// Unciv UncivGame.isTutorialTaskCollapsed: kept for the app run, over loads and new games
+    @Published var tutorialTaskCollapsed = GameController.tutorialTaskCollapsedThisRun { didSet { GameController.tutorialTaskCollapsedThisRun = tutorialTaskCollapsed } }
+    private static var tutorialTaskCollapsedThisRun = false
     /// Unciv TutorialController.tutorialQueue: a triggered tutorial waits here until its popup is closed.
     private var tutorialQueue: [String] = []
     /// Unciv TutorialRender: Close shows the next step; after the last one the tutorial is marked as shown.
@@ -619,6 +749,11 @@ final class GameController: ObservableObject {
     }
     private func showNextTutorial() {
         guard Tutorial.enabled, currentTip == nil, let id = tutorialQueue.first else { return }
+        // Unciv 4X's guided first turn: the popups wait in the queue until the guide lets them through (FirstGameGuide)
+        if guide?.holdsTips(state) == true { return }
+        // Unciv Popup.open: a tutorial asked for while another popup is up on the world waits until it closes (Popup.kt:211,
+        // 260-266) - an alert, the trade thanks; refresh after the answer brings it
+        if !screenPushedOverWorld && (currentAlert != nil || tradeThanksFrom != nil) { return }
         guard let t = Tutorial.tips.first(where: { $0.id == id }), !t.steps.isEmpty else {   // Unciv showDialog: no text closes at once
             Tutorial.seen = Tutorial.seen.union([id]); tutorialQueue.removeFirst(); showNextTutorial(); return
         }
@@ -627,16 +762,21 @@ final class GameController: ObservableObject {
     func updateTip() {
         guard editorPaint == nil, !state.civs.isEmpty else { return }
         Tutorial.detectTasks(state)
-        currentTask = Tutorial.nextTask(state)
+        currentTask = player.isAlive ? Tutorial.nextTask(state) : nil   // displayTutorialTaskOnUpdate: none for a defeated viewingCiv
         // Unciv WorldScreen.showTutorialsOnNextTurn `if (!game.settings.showTutorials || autoPlay.isAutoPlaying()) return` and
         // BaseScreen.displayTutorial `if (this is WorldScreen && this.autoPlay.isAutoPlaying()) return`: the world screen's
         // tutorials are neither queued nor shown while the player's AutoPlay runs
         guard Tutorial.enabled, !epochsAutoplay, !isAutoPlaying else { return }
+        // ...and only WorldScreen.render shows them: none is queued while a screen is pushed over the world (the city
+        // screen's own come through displayTutorial); noteWorldScreenShown looks again on the way back
+        guard !screenPushedOverWorld else { showNextTutorial(); return }
         let seen = Tutorial.seen
         for t in Tutorial.tips where !seen.contains(t.id) && !tutorialQueue.contains(t.id) && t.condition(state) { tutorialQueue.append(t.id) }
         showNextTutorial()
     }
     @Published var currentTask: Tutorial.Task? = nil
+    /// Unciv 4X's guided first game (FirstGameGuide), nil in any other game
+    @Published var guide: FirstGameGuide? = nil
     func completeTask(_ id: String) { Tutorial.complete(id); currentTask = Tutorial.nextTask(state) }
     /// Unciv RenderEvent: the task's Event.getMatchingChoices(currentPlayerCiv) - [] when it has no choices, nil when it
     /// has some and none matches, which hides the task (displayTutorialTaskOnUpdate: `!renderEvent.isValid`).
@@ -652,16 +792,24 @@ final class GameController: ObservableObject {
         state.triggerChoice(choice, civId: state.playerId)
         refresh()
     }
-    @Published var showMinimap: Bool = UserDefaults.standard.object(forKey: "epochs.minimap") as? Bool ?? true { didSet { UserDefaults.standard.set(showMinimap, forKey: "epochs.minimap") } }
-    @Published var isProcessing = false
-    /// Unciv NextTurnProgress: AI civs processed so far / total, and the civ being processed.
+    @Published var showMinimap: Bool = UserDefaults.standard.object(forKey: "epochs.minimap") as? Bool ?? true { didSet { SettingsStore.set(showMinimap, forKey: "epochs.minimap") } }
+    @Published var isProcessing = false {
+        // a language chosen in the options while the turn ran (OptionsView): applied once the turn has ended
+        didSet {
+            if !isProcessing, let lang = pendingLanguage {
+                pendingLanguage = nil
+                L10n.override = lang; GameEvents.post(.languageChanged(lang, source: nil)); refresh()
+            }
+        }
+    }
+    /// The language picked while a turn was being played (Unciv's LanguageTab never locks; ours waits for the turn)
+    var pendingLanguage: String?
+    /// Unciv NextTurnProgress: civs processed so far / total - a bar only, it names no civ
     @Published var turnProgress = 0
     @Published var turnProgressMax = 0
-    @Published var turnProgressCiv: String? = nil
     @Published var revision = 0
 
     let scene: MapScene
-    private var bannerTask: Task<Void, Never>?
 
     init(state: GameState) {
         self.state = state
@@ -687,10 +835,15 @@ final class GameController: ObservableObject {
             // goes to the capital, else the first unit, and that tile is selected
             selectTurnStartTile(centerCamera: true)
         }
+        // Unciv 4X's guided first game: the introduction's game, or the one a relaunch finds still guided
+        if !state.civs.allSatisfy({ $0.isSpectator }), let g = FirstGameGuide.forGame(state) { guide = g; g.prepare(self) }
         MultiplayerStatus.shared.currentGameId = state.settings.gameId   // Unciv UncivGame.isCurrentGame
+        TurnChecker.noteGameLoaded(self)   // Unciv UncivGame.gameInfo, what AndroidLauncher.onPause hands the turn checker
         if state.settings.isOnline {
             ChatStore.shared.currentGameId = state.settings.gameId
-            ChatStore.shared.currentPlayerCiv = state.player.nation
+            if let g = state.settings.gameId {
+                ChatStore.shared.civUserIds[g] = Dictionary(state.civs.compactMap { c in c.playerUserId.map { (c.nation, $0) } }, uniquingKeysWith: { a, _ in a })
+            }
             MultiplayerStatus.shared.startPolling(currentGameId: state.settings.gameId)
         }
         // Unciv NewGameScreen.startNewGame: ToastPopup("Game ID copied to clipboard!", worldScreen, 2500) on the world
@@ -709,7 +862,23 @@ final class GameController: ObservableObject {
     var player: Civilization { state.player }
     /// Unciv UnitPresenter.update: a unit that is no longer ours (captured) is dropped - unless we are a spectator,
     /// whose UnitTable.tileSelected takes anyone's units (isEligible: isOwnerOf || isSpectator)
-    var selectedUnit: Unit? { selectedUnitId.flatMap { state.unit($0) }.flatMap { $0.civId == state.playerId || state.player.isSpectator ? $0 : nil } }
+    /// Whether the shared ruleset knows every unit type of this game - false only while a screen over the world screen has
+    /// another game's ruleset active (the New Game screen's ruleset choice, a load waiting for its sheet to close), when the
+    /// world screen's unit, tile and battle tables must not be drawn: they ask MapUnit.def, which force-unwraps. A ruleset
+    /// that passed once is remembered (the units made under it take their types from it), so a game scans its units once
+    /// per ruleset.
+    var rulesetHasGameUnits: Bool {
+        let rs = Ruleset.shared
+        if rs === rulesetKnownToHaveUnits { return true }
+        guard state.units.allSatisfy({ rs.units[$0.name] != nil }) else { return false }
+        rulesetKnownToHaveUnits = rs
+        return true
+    }
+    private weak var rulesetKnownToHaveUnits: Ruleset? = nil
+    /// A unit whose type the shared ruleset does not have is not shown as selected: the world screen can be drawn again
+    /// while a screen over it has another game's ruleset active (the New Game screen, a load waiting for a sheet to close),
+    /// and every unit table asks MapUnit.def, which Unciv's setTransients guarantees and ours force-unwraps
+    var selectedUnit: Unit? { selectedUnitId.flatMap { state.unit($0) }.flatMap { ($0.civId == state.playerId || state.player.isSpectator) && Ruleset.shared.units[$0.name] != nil ? $0 : nil } }
     var selectedCity: City? { selectedCityId.flatMap { state.city($0) } }
     /// Unciv WorldScreen.selectedCiv (updateSelectedCiv, on every update): the owner of the selected unit, else of the
     /// selected city, else the viewing civ. Only a spectator ever selects another civ's unit or city on the map (a city
@@ -742,6 +911,27 @@ final class GameController: ObservableObject {
         showDiplomacy = false
         afterSheetDismiss { [weak self] in self?.civilopediaEntry = link; self?.showCivilopedia = true }
     }
+    /// Unciv `game.pushScreen` over a PickerScreen (TechPickerScreen, ImprovementPickerScreen, PromotionPickerScreen,
+    /// PolicyPickerScreen, the religion pickers): the Civilopedia or a CityScreen goes over the picker and popping it
+    /// shows the picker again as it was. Our pickers are full-screen covers of the world screen, which cannot present a
+    /// second one over them, so the picker is closed for the trip and `reopenAfterPush` opens it again with its state
+    /// when the pushed screen closes (civilopediaDismissed, exitCityScreen) - as reopenDiplomacyOn does for diplomacy.
+    var reopenAfterPush: (() -> Void)? = nil
+    func openCivilopediaOverPicker(_ link: String, close: () -> Void, reopen: @escaping () -> Void) {
+        reopenAfterPush = reopen
+        close()
+        afterSheetDismiss { [weak self] in self?.civilopediaEntry = link.isEmpty ? nil : link; self?.showCivilopedia = true }
+    }
+    /// ImprovementPickerScreen's owner row: `game.pushScreen { CityScreen(cityView, null, cityView.tileView(tile)) }` -
+    /// the city screen with the tile selected, the picker shown again when it closes
+    func openCityScreenOverPicker(_ cityId: Int, tile: HexCoord, close: () -> Void, reopen: @escaping () -> Void) {
+        reopenAfterPush = reopen
+        close()
+        afterSheetDismiss { [weak self] in
+            guard let self else { return }
+            self.selectedCityId = cityId; self.cityTile = tile; self.showCity = true
+        }
+    }
     func flushPendingSheet() { guard let a = pendingAfterDismiss else { return }; pendingAfterDismiss = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { a() } }
     /// Unciv UnitManager.getDueUnits: due and idle
     var idleUnits: [Unit] { state.units(of: state.playerId).filter { $0.due && state.isIdle($0) } }
@@ -761,14 +951,29 @@ final class GameController: ObservableObject {
 
     func refresh(full: Bool = true) {
         revision += 1
+        // EVLOG: Unciv prints PROD_SET at the end of each queue operation (CityConstructions.evProdCheck), and each of the
+        // player's city-screen entries is one such operation - so what a move left is printed before the next move, not
+        // folded into it (add Pikeman, then remove it: Unciv prints both; human sweep v2, turn 90)
+        if GameState.evlogOn && !isProcessing { EvLog.flushProduction() }
+        if battleTableHidden { battleTableHidden = false }   // WorldScreen.update → BattleTable.update: `isVisible = true`
         state.invalidateHappiness()
         updateTip()
-        // Unciv WorldScreen.update's order: the vote results, then the free Great Person picker, and only then the alert
-        // popups - a pending alert waits under the picker, the picker does not wait for the alerts
-        if !state.freeGreatPersonOptions(state.playerId).isEmpty && !deferFreeGreatPersonPicker && !isAutoPlaying && !epochsAutoplay && !showGreatPersonPicker && !showVoteResult { showGreatPersonPicker = true }
+        // Unciv WorldScreen.update's `when`: DiplomaticVoteResultScreen, then VictoryScreen, then the free great person picker,
+        // and only then the AlertPopup - a free great person is picked before the turn's alerts open (currentAlert waits)
+        if freeGreatPersonPickerDue && !showGreatPersonPicker { showGreatPersonPicker = true }
         // ...and before a TradePopup, with no other alert to show, the requests that became invalid meanwhile are dropped
         if isMyTurn && !isProcessing && !(isAutoPlaying && autoPlayTurnsLeft > 0) && !showGreatPersonPicker
             && !player.popupAlerts.contains(where: { $0.type != .TradeRequest && state.alertShouldOpen($0) }) { state.sweepInvalidTradeRequests(state.playerId) }
+        // Unciv CityButton.update: `if (unitTable.selectedCity != city && unitTable.selectedUnit?.getTile() != centre &&
+        // unitTable.selectedSpy == null) moveButtonUp()` - the banner a tap has just lowered waits for the next tap on the map
+        // (our refresh after the tap stands for no WorldScreen update; the banner's onClick asks for none)
+        if !loweredCityButtons.isEmpty {
+            let unitTile = selectedUnit?.coord
+            loweredCityButtons = loweredCityButtons.filter { id in
+                guard let c = state.city(id) else { return false }
+                return selectedCityId == id || unitTile == c.coord || selectedSpyId != nil || foreignCityTapped == c.coord
+            }
+        }
         attackOrigins = [:]
         // Unciv WorldMapTileUpdater.updateTiles: with no unit, city or spy selected the unit action overlays (the Move
         // here button - the Paradrop one included - and the unit icons) are removed; while a city is selected they stay.
@@ -780,7 +985,14 @@ final class GameController: ObservableObject {
         if let u = selectedUnit {
             if u.def.isAir {
                 reachable = Set(state.rebaseTargets(for: u))
-                attackable = Set(state.airTargets(for: u)); attackCrosshairs = attackable
+                attackable = Set(state.airTargets(for: u))
+                // Unciv WorldMapTileUpdater Z-6 for an aircraft too: getAttackableEnemies from its own tile, visible targets
+                // (any legal one for a nuke) - whether or not it can still attack this turn, and while it prepares an Air
+                // Sweep every visible tile in range
+                let isNuke = state.unitHasUnique(u, "Nuclear weapon of Strength []")
+                let seen = state.visibleTiles(for: state.playerId)
+                attackCrosshairs = Set(state.attackableEnemies(u, distanceToTiles: [:], preparingAirSweep: sweepMode)
+                    .filter { isNuke || seen.contains($0.tileToAttack) }.map { $0.tileToAttack })
             } else {
                 // Unciv WorldMapTileUpdater Z-1: of getReachableTilesInCurrentTurn, the tiles the unit canMoveTo and - not being
                 // an air unit - every tile its civ has not explored (isUnknownTileWeShouldAssumeToBePassable), whatever is there.
@@ -803,6 +1015,22 @@ final class GameController: ObservableObject {
                 if u.isMilitary && u.movementLeft > 0 && u.attacksThisTurn < 1 + state.extraAttacks(of: u) {
                     attackable = attackCrosshairs
                 } else { attackable = [] }
+            }
+            // Unciv WorldMapTileUpdater.updateTiles: `for (unitView in unitTable.selectedUnits) updateTilesForSelectedUnit(unitView)`
+            // - every unit Shift added shows its move range and its targets too (BattleTable and `attackable` stay the first's)
+            for o in selectedUnits.dropFirst() {
+                reachable.formUnion(o.def.isAir ? Set(state.rebaseTargets(for: o)) : state.moveHighlightTiles(o))
+                if o.def.isAir {
+                    let seen = state.visibleTiles(for: state.playerId), isNuke = state.unitHasUnique(o, "Nuclear weapon of Strength []")
+                    attackCrosshairs.formUnion(state.attackableEnemies(o, distanceToTiles: [:]).filter { isNuke || seen.contains($0.tileToAttack) }.map { $0.tileToAttack })
+                    continue
+                }
+                guard o.isMilitary else { continue }
+                let isNuke = state.unitHasUnique(o, "Nuclear weapon of Strength []")
+                let seen = state.visibleTiles(for: state.playerId)
+                let enemies = state.attackableEnemies(o, distanceToTiles: state.distanceToTiles(o))
+                for a in enemies where attackOrigins[a.tileToAttack] == nil { attackOrigins[a.tileToAttack] = a.tileToAttackFrom }
+                attackCrosshairs.formUnion(enemies.filter { isNuke || seen.contains($0.tileToAttack) }.map { $0.tileToAttack })
             }
         } else if let c = selectedCity, !showCity, c.civId == state.playerId || player.isSpectator, state.canBombard(c) {
             // Unciv BattleTable: a selected city may bombard (no table against another city); a spectator selects anyone's
@@ -828,6 +1056,13 @@ final class GameController: ObservableObject {
         if isAutoPlaying && autoPlayTurnsLeft > 0 {
             if state.worldScreenVictoryCheck() { stopAutoPlay() }
         } else if !showVoteResult {
+            // the `when`'s first branch: `viewingCiv.shouldShowDiplomaticVotingResults()` → DiplomaticVoteResultScreen, at
+            // every update until Continue sets the flag to -1 - a game loaded on the vote turn, an AutoPlay stopped on it, a
+            // hot-seat player once past PlayerReadyScreen - and only with no popup open (a toast, a tutorial) or screen pushed
+            if !screenPushedOverWorld && toasts.isEmpty && (currentTip?.steps.isEmpty ?? true) && state.shouldShowDiplomaticVotingResults(state.playerId) {
+                showVoteResult = true
+                return
+            }
             state.worldScreenVictoryCheck()
         }
     }
@@ -868,16 +1103,18 @@ final class GameController: ObservableObject {
 
     /// Unciv ToastPopup(message, screen, time = 2000): the key translated, closed after `time` milliseconds
     func flash(_ text: String, time: UInt64 = 2000) {
-        banner = L(text)
-        bannerTask?.cancel()
-        bannerTask = Task { try? await Task.sleep(nanoseconds: time * 1_000_000); if !Task.isCancelled { banner = nil } }
+        toasts.append(ToastItem(text: L(text), time: time))   // waits for the toasts before it (ToastPopup's open(force = ...))
     }
 
     // MARK: input
     /// Unciv WorldMapHolder.onTileClicked: the overlays go, the tile becomes the selected tile, UnitTable.tileSelected
     /// picks what stands there, and - during our turn - the unit selected before the tap gets its move, swap or road
-    /// button on the tile (or acts at once with Single tap move). A long press is `tileLongPressed`.
-    func tapTile(_ hex: HexCoord) {
+    /// button on the tile (or acts at once with Single tap move). A long press is `tileLongPressed`. `shift`: Shift was held
+    /// on a hardware keyboard (Gdx.input.isShiftKeyPressed), so the unit picked joins the selection. `fromCityButton`: the
+    /// tap landed on a city button (WorldMapHolder's tap: `child.firstAscendant(CityButton::class.java)` →
+    /// `onTileClicked(cityButton.foreignCityView.getCenterTile())`, 4.22.18 89ac13e4c) - that branch plays no click (the
+    /// button's own onClick did) and the banner the button's onClick has just lowered stays down.
+    func tapTile(_ hex: HexCoord, shift: Bool = false, fromCityButton: Bool = false) {
         if InputTrace.on { traceTapStart(hex) }
         defer { if InputTrace.on { traceTapEnd() } }
         // Unciv EditorMapHolder: a tap on a tile plays UncivSound.Click, then onTileClick
@@ -886,7 +1123,7 @@ final class GameController: ObservableObject {
         // explored, not the group - so an unknown tile clicks, drops the overlays and becomes the selected tile too, whatever
         // is selected (no unit, an air unit, a spy, a city); only UnitTable.tileSelected picks nothing there.
         guard state.outcome == nil, state.map.contains(hex) else { return }
-        Audio.shared.play("click")   // Unciv WorldMapHolder.kt:123: every tap on a tile clicks
+        if !fromCityButton { Audio.shared.play("click") }   // Unciv WorldMapHolder.kt:130: every tap on a tile group clicks
         // Unciv WorldMapHolder.onTileClicked: removeUnitActionOverlay is the first thing it does, before
         // it asks whose turn it is, and a badge whose unit has died or has nothing left is not redrawn.
         if let pm = pendingMove, pm.tile != hex || (state.unit(pm.unitId)?.movementLeft ?? 0) <= 0 { pendingMove = nil }
@@ -903,35 +1140,24 @@ final class GameController: ObservableObject {
         battleTarget = hex
         infoTile = hex
         // Unciv WorldMapHolder.onTileClicked with a spy selected: nothing picked on the tile, only addMovingSpyOverlay - a
-        // button on the tapped tile (MoveSpyOverlayButtonData), the movement icon over a city the spy canMoveTo, else a red
-        // cross. Tapping the tile again presses it - while the state may change (addTileOverlays: `worldScreen.canChangeState`).
-        if let spyId = selectedSpyId {
-            if spyOverlayTile == hex, canChangeState { pressMoveSpyButton(spyId, at: hex); return }
+        // button above the tapped tile (MoveSpyOverlayButtonData), the movement icon over a city the spy canMoveTo, else a red
+        // cross - drawn while the state may change (addTileOverlays: `worldScreen.canChangeState`); only a touch on the button
+        // presses it (pressOverlayButton), a tap on the tile again rebuilds it
+        if selectedSpyId != nil {
             spyOverlayTile = hex; refresh(full: false); return
         }
+        // Unciv onTileClicked: `if (previousSelectedCity != null && tileView != previousSelectedCity.getCenterTile() &&
+        // !movingSpyOnMap) layerCityButton.moveUp()` - whether or not the city stays selected
+        if let pc = selectedCity, pc.coord != hex { loweredCityButtons.remove(pc.id) }
         // Unciv onTileClicked outside our turn, or as a spectator: tileSelected still selects what is on the tile (a
         // spectator anyone's units and cities); `isPlayersTurn` only gates the move, swap and road overlays.
         guard canChangeState else {
-            foreignCityTapped = nil   // a tap on the map raises a banner the city button lowered
-            tileSelected(hex)
+            if !fromCityButton { foreignCityTapped = nil }   // a tap on the map raises a banner the city button lowered
+            tileSelected(hex, append: shift)
             refresh(full: false); return
         }
-        // Unciv MoveHereOverlayButtonData: the button is inert while the unit has no movement left. Its onActivation is bound
-        // when the button is made - moveUnitToTargetTile, which asks nothing more of the tile: getTileToMoveToThisTurn goes
-        // next to a tile the unit cannot enter (a tile it had not explored turning out to be water, say), or nowhere.
-        if let pm = pendingMove, pm.tile == hex, let mover = state.unit(pm.unitId), mover.civId == state.playerId,
-           !swapMode, !paradropMode, !connectRoadMode, !sweepMode, mover.movementLeft > 0,
-           !mover.def.isAir || state.rebaseTargets(for: mover).contains(hex) {
-            if mover.def.isAir { rebaseMove(mover, to: hex) } else { performMove(mover, to: hex) }
-            return
-        }
-        // Unciv MoveHereOverlayButtonData with the Paradrop icon: pressing it (tapping its tile again) is
-        // moveUnitToTargetTile for the unit that raised it, whatever tileSelected picked since (our city, our civilian on
-        // that tile); inert (no onActivation) while that unit has no movement left.
-        if let po = paradropOverlay, po.tile == hex, let mover = state.unit(po.unitId), mover.civId == state.playerId {
-            if mover.movementLeft > 0 { paradropSelected(to: hex, unit: mover) } else { refresh(full: false) }
-            return
-        }
+        // Unciv WorldMapHolder.onTileClicked: a tap on the tile under a Move here, Paradrop, Swap with or Connect road button
+        // rebuilds the overlays (removeUnitActionOverlay, then add...) - only a touch on the button presses it (pressOverlayButton)
         if let u = selectedUnit {
             // Unciv WorldMapHolder: a tap offers the drop only onto a tile the unit canMoveTo (onTileClicked's
             // canPerformActionsOnTile) and canReach (canParadropOn): addTileOverlaysWithUnitMovement counts it as one turn
@@ -947,26 +1173,31 @@ final class GameController: ObservableObject {
                 }
             }
             // Unciv WorldMapHolder.onTileClicked: while connecting a road the tapped tile gets only the ConnectRoad button
-            // (addTileOverlaysWithUnitRoadConnecting) - a land, passable, explored tile with a road path; tapping it again
-            // presses the button. The mode stays on until a unit is selected or the button is pressed.
+            // (addTileOverlaysWithUnitRoadConnecting) - a land, passable, explored tile with a road path; a touch on the button
+            // presses it (pressOverlayButton). The mode stays on until a unit is selected or the button is pressed.
+            // UnitTable.tileSelected runs first and may select our unit on the tapped tile (never our city while connecting);
+            // the button is still the worker's (ConnectRoadOverlayButtonData(previousSelectedUnitViews.first(), tileView)),
+            // so the tap falls through to tileSelected below
             if connectRoadMode {
-                if let ro = roadOverlay, ro.tile == hex { pressConnectRoad(u, to: hex); return }
                 roadOverlay = nil
                 if hex != u.coord, let t = state.map[hex], t.isLand, !t.isImpassable, player.explored.contains(hex) {
-                    if let path = state.roadPath(civId: u.civId, from: u.coord, to: hex) { roadOverlay = (hex, path); refresh(full: false); return }
+                    if let path = state.roadPath(civId: u.civId, from: u.coord, to: hex) { roadOverlay = (hex, path, u.id) }
                 } else if hex != u.coord { unitIconsTile = nil }   // addTileOverlaysWithUnitRoadConnecting: no overlay at all on such a tile
             }
             // Unciv: while swapping, a tile the unit canSwapTo keeps the selection (tileSelected returns) and gets the
-            // "swap with" button (SwapWithOverlayButtonData) - pressed at once with Single tap move, else by tapping again.
+            // "swap with" button (SwapWithOverlayButtonData) - pressed at once with Single tap move, else by a touch on it.
             if swapMode {
                 if hex != u.coord, state.canUnitSwapTo(u, hex) {
-                    if UserSettings.singleTapMove || swapOverlayTile == hex { swapMoveUnit(u, to: hex); return }
+                    if UserSettings.singleTapMove { swapMoveUnit(u, to: hex); return }
                     swapOverlayTile = hex; refresh(full: false); return
                 }
                 swapOverlayTile = nil
             }
             // Unciv: in either mode no movement overlay is offered; the tap only selects what is on the tile
-            if !swapMode && !connectRoadMode {
+            let group = selectedUnits
+            if !swapMode && !connectRoadMode && group.count > 1 {
+                if tapWithSeveralUnits(group, hex) { return }
+            } else if !swapMode && !connectRoadMode {
             if u.def.isAir {
                 // Unciv UnitTable.tileSelected: no other unit is selected while preparing an Air Sweep
                 if sweepMode { refresh(full: false); return }
@@ -974,7 +1205,9 @@ final class GameController: ObservableObject {
                 // Unciv addTileOverlaysWithUnitMovement: an air unit reaches a place it may land in one turn - with Single
                 // tap move it flies there at once (tryHeadTowards, the unit kept selected), otherwise the Move here button
                 // goes up and the tap selects what is there (our city, our carrier) like any other tap.
-                if state.rebaseTargets(for: u).contains(hex) {
+                // (WorldMapHolder.kt:428-430 `if (unitView.canReach(tileView)) 1` - an air unit out of movement gets the button too,
+                // half transparent and inert, MoveHereOverlayButtonData)
+                if state.rebaseTargets(for: u, ignoringMovement: true).contains(hex) {
                     if UserSettings.singleTapMove {
                         let exploredBefore = state.player.explored.count
                         unitIconsTile = nil
@@ -1011,12 +1244,11 @@ final class GameController: ObservableObject {
                     if u.movementLeft > 0, UserSettings.singleTapMove && turns <= 1 {
                         performMove(u, to: hex, singleTap: true); return
                     }
-                    // Otherwise the first tap raises the badge. A tile holding one of our own units, or our city, also
-                    // selects what is standing there, as Unciv's tileSelected does, so it falls through.
-                    if pendingMove?.tile != hex {
-                        pendingMove = (hex, turns, u.id, path)
-                        if !ownUnitHere && !ownCityHere { refresh(full: false); return }
-                    }
+                    // Otherwise the tap raises the badge - again on a tap on the tile under it, which Unciv rebuilds. A tile
+                    // holding one of our own units, or our city, also selects what is standing there, as Unciv's tileSelected
+                    // does, so it falls through.
+                    pendingMove = (hex, turns, u.id, path)
+                    if !ownUnitHere && !ownCityHere { refresh(full: false); return }
                 }
             }
             }
@@ -1026,11 +1258,53 @@ final class GameController: ObservableObject {
             refresh(full: false)
             return
         }
-        foreignCityTapped = nil   // a tap on the map raises a banner the city button lowered
+        if !fromCityButton { foreignCityTapped = nil }   // a tap on the map raises a banner the city button lowered
         // The badge raised above belongs to the unit that raised it: it stays while our city is selected
         // (WorldMapTileUpdater keeps the overlays), and goes when nothing is (refresh).
-        tileSelected(hex)
+        tileSelected(hex, append: shift)
+        // WorldMapTileUpdater.updateTiles: with neither a unit nor a city selected, `unitActionOverlays.isNotEmpty() ->
+        // removeUnitActionOverlay()` - the Connect road button of a worker the tap deselected goes
+        if selectedUnitId == nil && selectedCityId == nil { roadOverlay = nil }
         refresh(full: false)
+    }
+
+    /// Unciv OverlayButtonData: the Move here (MoveHereOverlayButtonData, the Paradrop icon included), Swap with, Connect road
+    /// and moving-spy buttons above a tile are actors of their own - `onActivation(UncivSound.Silent)`, bound when the button is
+    /// made - pressed only by a touch on the button (MapScene's overlay hit), never by a tap on the tile beneath it.
+    func pressOverlayButton(_ hex: HexCoord) {
+        if InputTrace.on { InputTrace.log("OVERLAY BUTTON pressed at \(InputTrace.hex(hex))") }
+        let canChangeState = isMyTurn && !isProcessing && !player.isSpectator
+        guard canChangeState, state.outcome == nil else { return }
+        // MoveSpyOverlayButtonData: moves the selected spy to the tile's city, or only deselects it (the red cross)
+        if let spyId = selectedSpyId { if spyOverlayTile == hex { pressMoveSpyButton(spyId, at: hex) }; return }
+        // MoveHereOverlayButtonData: inert (no onActivation) while the unit has no movement left; its action,
+        // moveUnitToTargetTile, asks nothing more of the tile: getTileToMoveToThisTurn goes next to a tile the unit cannot
+        // enter (a tile it had not explored turning out to be water, say), or nowhere
+        // With several units on it (MoveHereOverlayButtonData's unitsThatCanMove: those with movement left) it moves them
+        // one after the other; with none of them able to move it is inert
+        if let pm = pendingMove, pm.tile == hex, !pendingMoveOthers.isEmpty, !swapMode, !connectRoadMode {
+            let movers = ([pm.unitId] + pendingMoveOthers.map(\.unitId)).filter { (state.unit($0)?.movementLeft ?? 0) > 0 && state.unit($0)?.civId == state.playerId }
+            moveNext(movers, to: hex)
+            return
+        }
+        if let pm = pendingMove, pm.tile == hex, let mover = state.unit(pm.unitId), mover.civId == state.playerId,
+           !swapMode, !paradropMode, !connectRoadMode, !sweepMode {
+            guard mover.movementLeft > 0, !mover.def.isAir || state.rebaseTargets(for: mover).contains(hex) else { return }
+            if mover.def.isAir { rebaseMove(mover, to: hex) } else { performMove(mover, to: hex) }
+            return
+        }
+        // the Paradrop icon's button: moveUnitToTargetTile for the unit that raised it, whatever tileSelected picked since
+        // (our city, our civilian on that tile)
+        if let po = paradropOverlay, po.tile == hex, let mover = state.unit(po.unitId), mover.civId == state.playerId {
+            if mover.movementLeft > 0 { paradropSelected(to: hex, unit: mover) }
+            return
+        }
+        // ConnectRoadOverlayButtonData: connectRoadToTargetTile for the worker that raised it (`unitView.getUnit()`), whatever
+        // tileSelected picked since (our unit on the target tile)
+        if let ro = roadOverlay, ro.tile == hex, let worker = state.unit(ro.unitId), worker.civId == state.playerId { pressConnectRoad(worker, to: hex); return }
+        guard let u = selectedUnit else { return }
+        // SwapWithOverlayButtonData
+        if swapMode, swapOverlayTile == hex, state.canUnitSwapTo(u, hex) { swapMoveUnit(u, to: hex); return }
     }
 
     /// Unciv UnitTable.tileSelected: nothing on a tile we have not explored; the selection stays while a swapping unit
@@ -1039,14 +1313,17 @@ final class GameController: ObservableObject {
     /// spectator) and not the one already selected; air units are never picked here (their icons are). The civilian
     /// tapped again beside an eligible military unit, or the selected unit's own tile with nothing else to pick, deselects.
     /// `forceSelectUnit` (setCenterPosition's) is selected before all of them - past the same two early returns. A unit or
-    /// city selected takes the unit table from a selected spy (UnitTable.presenter).
-    func tileSelected(_ hex: HexCoord, forceSelectUnit: Int? = nil) {
+    /// city selected takes the unit table from a selected spy (UnitTable.presenter). With `append` (Shift held) the unit
+    /// picked joins the selected ones (UnitPresenter.selectUnit(unit, append = true)) instead of replacing them.
+    func tileSelected(_ hex: HexCoord, forceSelectUnit: Int? = nil, append: Bool = false) {
         guard player.explored.contains(hex) else { return }
         let cur = selectedUnit
         if swapMode, let u = cur, state.canUnitSwapTo(u, hex) { return }
         if sweepMode, cur?.def.isAir == true { return }
         let spectator = player.isSpectator
-        func isEligible(_ u: Unit) -> Bool { (u.civId == state.playerId || spectator) && u.id != cur?.id }
+        // Unciv isEligible: `(isOwnerOf || isSpectator) && this !in selectedUnits`
+        let selectedIds = Set(selectedUnits.map(\.id))
+        func isEligible(_ u: Unit) -> Bool { (u.civId == state.playerId || spectator) && !selectedIds.contains(u.id) }
         // Unciv TileView.militaryUnit / civilianUnit: the tile's two ground slots, as far as the viewer can see them
         let seen = Set(state.visibleUnits(for: state.playerId).map(\.id))
         let ground = state.units(at: hex).filter { !$0.def.isAir && seen.contains($0.id) }
@@ -1063,7 +1340,13 @@ final class GameController: ObservableObject {
         } else if let city = state.city(at: hex), city.civId == state.playerId || spectator, !connectRoadMode {
             selectedSpyId = nil; selectCityOnMap(city)
         } else if let n = next {
-            selectedSpyId = nil; selectedUnitId = n.id; selectedCityId = nil
+            selectedSpyId = nil
+            if append && cur != nil {
+                // UnitPresenter.selectUnit(unit, append = true): added after the others, the first stays selectedUnit;
+                // swapping and road connecting end
+                extraSelectedUnitIds.append(n.id); resetSelectUnitModes()
+            } else { selectedUnitId = n.id }
+            selectedCityId = nil
         } else if let c = cur, c.coord == hex {
             selectedUnitId = nil   // Unciv: toggle selection if the same unit is clicked again by player
         }
@@ -1111,7 +1394,22 @@ final class GameController: ObservableObject {
         // tryMovePreparingAttack + attackOrNuke without the BattleTable button's clearUndoCheckpoints. An aircraft never
         // asks about the Air Sweep here: attackOrNuke strikes the unit or city (a sweeping one with its Air Sweep
         // strength, still preparing the sweep afterwards) or detonates a nuke.
-        if attackable.contains(hex) {
+        // Unciv 5.0.1 (b0979457f, #16037): "As in Civ V, a ranged unit captures a lone enemy civilian by moving onto it; one
+        // on the other domain (a land unit and a civilian at sea) can only be attacked" - `defender is MapUnitCombatantView
+        // && defender.getUnitView().isCivilian() && getBaseUnit().isRanged() && tileView.isLand == getBaseUnit().isLandUnit
+        // && canReachInCurrentTurn(tileView)`, asked before (and whatever) `unitView.canAttack()`: then the press is
+        // moveUnitToTargetTile, not an attack. The defender is the AttackableTile's combatant (Battle.getMapCombatantOfTile:
+        // the city, else the military unit, else the civilian), so the civilian has to stand alone outside a city.
+        // canReachInCurrentTurn is canParadropOn while the unit prepares a paradrop.
+        var capturesByMoving = false
+        if u.def.isRanged, state.city(at: hex) == nil, state.militaryUnitOn(hex) == nil, state.civilianUnitOn(hex) != nil,
+           (state.map[hex]?.isLand == true) == u.def.isLand {
+            let attackableTileThere = u.def.isAir
+                ? state.attackableEnemies(u, distanceToTiles: [:], preparingAirSweep: sweepMode).contains { $0.tileToAttack == hex }
+                : attackOrigins[hex] != nil
+            capturesByMoving = attackableTileThere && (paradropMode ? state.paradropTargets(u).contains(hex) : state.canReachInCurrentTurn(u, hex))
+        }
+        if !capturesByMoving, attackable.contains(hex) {
             if u.def.isAir {
                 if state.unitHasUnique(u, "Nuclear weapon of Strength []") {
                     Audio.shared.playAttack(u.def)
@@ -1123,19 +1421,20 @@ final class GameController: ObservableObject {
         }
         // Unciv TargetHelper.getAttackableEnemies: an aircraft preparing an Air Sweep (that canAttack) finds every other
         // tile in its range attackable; with no enemy combatant there movePreparingAttack is false and the press ends.
-        if u.def.isAir, sweepMode, u.movementLeft > 0, u.attacksThisTurn < 1 + state.extraAttacks(of: u),
+        if !capturesByMoving, u.def.isAir, sweepMode, u.movementLeft > 0, u.attacksThisTurn < 1 + state.extraAttacks(of: u),
            u.coord.distance(to: hex) <= state.airRange(u) { refresh(full: false); return }
         // canReach: canParadropOn while preparing a paradrop, the landing spots of an air unit, the path finder otherwise
         if paradropMode { if state.paradropTargets(u).contains(hex) { paradropSelected(to: hex) } else { refresh(full: false) }; return }
         if u.def.isAir { if state.rebaseTargets(for: u).contains(hex) { rebaseMove(u, to: hex) } else { refresh(full: false) }; return }
-        if state.canReach(u, hex) { performMove(u, to: hex); return }
+        // 5.0.1 (b0979457f): "Right-click Move to capture" is moveUnitToTargetTile without asking canReach again
+        if capturesByMoving || state.canReach(u, hex) { performMove(u, to: hex); return }
         refresh(full: false)
     }
 
     /// Unciv WorldMapHolder.moveUnitToTargetTile for an air unit (its Move here button, a long press): the tutorial task,
     /// the undo checkpoint, the flight - a dud when it gets nowhere - then the whoosh, the unit reselected while it can
     /// still move, the overlays closed, and with Auto Unit Cycle the next unit once it cannot.
-    private func rebaseMove(_ u: Unit, to hex: HexCoord) {
+    private func rebaseMove(_ u: Unit, to hex: HexCoord, rest: [Int] = []) {
         pendingMove = nil; unitIconsTile = nil
         completeTask("air")   // Unciv markUnitMoveTutorialComplete: "Move an air unit"
         let from = u.coord
@@ -1148,13 +1447,21 @@ final class GameController: ObservableObject {
         if moved.movementLeft > 0 { selectedUnitId = moved.id; selectedCityId = nil }
         refresh()
         if UserSettings.autoUnitCycle && moved.movementLeft <= 0 { switchToNextUnit() }
+        moveNext(rest, to: hex)
+    }
+
+    /// Unciv moveUnitToTargetTile with several units: `if (selectedUnits.size > 1) moveUnitToTargetTile(selectedUnits.subList(1,
+    /// ..), targetTileView)` - one after the other, each after the one before has moved (a dud or an unreachable tile ends it)
+    private func moveNext(_ rest: [Int], to hex: HexCoord) {
+        guard let next = rest.first, let n = state.unit(next), n.civId == state.playerId else { return }
+        if n.def.isAir { rebaseMove(n, to: hex, rest: Array(rest.dropFirst())) } else { performMove(n, to: hex, rest: Array(rest.dropFirst())) }
     }
 
     /// Unciv WorldMapHolder.moveUnitToTargetTile: the tutorial task, getTileToMoveToThisTurn - a tile the unit has no way
     /// to (UnreachableDestinationException) leaves everything as it was, the Move here button up and no undo checkpoint -
     /// then the checkpoint and the move, and the sound and the reselection only when the unit actually got somewhere,
     /// since a move that cannot get any nearer is a dud that just drops the badge.
-    private func performMove(_ mover: Unit, to hex: HexCoord, singleTap: Bool = false) {
+    private func performMove(_ mover: Unit, to hex: HexCoord, singleTap: Bool = false, rest: [Int] = []) {
         let traceFrom = mover.coord, traceMP = mover.movementLeft
         let traceStop = InputTrace.on ? state.tileToMoveToThisTurn(mover, hex) : nil
         defer {
@@ -1206,24 +1513,63 @@ final class GameController: ObservableObject {
         if moved.movementLeft > 0 { selectedUnitId = moved.id; selectedCityId = nil }
         refresh()
         if UserSettings.autoUnitCycle && moved.movementLeft == 0 { switchToNextUnit() }   // Unciv WorldMapHolder.moveUnitToTargetTile
+        moveNext(rest, to: hex)
+    }
+
+    /// Unciv WorldMapHolder.onTileClicked with several units selected (Shift): the tile is offered to all of them when it
+    /// differs from one's tile and one canMoveTo it (or it is unknown to a land unit), not all preparing an Air Sweep;
+    /// addTileOverlaysWithUnitMovement then counts each one's turns (an air unit or a paratrooper 1 when it canReach the
+    /// tile, else the shortest path's length) and keeps those that can get there: Single tap move with all of them there
+    /// in one turn heads each towards it and selects the first, otherwise the Move here button shows the most turns and
+    /// the number of units. Returns true when the tap is done; otherwise tileSelected still runs.
+    private func tapWithSeveralUnits(_ group: [Unit], _ hex: HexCoord) -> Bool {
+        func unknown(_ u: Unit) -> Bool { !(state.civ(u.civId)?.explored.contains(hex) ?? true) }
+        guard group.contains(where: { $0.coord != hex }),
+              group.contains(where: { state.canMoveTo($0, hex) || (unknown($0) && !$0.def.isAir) }),
+              !sweepMode || group.contains(where: { !$0.def.isAir }) else { return false }
+        var can: [(unit: Unit, turns: Int, path: [HexCoord])] = []
+        for m in group {
+            if m.def.isAir {
+                if state.rebaseTargets(for: m, ignoringMovement: true).contains(hex) { can.append((m, 1, [])) }
+            } else if paradropMode && m.id == selectedUnitId {
+                if state.paradropTargets(m).contains(hex) { can.append((m, 1, [])) }
+            } else {
+                let path = state.shortestPath(m, to: hex)
+                if !path.isEmpty { can.append((m, path.count, path)) }
+            }
+        }
+        guard let first = can.first else { return false }
+        let turns = can.map(\.turns).max() ?? 1
+        if UserSettings.singleTapMove && turns == 1 {
+            // `for (unitView in unitsWhoCanMoveThere.keys) unitView.tryHeadTowards(tileView)`, then selectUnit(the first)
+            let exploredBefore = state.player.explored.count
+            pendingMove = nil; unitIconsTile = nil
+            for m in can { if m.unit.def.isAir { state.rebase(unitId: m.unit.id, to: hex) } else { state.headTowards(m.unit.id, hex) } }
+            if state.player.explored.count > exploredBefore { clearUndo() }   // Unciv Tile.setExplored clears the undo checkpoints
+            selectedUnitId = first.unit.id; selectedCityId = nil
+            refresh(); return true
+        }
+        pendingMove = (hex, turns, first.unit.id, first.path)
+        pendingMoveOthers = can.dropFirst().map { ($0.unit.id, $0.path) }
+        return false
     }
 
     /// Unciv Automate action: unit.automated = true, then UnitAutomation.automateUnitMoves (workers use the worker automation)
     func automateSelected() {
         guard !isProcessing, let u = selectedUnit else { return }
         state.setAutomated(unitId: u.id)   // `unit.automated = true` - the action is left as it is
-        if let fresh = state.unit(u.id) { if fresh.def.isWorker { AI(state: state, civId: state.playerId).actWorker(fresh) } else { state.automateUnitMoves(fresh.id) } }
+        if let fresh = state.unit(u.id) { if fresh.def.isWorker { AI(state: state, civId: state.playerId).actWorker(fresh) } else { state.withFreshAutomationCache { state.automateUnitMoves(fresh.id) } } }   // automateUnitMoves(view): a new AutomationCache
         refresh()
     }
     // Unciv CityScreen.canChangeState: nothing on the screen of a city we do not own can be changed.
     func toggleRaze() { guard isMyTurn, let c = selectedCity, c.civId == state.playerId else { return }; state.setRazing(cityId: c.id, !c.razing); refresh(full: false) }
     func annexSelected() { guard isMyTurn, let c = selectedCity, c.civId == state.playerId else { return }; state.annex(cityId: c.id); refresh(full: false) }
-    func puppetSelected() { guard isMyTurn, let c = selectedCity, c.civId == state.playerId else { return }; state.puppet(cityId: c.id); refresh(full: false) }
     /// Unciv CityScreen.askToBuyTile's Yes: tryBuyTile, then the Coin sound and the city screen again with nextTileToOwn preselected
     func buyTile(_ c: HexCoord) {
+        cityAskBuyTile = nil   // the ConfirmPopup closes with its answer
         guard isMyTurn, let city = selectedCity, city.civId == state.playerId else { return }
         if state.buyTile(cityId: city.id, c) {
-            Audio.shared.play("coin")
+            Audio.shared.playBesideButton("coin")   // after the Purchase button's Click (CityScreen.kt:452)
             if let updated = state.city(city.id) { cityTile = state.chooseNewTileToOwn(updated) }
         }
         refresh()
@@ -1247,8 +1593,9 @@ final class GameController: ObservableObject {
     /// FormattedLine has (nil: none) - Terrain/, Resource/, the tech's makeLink, Improvement/, Unit/.
     /// `viewer`: TileDescription.toMarkup's viewingCiv - the world screen's tile table passes getGameViewConsideringForOfWar's
     /// civ (a spectator's selected civ); nil is our own.
-    func tileDescriptionLines(_ c: HexCoord, viewer: Int? = nil) -> [(text: String, link: String?)] {
+    func tileDescriptionLines(_ c: HexCoord, viewer: Int? = nil, hideUnits: Bool = false) -> [(text: String, link: String?, color: Color?)] {
         guard let t = state.map[c] else { return [] }
+        var warningLine: Int?   // the one coloured line, "Requires [tech]" in Unciv's `color = "#FAA"`
         let viewerId = viewer ?? state.playerId
         let viewerCiv = state.civ(viewerId) ?? player
         var lines: [(text: String, link: String?)] = []
@@ -1261,7 +1608,7 @@ final class GameController: ObservableObject {
         for f in t.features { lines.append((L(f), "Terrain/\(f)")) }
         if let r = t.resource, let rd = state.rs.resources[r], rd.revealedBy == nil || viewerCiv.techs.contains(rd.revealedBy!) {
             lines.append((rd.resourceType == "Strategic" ? "\(L(r)) (\(t.resourceAmount))" : L(r), "Resource/\(r)"))   // Unciv TileDescription: strategic "{resource} (amount)"
-            if let tech = needsResearchTech(t, rd, civId: viewerId) { lines.append((L("Requires [\(tech)]"), "Technology/\(tech)")) }
+            if let tech = needsResearchTech(t, rd, civId: viewerId) { warningLine = lines.count; lines.append((L("Requires [\(tech)]"), "Technology/\(tech)")) }
         }
         if let nw = t.naturalWonder { lines.append((L(nw), "Terrain/\(nw)")) }
         if (t.roads || t.railroad) && !t.isCityCenter {
@@ -1273,7 +1620,7 @@ final class GameController: ObservableObject {
         // the tile's live tile.improvementIsPillaged, with no visibility check
         if let imp = state.shownImprovement(c, for: viewerId) { lines.append((L("[\(imp)]" + (t.pillaged ? " (Pillaged!)" : "")), "Improvement/\(imp)")) }
         if let ip = t.improvementInProgress, visible { lines.append((L(ip) + (t.improvementTurnsLeft > 0 ? " - \(t.improvementTurnsLeft)⏳" : " (" + L("Under construction") + ")"), "Improvement/\(ip)")) }
-        if visible {
+        if visible && !hideUnits {   // TileDescription.toMarkup(hideUnits): the city screen of a city we spy on lists none
             // Unciv TileView.civilianUnit, then TileView.militaryUnit - each only when the viewer can see it (a submarine
             // hidden from us, a unit "Invisible to others", is not listed); tile.airUnits are never listed
             let seen = state.visibleUnits(for: viewerId).filter { $0.coord == c && !$0.def.isAir }
@@ -1287,7 +1634,7 @@ final class GameController: ObservableObject {
         if t.defenceBonus != 0 { lines.append((L("[\(t.defenceBonus > 0 ? "+" : "")\(Int(t.defenceBonus * 100))%] to unit defence"), nil)) }
         if t.isImpassable { lines.append((L("Impassable"), nil)) }
         if t.isLand && state.hasFreshWater(t) { lines.append((L("Fresh water"), nil)) }
-        return lines
+        return lines.enumerated().map { ($1.text, $1.link, $0 == warningLine ? Color(red: 1, green: 0xAA / 255.0, blue: 0xAA / 255.0) : nil) }
     }
     /// Unciv TileDescription.addNeedsResearchLine: nothing when any of the resource's improvements (TileResource.getImprovements:
     /// improvement, improvedBy, then the ruleset's "Improves [] resource" improvements in its order) can be built here; else
@@ -1328,38 +1675,49 @@ final class GameController: ObservableObject {
 
     func performAttackFromTable(_ u: Unit, _ hex: HexCoord, clearsUndo: Bool = true) { guard !isProcessing else { return }; performAttack(u, hex, clearsUndo: clearsUndo) }
     /// Unciv CityButton.onButtonClick: the first tap lowers the button (and selects our city when no unit that can
-    /// still move is selected); a tap on the lowered button enters our city, or opens a known foreign city's info
-    func tapCityButton(_ cityId: Int, isLowered: Bool) {
+    /// still move is selected); a tap on the lowered button enters our city, or opens a known foreign city's info.
+    /// `alsoTapsTile`: a tap (not the long press, which is the button's onRightClick and WorldMapHolder's longPress
+    /// ignores) then reaches WorldMapHolder's tap listener too, which since 4.22.18 (89ac13e4c) clicks the city's centre
+    /// tile: `onTileClicked(cityButton.foreignCityView.getCenterTile())` after the button's own onClick - so the air units
+    /// in the city show as unit icons, and a selected unit gets its Move here button onto the city.
+    func tapCityButton(_ cityId: Int, isLowered: Bool, alsoTapsTile: Bool = true) {
         guard let city = state.city(cityId) else { return }
         Audio.shared.play("click")
         var entered = false
         if isLowered {
             // Unciv CityButton.enterCityOrInfoPopup: the city screen when foreignCityView.tryGetCityView() is not null - a
             // spectator, the owner, a spy of ours set up there (ForeignCityView.spyIsSetUpAtCity: Spy.isSetUp()) or the
-            // debug visible map - and isIteratingUnits, `tileView.getVisibleUnits().none { it == unitTable.selectedUnit }`:
-            // any selected unit on the tile that we see (MapUnit.isVisibleTo), whatever its type, keeps us out
+            // debug visible map - unless the selected unit is an air unit standing in this city (4.22.14 c0c636653,
+            // isIteratingAirUnits). Since 4.22.14 (e941c3495) only our own city, a spectator or the visible map opens it
+            // directly (openCityDirectly): a foreign city with our spy goes to the info popup, which offers both
+            // Diplomacy and View.
             let spyIsSetUp = player.spies.contains { $0.cityId == city.id && $0.alive && GameState.spySetUpActions.contains($0.action) }
-            let canSeeCityData = player.isSpectator || city.civId == state.playerId || spyIsSetUp || UserSettings.debugVisibleMap
-            let selectedOnTile = selectedUnit.map { u in
-                u.coord == city.coord && (UserSettings.debugVisibleMap || u.civId == state.playerId || state.visibleUnits(for: state.playerId).contains { $0.id == u.id })
-            } ?? false
-            if canSeeCityData && !selectedOnTile {
+            let canSeeCityData = state.canSeeCityData(viewerId: state.playerId, city)
+            let isIteratingAirUnits = selectedUnit.map { $0.def.isAir && $0.coord == city.coord } ?? false
+            let openCityDirectly = city.civId == state.playerId || player.isSpectator || UserSettings.debugVisibleMap
+            if canSeeCityData && !isIteratingAirUnits && openCityDirectly {
                 selectedUnitId = nil; selectedCityId = city.id; foreignCityTapped = nil; showCity = true
                 entered = true
             } else if player.metCivs.contains(city.civId) {
                 // enterCityOrInfoPopup → foreignCityInfoPopup (isKnownTo): diplomacy, or the religion / espionage info first -
                 // espionageVisible = isEspionageEnabled && spyIsSetUpAtCity
                 foreignCityTapped = nil
-                diplomacyCiv = city.civId
                 let espionageVisible = state.espionageEnabled && spyIsSetUp
-                if state.religionEnabled || espionageVisible { foreignCityInfo = IdentifiedInt(value: city.id) } else { showDiplomacy = true }
+                // the info popup's Diplomacy button picks the civ (openDiplomacy); closing the popup leaves no civ picked
+                if state.religionEnabled || espionageVisible { foreignCityInfo = IdentifiedInt(value: city.id) } else { diplomacyCiv = city.civId; showDiplomacy = true }
             }
         } else {
             foreignCityTapped = city.coord   // moveButtonDown
+            loweredCityButtons.insert(city.id)
             if (selectedUnit == nil || (selectedUnit?.movementLeft ?? 0) <= 0) && city.civId == state.playerId {
                 selectedUnitId = nil; selectedCityId = city.id; showCity = false   // unitTable.citySelected
             }
         }
+        // The tile click comes in the same frame, before any WorldScreen update could raise the banner just lowered
+        // (moveButtonDown's isButtonMoved is set when its 0.4s swing ends). Once the CityScreen is entered the click on the
+        // world screen behind it is left out: CityScreen.exit selects the city's tile and deselects everything
+        // (exitCityScreen), which is all that click would have left there.
+        if alsoTapsTile && !entered { tapTile(city.coord, fromCityButton: true); return }
         refresh(full: false)
         // Unciv enterCityOrInfoPopup pushes the CityScreen and redraws nothing behind it: the world screen owes only the
         // selection this changed - its units and banners - when it is shown again
@@ -1369,6 +1727,11 @@ final class GameController: ObservableObject {
     /// (the city's tile selected, the city picked by tileSelected) and `bottomUnitTable.selectUnit()` - nothing selected;
     /// back to the overview when that opened it (`if (newScreen is WorldScreen)` guards both)
     func exitCityScreen() {
+        if let r = reopenAfterPush {   // popped back onto the picker that pushed it, not the world screen
+            reopenAfterPush = nil
+            showCity = false; selectedCityId = nil; cityTile = nil
+            r(); return
+        }
         let toWorld = overviewReturn?.screen != "city"
         let coord = selectedCity?.coord
         showCity = false
@@ -1390,7 +1753,9 @@ final class GameController: ObservableObject {
         guard !isProcessing else { return }
         clearUndo()
         Audio.shared.play("bombard")   // Unciv CityCombatant.getAttackSound()
-        battleTarget = nil
+        // Unciv BattleTable: `shouldUpdate = true`, then `if (!attacker.canAttack()) hide()` - but the update that frame runs
+        // battleTable.update() for the same selected city and tile, so the preview (a grey Bombard) shows again while the
+        // target lives: the target stays
         // Unciv runs a city's bombardment through the same battleAnimation as a unit's attack: the city's centre
         // icon lunges (getMapActorsForCombatant), the target flashes and wears the damage figure. No unit id.
         let defenderId = state.units(at: hex).first { $0.civId != city.civId }?.id
@@ -1510,6 +1875,17 @@ final class GameController: ObservableObject {
         selectedUnitId = nil; selectedCityId = nil; battleTarget = nil; infoTile = nil; selectedSpyId = nil; pendingMove = nil
         refresh(full: false)
     }
+    /// Unciv WorldScreen.backButtonAndESCHandler (WorldScreen.kt:818-841): a selected unit, else a selected city, else a selected
+    /// spy is deselected - the selected tile (the tile table, its highlight, the battle table's target) stays; with nothing
+    /// selected Unciv pops the screen (the exit question), which an iOS app does not ask (KeyBindings: QuitGame)
+    func deselectOrQuit() {
+        if selectedUnitId != nil || selectedCityId != nil {
+            selectedUnitId = nil; selectedCityId = nil; pendingMove = nil   // bottomUnitTable.selectUnit()
+        } else if selectedSpyId != nil {
+            selectedSpyId = nil
+        } else { return }
+        refresh(full: false)
+    }
     /// Unciv WorldScreen init: `mapHolder.setCenterPosition(capital ?: the first unit's tile ?: HexCoord.Zero, immediately =
     /// true, selectUnit = !viewingCiv.isSpectator())` - the tile becomes the selected tile (the tile table, the battle table,
     /// the blinking highlight) and UnitTable.tileSelected picks what stands there on a fresh screen: our capital, else our
@@ -1589,10 +1965,32 @@ final class GameController: ObservableObject {
         clearUndo()
         guard state.foundCity(with: unitId) != nil else { return }
         GameEvents.post(.cityFounded(turn: state.turn, cityCount: state.cities(of: state.playerId).count))
-        Audio.shared.play("chimes")   // Unciv UnitActionsFromUniques getFoundCityAction: SoundPlayer.play(UncivSound.Chimes)
-        // After a confirmed "Break promise" Unciv keeps the unit Auto Unit Cycle already moved on to.
+        // (no sound here: the action's Chimes played when its button was pressed, UnitActionsTable.kt:188)
         if selectedUnitId == unitId { selectedUnitId = nil }
         refresh()
+    }
+    /// Unciv 4.22.10 (102cbcf9d): "Break promise" confirmed - the found action, then invokeAction's overlay and Auto Unit
+    /// Cycle (the settler is gone: the next unit). 4.22.1 had cycled on when the popup opened.
+    func confirmBreakPromiseFound(_ unitId: Int) {
+        foundCity(unitId: unitId)
+        finishUnitAction(unitId, type: "FoundCity")
+    }
+    /// Unciv 4.22.10: "Pillage" confirmed - the pillage, then invokeAction (Pillage does not skip to the next unit)
+    func confirmPillageSelected() {
+        confirmPillage = nil
+        let unitId = selectedUnitId
+        pillageSelected()
+        finishUnitAction(unitId, type: "Pillage")
+    }
+    /// Unciv 4.22.10 UnitActionConfirmation: one of the unit actions' ConfirmPopups is open
+    var hasOpenUnitActionConfirmation: Bool { confirmPillage != nil || confirmDisband != nil || confirmBreakPromise != nil }
+    /// Unciv UnitActionsTable.invokeAction after the action ran: removeUnitActionOverlay - the Move here, Paradrop, Swap with
+    /// and Connect road buttons and the unit icons of the last tap - then afterUnitAction. Since 4.22.10 (102cbcf9d) an
+    /// action confirmed in its popup goes this way too, from the popup's "yes".
+    func finishUnitAction(_ unitId: Int?, type: String?) {
+        pendingMove = nil; paradropOverlay = nil; unitIconsTile = nil
+        swapOverlayTile = nil; roadOverlay = nil
+        afterUnitAction(unitId, skipping: UnitPanel.isSkippingToNextUnit(type))
     }
     /// Unciv UnitActionsTable.activateAction after the action ran: nothing more with Auto Unit Cycle off; otherwise the
     /// next unit when this one is gone, or when the type skips and the unit is not moving or has no movement left.
@@ -1613,7 +2011,7 @@ final class GameController: ObservableObject {
     func explore(_ unitId: Int) {
         guard isMyTurn, state.unit(unitId)?.civId == state.playerId else { return }
         state.setOrder(unitId: unitId, .explore)
-        if (state.unit(unitId)?.movementLeft ?? 0) > 0 { state.automatedExplore(unitId) }
+        if (state.unit(unitId)?.movementLeft ?? 0) > 0 { state.withFreshAutomationCache { state.automatedExplore(unitId) } }   // a new AutomationCache
         refresh()
         
     }
@@ -1645,8 +2043,9 @@ final class GameController: ObservableObject {
     func disbandUnit() {
         guard !isProcessing, let u = selectedUnit, u.movementLeft > 0 else { return }   // Unciv: hasMovement
         if confirmDisband == nil && !epochsAutoplay {
-            let refund = state.map[u.coord]?.ownerCivId == u.civId ? state.disbandGold(u.def, civId: u.civId) : 0
-            confirmDisband = refund > 0 ? L("Disband this unit for [\(refund)] gold?") : L("Do you really want to disband this unit?")
+            // Unciv addDisbandAction (UnitActions.kt:231-233): on its owner's land always the gold line, a 0 among them
+            confirmDisband = state.map[u.coord]?.ownerCivId == u.civId ? L("Disband this unit for [\(state.disbandGold(u.def, civId: u.civId))] gold?")
+                : L("Do you really want to disband this unit?")
             return
         }
         confirmDisband = nil
@@ -1655,8 +2054,10 @@ final class GameController: ObservableObject {
         state.disband(unitId: u.id)
         state.updateStatsForNextTurn(u.civId)
         refresh()
-        // (under autoplay there was no popup: the press itself disbanded, and afterUnitAction moves on from the gone unit)
-        if UserSettings.autoUnitCycle && !epochsAutoplay { switchToNextUnit() }
+        // Unciv 4.22.10: the confirmed action goes through invokeAction - the overlay closed, and with Auto Unit Cycle the
+        // next unit (this one is gone). (Under autoplay there was no popup: the press itself disbanded, and the button's
+        // own finishUnitAction moves on.)
+        if !epochsAutoplay { finishUnitAction(u.id, type: "DisbandUnit") }
     }
 
     // MARK: city / tech
@@ -1670,7 +2071,7 @@ final class GameController: ObservableObject {
     /// Unciv CityConstructionsTable.addConstructionToQueue
     func addToQueue(_ p: Production, top: Bool = false) {
         guard isMyTurn, let c = selectedCity, c.civId == state.playerId, !c.isPuppet else { return }
-        Audio.shared.play(p.isUnit ? "promote" : "construction")
+        Audio.shared.playBesideButton(p.isUnit ? "promote" : "construction")   // beside the pick button's Click (CityConstructionsTable.kt:578-580, 669)
         completeTask("build")
         state.addToQueue(cityId: c.id, p, addToTop: top)
         GameEvents.post(.productionChosen(item: p.name, isUnit: p.isUnit))
@@ -1683,24 +2084,51 @@ final class GameController: ObservableObject {
 
     // MARK: undo
     private var undoSnapshot: Data? = nil
+    /// the game's map tables at the checkpoint (GameState.uncivMapTables), the ones its clone copied from
+    private var undoTables: [String: UncivMapTable] = [:]
     @Published var canUndo = false
-    func rememberForUndo() { undoSnapshot = state.undoCheckpoint(); canUndo = undoSnapshot != nil }
-    func clearUndo() { undoSnapshot = nil; canUndo = false }
+    // Each checkpoint is a new clone sharing the cities' lockedTiles as they are (GameState.undoRetiredLockedTiles)
+    func rememberForUndo() { undoSnapshot = state.undoCheckpoint(); undoTables = state.uncivMapTables; canUndo = undoSnapshot != nil; state.undoRetiredLockedTiles = undoSnapshot != nil ? [:] : nil; EvLog.rememberForUndo() }
+    func clearUndo() { undoSnapshot = nil; undoTables = [:]; canUndo = false; state.undoRetiredLockedTiles = nil }
     func undo() {
         // Unciv's checkpoint shares the live game's neutralRoads (Civilization.clone), which its setTransients works on
-        guard !isProcessing, let data = undoSnapshot, let restored = GameState.restoreUndoCheckpoint(data, sharing: state.neutralRoads) else { return }
-        clearUndo()
-        // Unciv UndoHandler restores a GameInfo.clone(), and City.clone SHARES unitShouldUseSavedPromotion and
-        // unitToPromotions: the restored cities keep the maps as they are now, their records frozen on the units undone.
-        state.freezeSavedUnitPromotions()
-        for ci in restored.cities.indices {
-            guard let now = state.city(restored.cities[ci].id) else { continue }
-            restored.cities[ci].useDefaultPromotions = now.useDefaultPromotions
-            restored.cities[ci].defaultPromotions = now.defaultPromotions
+        guard !isProcessing, let data = undoSnapshot else { return }
+        // Unciv UndoHandler restores a GameInfo.clone(), and City.clone SHARES unitShouldUseSavedPromotion,
+        // unitToPromotions and lockedTiles with the live game (GameState.undoCheckpointShares) - taken here, on the main
+        // thread that owns the live game, and put into the checkpoint before its setTransients runs
+        let live = state
+        let roads = live.neutralRoads, tables = undoTables
+        let shared = live.undoCheckpointShares()
+        // EVLOG (`--replay-human`): the checkpoint's setTransients prints nothing (EvLog.muted), as on the next turn's clone
+        let evWas = EvLog.game
+        if EvLog.on { EvLog.game = nil }
+        // UndoHandler.restoreCheckpoint: `Concurrency.run { preActionGameInfo.setTransients() ...; game.loadGame(...) }` -
+        // the decode and the setTransients off the main thread (on the NextTurn thread's stack), the world screen taking
+        // no input meanwhile as loadGame's LoadingScreen takes none (`Gdx.input.inputProcessor = null`)
+        isProcessing = true
+        let thread = Thread { [weak self] in
+            let restored = GameState.restoreUndoCheckpoint(data, sharing: roads, tables: tables, sharedWithCheckpoint: shared)
+            let handed = HandedOver(value: restored)
+            DispatchQueue.main.async { self?.undoRestored(handed.value, live: live, evWas: evWas) }
         }
+        thread.name = "Undo"
+        thread.stackSize = TurnThread.stackSize
+        thread.qualityOfService = .userInitiated
+        thread.start()
+    }
+    /// The checkpoint restored on the undo's thread: UncivGame.loadGame of it, unless another game came up meanwhile
+    private func undoRestored(_ restored: GameState?, live: GameState, evWas: GameState?) {
+        isProcessing = false
+        guard let restored, state === live, GameController.current === self else {
+            if EvLog.on { EvLog.game = evWas }
+            return
+        }
+        restored.isUpToDate = live.isUpToDate   // UndoHandler.restoreCheckpoint: `preActionGameInfo.isUpToDate = worldScreen.gameInfo.isUpToDate  // Multiplayer!`
+        clearUndo()
         // Unciv UndoHandler.restoreCheckpoint -> UncivGame.loadGame: the rebuilt screen selects the capital's tile, the
         // unit that was selected is not selected again
         replaceState(restored)
+        EvLog.followUndo(restored)   // EVLOG (`--replay-human`): the events are the restored game's from here on
     }
     /// Unciv CityScreenConstructionMenu actions run through here so the screen refreshes.
     func queueAction(_ body: (GameState) -> Void) { guard isMyTurn else { return }; body(state); if let c = selectedCity { tryReassignPopulation(c.id) }; refresh(full: false) }   // Unciv CityScreenConstructionMenu → tryReassignPopulation
@@ -1731,7 +2159,7 @@ final class GameController: ObservableObject {
     func setProductionConversion(_ stat: String) {
         guard isMyTurn, let c = selectedCity, c.civId == state.playerId, !c.isPuppet else { return }
         guard state.canAddPerpetualToQueue(stat, in: c), c.convertProductionTo != stat else { return }
-        Audio.shared.play(["Gold": "coin", "Science": "paper", "Culture": "policy", "Faith": "choir"][stat] ?? "click")   // getConstructionSound
+        Audio.shared.playBesideButton(["Gold": "coin", "Science": "paper", "Culture": "policy", "Faith": "choir"][stat] ?? "click")   // getConstructionSound, beside the pick button's Click
         state.addPerpetualToQueue(cityId: c.id, stat)   // `currentConstructionIsUserSet = true` - automation keeps a perpetual the player chose
         if state.city(c.id)?.currentProduction == nil { tryReassignPopulation(c.id) }   // constructionQueue.first() == construction.name
         completeTask("build")
@@ -1775,7 +2203,7 @@ final class GameController: ObservableObject {
 
     // MARK: expanded unit actions
     func setUseDefaultPromotions(_ on: Bool) { guard !isProcessing, let u = selectedUnit else { return }; state.setUseDefaultPromotions(unitId: u.id, on); refresh(full: false) }
-    /// Unciv CityView.trySetUnitShouldUseSavedPromotion: sehir ekranindaki "Use default promotions" onay kutusu.
+    /// Unciv CityView.trySetUnitShouldUseSavedPromotion: the "Use default promotions" checkbox on the city screen.
     func setCityUseDefaultPromotions(_ unitName: String, _ on: Bool) {
         guard isMyTurn, let c = selectedCity, c.civId == state.playerId, let ci = state.cityIndex(c.id) else { return }
         if on { state.cities[ci].useDefaultPromotions.insert(unitName) } else { state.cities[ci].useDefaultPromotions.remove(unitName) }
@@ -1787,6 +2215,12 @@ final class GameController: ObservableObject {
         state.promote(unitId: u.id, name); Audio.shared.playRepeated("promote", count: 1); showPromotions = false; refresh(full: false)
         
     }
+    /// Unciv 4.22.16 UiOnlyUnitActions.getPromoteAction with automaticPromotions == ForAllUnits: `NextTurnAutomation.applyPromotions(unitView)`
+    func autoPromoteSelected() {
+        guard isMyTurn, !player.isSpectator, let u = selectedUnit, u.civId == state.playerId else { return }
+        state.applyPromotions(u.id)
+        refresh(full: false)
+    }
     /// Unciv PromotionPickerScreen.acceptPromotion: every promotion on the path, the picker staying open while more can be bought
     func promotePath(_ name: String, saveDefault: Bool = false) {
         guard isMyTurn, !player.isSpectator, let u = promotionUnit, u.hasMovement, u.attacksThisTurn == 0, let info = state.promotionPath(to: name, for: u), state.canPickPromotionPath(info, for: u) else { return }
@@ -1796,8 +2230,10 @@ final class GameController: ObservableObject {
         if saveDefault, let nu = state.unit(u.id), let city = state.owningCity(nu.coord), let ci = state.cityIndex(city.id) {
             state.saveUnitPromotions(unitId: nu.id, cityIndex: ci)   // `unitToPromotions[name] = unit.promotions` - the live object, XP included
         }
-        // Unciv acceptPromotion: the picker stays open while the unit canBePromoted
-        showPromotions = state.unit(u.id).map { !state.availablePromotions(for: $0).isEmpty } ?? false
+        // Unciv acceptPromotion: `if (!closeOnPick || canBePromoted()) recreate(false) else popScreen()` - open while the unit
+        // can still be promoted, and for the rest of the visit once it stayed open
+        let canStillPromote = state.unit(u.id).map { !state.availablePromotions(for: $0).isEmpty } ?? false
+        if !promotionCloseOnPick || canStillPromote { promotionCloseOnPick = false } else { showPromotions = false }
         refresh(full: false)
     }
     /// Unciv UpgradeUnitAction.action (`unit.upgrade.performUpgrade`): the unit the action was built for - the selected
@@ -1811,12 +2247,16 @@ final class GameController: ObservableObject {
         showUpgradeMenu = false
         refresh(full: false)
     }
-    /// Unciv UnitUpgradeMenu "Upgrade all [n] [unit]": every eligible unit of the menu's unit's type, gold permitting -
-    /// silently, the menu having played the sound (doAllUpgrade).
-    func upgradeAllLike(_ unitId: Int) {
+    /// Unciv UnitUpgradeMenu "Upgrade all [n] [unit]" (doAllUpgrade): silently, the menu having played the sound, each
+    /// unit of allUpgradableUnits in the civ's order whose upgrade to the same target can be performed at that moment
+    /// (`it.action != null`: resources and gold permitting) upgrades; the others are passed over.
+    func upgradeAllLike(_ unitId: Int, to target: UnitDef) {
         guard !isProcessing else { showUpgradeMenu = false; return }
         guard let u = state.unit(unitId), u.civId == state.playerId else { return }
-        for other in state.allUpgradableUnits(like: u) { _ = state.upgradeUnit(other.id) }
+        for other in UnitUpgradeMenuView.allUpgradableUnits(state, u, to: target) {
+            guard let cur = state.unit(other.id), UnitUpgradeMenuView.canPerform(state, cur, to: target) else { continue }
+            state.upgradeUnit(cur.id, to: target)
+        }
         showUpgradeMenu = false
         refresh(full: false)
     }
@@ -1861,7 +2301,7 @@ final class GameController: ObservableObject {
     func pressConnectRoad(_ u: Unit, to hex: HexCoord) {
         guard !isProcessing else { return }
         roadOverlay = nil; unitIconsTile = nil   // removeUnitActionOverlay
-        connectRoad(to: hex)
+        connectRoad(to: hex, unit: u)
         Audio.shared.play("wagon")
         connectRoadMode = false
         refresh()
@@ -1899,10 +2339,11 @@ final class GameController: ObservableObject {
         refresh()
         if UserSettings.autoUnitCycle && (state.unit(u.id)?.movementLeft ?? 0) <= 0 { switchToNextUnit() }
     }
-    func setUpSelected() { guard !isProcessing, let u = selectedUnit else { return }; state.setUp(unitId: u.id); Audio.shared.play("setup"); refresh(full: false) }
-    func greatPersonAction(_ a: GameState.GreatPersonAction) {
+    // Unciv getSetUpActions: the action itself is silent - the button's onActivation(uncivSound) plays "setup" (UnitPanel.sound)
+    func setUpSelected() { guard !isProcessing, let u = selectedUnit else { return }; state.setUp(unitId: u.id); refresh(full: false) }
+    func greatPersonAction(_ a: GameState.GreatPersonAction, improvement: String? = nil) {
         guard !isProcessing, let u = selectedUnit else { return }
-        state.performGreatPersonAction(unitId: u.id, a); refresh()
+        state.performGreatPersonAction(unitId: u.id, a, improvement: improvement); refresh()
     }
     func addSpaceshipPart() {
         guard !isProcessing, let u = selectedUnit else { return }
@@ -1914,7 +2355,10 @@ final class GameController: ObservableObject {
         guard isMyTurn, !player.isSpectator else { return }
         if state.adopt(civId: state.playerId, branch: branch, policy: policy) {
             GameEvents.post(.policyAdopted(item: policy ?? branch ?? "", isBranch: policy == nil))
-            Audio.shared.play("policy"); refresh()
+            // UncivSound.Policy is the policy button's (rightSideButton.onClick / onDoubleClick(UncivSound.Policy)); a branch
+            // is adopted by its ConfirmPopup's "Adopt", whose activation is the default Click (PolicyPickerScreen.kt:642-651)
+            if policy != nil { Audio.shared.play("policy") }
+            refresh()
         }
     }
     // Religion
@@ -1960,10 +2404,10 @@ final class GameController: ObservableObject {
     func purchaseConstruction(_ p: Production, stat: String, queuePosition: Int?, tile: HexCoord? = nil) -> Bool {
         guard isMyTurn, let c = selectedCity, c.civId == state.playerId else { return false }
         // Unciv purchaseConstruction(tile): the chosen tile is marked before the building is bought
-        if let t = tile, let imp = state.improvementToCreate(p), let ci = state.cityIndex(c.id) { state.cities[ci].reservedImprovementTile = t; state.cities[ci].reservedImprovement = imp }
-        Audio.shared.play(["Gold": "coin", "Science": "chimes", "Culture": "paper", "Faith": "choir"][stat] ?? "click")   // Stat.purchaseSound
+        if let t = tile, let imp = state.improvementToCreate(p, civId: c.civId), let ci = state.cityIndex(c.id) { _ = state.tryPlaceCreateOneImprovementMarker(cityIndex: ci, imp, t) }
+        Audio.shared.playBesideButton(["Gold": "coin", "Science": "chimes", "Culture": "paper", "Faith": "choir"][stat] ?? "click")   // Stat.purchaseSound, beside the Purchase button's Click (BuyButtonFactory.kt:145-168)
         let ok: Bool
-        if stat == "Gold" { ok = state.purchase(cityId: c.id, p, queuePosition: queuePosition, fromList: queuePosition == nil, automatic: false) }   // CityConstructionsView: automatic = false
+        if stat == "Gold" { ok = state.purchase(cityId: c.id, p, queuePosition: queuePosition, fromList: queuePosition == nil, automatic: false, tile: tile) }   // CityConstructionsView: automatic = false
         else {
             switch p {
             case .unit(let n): ok = state.buyWithStat(cityId: c.id, unit: n, stat: stat, queuePosition: queuePosition)
@@ -1995,9 +2439,16 @@ final class GameController: ObservableObject {
         else { var offer = TradeOffer(id: state.newId(), from: me, to: other, turnCreated: state.turn); offer.give.friendship = true; offer.want.friendship = true; state.queueOffer(offer) }
         refresh(full: false)
     }
-    func denounce(_ other: Int) { guard !isProcessing else { return }; state.denounce(state.playerId, other); refresh(full: false) }
+    func denounce(_ other: Int) { guard !isProcessing, state.canDenounce(state.playerId, other) else { return }; state.denounce(state.playerId, other); refresh(full: false) }
     func demand(_ d: Demand, of other: Int) { guard !isProcessing else { return }; state.makeDemand(d, from: state.playerId, to: other); refresh(full: false) }
     func answerDemand(_ r: DemandRequest, accept: Bool) { guard !isProcessing else { return }; if accept { state.agreeToDemand(r.demand, from: r.from, by: r.to) } else { state.refuseDemand(r.demand, from: r.from, by: r.to) }; refresh(full: false) }
+    /// Unciv CityStateDiplomacyTable header: `otherCiv.cityStateFunctions.updateAllyCivForCityState()` on the shown city-state
+    func updateAllyCivForCityState(_ cs: Int) {
+        guard !isProcessing else { return }   // the turn's thread owns the state
+        let before = state.ally(of: cs)
+        state.updateAllyCivForCityState(cs)
+        if state.ally(of: cs) != before { refresh(full: false) }
+    }
     func pledgeProtection(_ cs: Int) { guard !isProcessing else { return }; state.pledgeProtection(state.playerId, cs); refresh(full: false) }
     /// Unciv CityStateDiplomacyTable's Diplomatic Marriage button: `newCities = otherCiv.cities`, diplomaticMarriage, and then a
     /// DiplomaticMarriage popup per city - added by the button, so the AI's marriage (UseGoldAutomation, the player's under
@@ -2058,7 +2509,14 @@ final class GameController: ObservableObject {
         InputTrace.log("NEXT TURN pressed (turn \(state.turn), processing=\(isProcessing))")
         // (Multiplayer.isMyTurn, not isMyTurn: "Retry Upload" plays the turn again while a failed upload holds isMyTurn false.)
         // Unciv NextTurnButton: disabled while an autosave is being written or the latest online state is loading.
-        guard handoffTo == nil, !isProcessing, !waitingForAutosave, !loadingLatestState, state.outcome == nil, Multiplayer.isMyTurn(state) else { return }
+        // (and NextTurnButton's `isPlayersTurn || failedUpload`: an online game not up to date has no turn to end)
+        guard handoffTo == nil, !isProcessing, !waitingForAutosave, !loadingLatestState, state.outcome == nil, Multiplayer.isMyTurn(state),
+              state.isUpToDate || !isOnline else {
+            // the Debug page's "Simulate until turn" sets it before calling here: a turn that does not start must not leave it
+            // for the next ordinary Next Turn (a turn already running - a simulation among them - reads it and keeps it)
+            if !isProcessing { debugSimulateUntilTurn = 0 }
+            return
+        }
         clearUndo()
         // the automated units' promotions come after AutoPlay's automation, on the turn's thread
         let promote = automate && autoPromote
@@ -2067,7 +2525,8 @@ final class GameController: ObservableObject {
         // "AutoPlay End Turn" calls stopAutoPlay first
         let goesOn = automate && isAutoPlaying && autoPlayTurnsLeft > 0
         if !automate { stageAutoPromotions() }
-        Audio.shared.play("click")
+        // (no sound of its own: Unciv WorldScreen.nextTurn plays none - the Click is the activating button's or key's, so a
+        // multi-turn AutoPlay goes on silently)
         isProcessing = true
         // Unciv WorldScreen.nextTurn: `isPlayersTurn = false; shouldUpdate = true` - the old WorldScreen updates once more on
         // the original game, which drops a highlight drawn before the button was pressed
@@ -2075,10 +2534,10 @@ final class GameController: ObservableObject {
         // Unciv startNewScreenJob: the next turn arrives on a freshly built WorldScreen, so every
         // transient selection and pick-a-tile mode is gone by the time the player sees the map again.
         selectedUnitId = nil; selectedCityId = nil
-        pendingMove = nil; battleTarget = nil; infoTile = nil; selectedSpyId = nil; foreignCityTapped = nil; unitIconsTile = nil; paradropOverlay = nil
-        swapMode = false; paradropMode = false; connectRoadMode = false; sweepMode = false
+        pendingMove = nil; battleTarget = nil; infoTile = nil; selectedSpyId = nil; foreignCityTapped = nil; loweredCityButtons = []; unitIconsTile = nil; paradropOverlay = nil
+        swapMode = false; paradropMode = false; connectRoadMode = false; sweepMode = false; roadOverlay = nil
         // Unciv NextTurnProgress: the bar on the button, filled as the civilizations are played
-        turnProgress = 0; turnProgressMax = 0; turnProgressCiv = nil
+        turnProgress = 0; turnProgressMax = 0
         let original = state
         // Read here, once: what the turn's thread would otherwise read from the main thread's globals
         let bombard = UserSettings.citiesAutoBombardAtEndOfTurn
@@ -2175,10 +2634,9 @@ final class GameController: ObservableObject {
         thread.qualityOfService = .userInitiated
         thread.start()
     }
-    /// Unciv NextTurnProgress.increment: the civ being played and how far the walk has got.
+    /// Unciv NextTurnProgress.increment: how far the walk has got (the bar shows no civ, so `civ` goes unused)
     private func turnStepped(civ: String?, done: Int) {
         guard isProcessing else { return }
-        turnProgressCiv = civ
         turnProgress = min(done, turnProgressMax)
     }
     /// The clone could not be decoded: nothing was played, the world screen stays on the turn it was on - AutoPlay's
@@ -2188,14 +2646,13 @@ final class GameController: ObservableObject {
         guard state === original, isProcessing else { automatedGame = nil; return }
         restoreAutomatedGame()
         isProcessing = false
-        turnProgress = 0; turnProgressMax = 0; turnProgressCiv = nil
+        turnProgress = 0; turnProgressMax = 0
         flash("Could not load game!")
         refresh()
     }
     /// The walk is over on the clone: an online game is uploaded before anything of the new turn is shown or saved.
     private func turnPlayed(_ clone: GameState, original: GameState, result: GameState.EndTurnResult, autosave: Data?) {
         guard isProcessing else { endTurnBackgroundTask(); return }
-        turnProgressCiv = nil
         turnProgress = turnProgressMax
         if clone.settings.isOnline { Task { await self.uploadTurn(clone, original: original, result: result, autosave: autosave) }; return }
         turnArrived(clone, original: original, result: result, autosave: autosave)
@@ -2210,10 +2667,13 @@ final class GameController: ObservableObject {
             endTurnBackgroundTask()
             automatedGame = nil
             isProcessing = false
-            turnProgress = 0; turnProgressMax = 0; turnProgressCiv = nil
+            turnProgress = 0; turnProgressMax = 0
             return false
         }
         showNextTurn(clone, result: result, autosave: autosave)
+        // Unciv 4X's own: an interstitial between turns (AdsManager), only over the bare world screen
+        AdsManager.shared.turnShown(screenIsBare: !showCity && currentAlert == nil && tradeThanksFrom == nil
+                                    && (currentTip?.steps.isEmpty ?? true) && state.outcome == nil)
         return true
     }
     /// The turn's background time (BackgroundTime): a turn left running when the app is sent to the background finishes
@@ -2240,7 +2700,15 @@ final class GameController: ObservableObject {
         repeat {
             do {
                 try await Multiplayer.upload(s)
-                if let g = s.settings.gameId { MultiplayerStatus.shared.updatePreview(g, GamePreview(s)) }
+                // Unciv Multiplayer.updateGame (Multiplayer.kt:283-293): the listed game gets updatePreview (its event and
+                // turn sound); a game no multiplayer list holds - a resumed autosave of an unlisted game, which the server
+                // had nothing newer than - is added to it (multiplayerFiles.addGame(gameInfo): the preview file, no event,
+                // no sound), so the update loop's getCurrentGame finds it from then on. Ours only updated the preview and
+                // left such a game unlisted, never polled.
+                if let g = s.settings.gameId {
+                    if Multiplayer.knownGames.contains(g) { MultiplayerStatus.shared.updatePreview(g, GamePreview(s)) }
+                    else { MultiplayerStatus.shared.addGame(g, GamePreview(s)) }
+                }
                 retryUpload = false
             } catch Multiplayer.MPError.auth {
                 // true only if authentication succeeds, false when the popup is closed
@@ -2248,9 +2716,16 @@ final class GameController: ObservableObject {
             } catch {
                 endTurnBackgroundTask()
                 isProcessing = false
-                turnProgress = 0; turnProgressMax = 0; turnProgressCiv = nil
+                turnProgress = 0; turnProgressMax = 0
                 uploadFailed = true   // Since we couldn't push the new game clone, then we need to try again
-                uploadErrorPopup = L("Could not upload game! Reason: [\(error.localizedDescription)]")
+                // Unciv WorldScreen.kt:651-668: FileStorageRateLimitReached is its message alone with a Close button (ours: a
+                // server refusing /files for coming too soon, Multiplayer.FileRateLimit); any other failure "Could not upload
+                // game! Reason: [..]" with "Copy to clipboard"
+                if case Multiplayer.MPError.rateLimited(let seconds) = error {
+                    uploadErrorPopup = Multiplayer.rateLimitMessage(seconds: seconds); uploadErrorCopyable = false
+                } else {
+                    uploadErrorPopup = L("Could not upload game! Reason: [\(error.localizedDescription)]"); uploadErrorCopyable = true
+                }
                 let source = automatedGame?.game ?? original   // the game the clone was cloned from
                 restoreAutomatedGame()   // Unciv's automateTurn changed worldScreen.gameInfo, which Retry Upload clones again
                 if let shared = s.sharedTradeOffers, state === source { state.applySharedTradeCountdown(shared) }
@@ -2260,6 +2735,10 @@ final class GameController: ObservableObject {
         } while retryUpload
         uploadFailed = false   // the new WorldScreen startNewScreenJob opens has no failed upload
         s.sharedTradeOffers = nil   // the clone is the game now: no other holds its offers
+        // Unciv's gameInfoClone is a new GameInfo, not up to date (GameInfo.isUpToDate false), but "Special case: when you are
+        // the only alive human player, the game will always be up to date" (WorldScreen.kt:685-690); with more humans the new
+        // world screen waits for the server's next state as a Load game's does
+        s.isUpToDate = s.civs.filter { $0.isAlive && $0.isPlayer }.count == 1
         guard turnArrived(s, original: original, result: result, autosave: autosave) else { return }
         updateOnlineStatus()
     }
@@ -2292,20 +2771,13 @@ final class GameController: ObservableObject {
             self.isProcessing = false
             // Unciv WorldScreen.update: DiplomaticVoteResultScreen at turn start - `!autoPlay.isAutoPlaying()` among its
             // conditions, so a multi-turn AutoPlay going on is not held under it
-            if !(isAutoPlaying && autoPlayTurnsLeft > 0) && s.shouldShowDiplomaticVotingResults(s.playerId) { self.showVoteResult = true }
-            // Unciv GameInfo.startTurn: "Play some nice music" - her 10 turda bir, setNextTurn bayraklariyla
+            // (the DiplomaticVoteResultScreen: worldScreenVictoryCheck, at the new turn's first world update)
+            // Unciv GameInfo.startTurn: "Play some nice music" - once every 10 turns, with the setNextTurn flags
             if s.turn % 10 == 0 {
                 MusicController.shared.chooseTrack(prefix: s.player.nation, suffixes: [MusicMood.peaceOrWar(!s.player.atWarWith.isEmpty)], flags: .setNextTurn)
             }
-            let notes = s.player.notifications
-            if let researched = notes.first(where: { $0.hasPrefix("Research of [") }) {
-                let tech = researched.replacingOccurrences(of: "Research of [", with: "").components(separatedBy: "]").first ?? ""
-                MusicController.shared.chooseTrack(prefix: tech, suffixes: [MusicMood.researched], flags: .setSpecific)
-            }
-            if notes.contains(where: { $0.contains("entered a Golden Age") }) { MusicController.shared.chooseTrack(prefix: s.player.nation, suffixes: [MusicMood.golden], flags: .setSpecific) }
-            if let wonder = s.player.popupAlerts.first(where: { $0.type == .WonderBuilt })?.value { MusicController.shared.chooseTrack(prefix: wonder, suffixes: [MusicMood.wonder], flags: .setSpecific) }
-            if s.player.popupAlerts.contains(where: { $0.type == .WarDeclaration }) { MusicController.shared.chooseTrack(prefix: s.player.nation, suffixes: [MusicMood.war], flags: .setSpecific) }
-            if s.outcome != nil { let won: Bool = { if case .victory = s.outcome! { return true }; return false }(); MusicController.shared.chooseTrack(prefix: s.player.nation, suffixes: [won ? MusicMood.victory : MusicMood.defeat, won ? MusicMood.theme : MusicMood.defeat], flags: .suffixMustMatch) }
+            // (research, golden age, wonder and war tracks: AlertPopupView.chooseTrack, as each popup opens - AlertPopup.kt)
+            // (the end of the game: the VictoryScreen that opens chooses its music, VictoryScreen.kt:123-129, 165-181)
             self.freshWorldScreen()   // startNewScreenJob: the new turn is shown on a new WorldScreen
             if s.isHotSeat && !s.settings.isOnline {
                 self.handoffTo = s.currentHuman.nation
@@ -2316,7 +2788,7 @@ final class GameController: ObservableObject {
             // its scroll restored from the old one - no unit is picked and the camera does not move (switchToNextUnit never runs)
             // Unciv TurnManager.startTurn moves a human's automated units (doAction) once, and only with "Automated units
             // move on turn start" on - startHumanTurn did that for this civ; moving them again here was a second doAction.
-            self.movedAutomatedUnitsThisTurn = false
+            // It also set the civ's hasMovedAutomatedUnits, which the "Move automated units" button reads.
             if !s.isHotSeat { self.selectTurnStartTile(centerCamera: false) }
             self.continueAutoPlayIfNeeded()
         }
@@ -2328,7 +2800,7 @@ final class GameController: ObservableObject {
     /// while the turn ran showed the game the turn replaced, and go with it - as they go before an undo or the latest
     /// online state (replaceState).
     private func closeScreensForNewWorldScreen() {
-        overviewReturn = nil; pendingAfterDismiss = nil; reopenDiplomacyOn = nil
+        overviewReturn = nil; pendingAfterDismiss = nil; reopenDiplomacyOn = nil; reopenAfterPush = nil
         showCity = false; cityTile = nil; cityPickTile = nil
         showTech = false; techPickerCenterOn = nil
         showDiplomacy = false; showTrade = false; tradePartner = nil; counterOfferSeed = nil; tradeThanksFrom = nil
@@ -2340,7 +2812,7 @@ final class GameController: ObservableObject {
         showEspionage = false
         showOverview = false; overviewPage = nil; overviewSelect = ""
         showChat = false; showMultiplayerStatus = false; showMusic = false; showDevConsole = false
-        showGreatPersonPicker = false; showMayaCalendar = false; foreignCityInfo = nil
+        showGreatPersonPicker = false; showMayaCalendar = false; foreignCityInfo = nil; foreignCityInfoAfterCity = nil
         showImprovementPicker = false; showDetailedStats = false; showGPPBreakdown = false
         showRenameCity = false; showRenameUnit = false; showUpgradeMenu = false
         showVotePicker = false; showVoteResult = false
@@ -2350,11 +2822,26 @@ final class GameController: ObservableObject {
         // the new WorldScreen's map carries none of the old one's overlays: the taps made while the turn ran (tileSelected
         // and addTileOverlays answer them - our units' icons on a tile, a city button moved down, a tile selected) go too
         selectedUnitId = nil; selectedCityId = nil
-        pendingMove = nil; battleTarget = nil; infoTile = nil; selectedSpyId = nil; foreignCityTapped = nil; unitIconsTile = nil; paradropOverlay = nil
+        pendingMove = nil; battleTarget = nil; infoTile = nil; selectedSpyId = nil; foreignCityTapped = nil; loweredCityButtons = []; unitIconsTile = nil; paradropOverlay = nil
         swapOverlayTile = nil; roadOverlay = nil; spyOverlayTile = nil
         swapMode = false; paradropMode = false; connectRoadMode = false; sweepMode = false
         worldScreenGeneration += 1
     }
+
+    /// Unciv WorldScreen.update: `hasPendingFreeGreatPerson() && !deferFreeGreatPersonPicker` while no vote result or victory
+    /// screen comes first, with no AutoPlay, on the player's turn. hasPendingFreeGreatPerson is `freeGreatPeople > 0` alone:
+    /// with no city to place one the picker still opens, every choice "Unavailable". WorldScreen.update's `!hasOpenPopups()`
+    /// holds it while a ToastPopup is up too (ToastPopup is a Popup).
+    var freeGreatPersonPickerDue: Bool {
+        isMyTurn && !isProcessing && handoffTo == nil && !showVoteResult && state.outcome == nil
+            && player.freeGreatPeople > 0 && !deferFreeGreatPersonPicker && !isAutoPlaying && !epochsAutoplay && toasts.isEmpty
+            // only from the world screen's update with no popup open: not over the city or policy screen (Liberty's finisher
+            // waits for the PolicyPickerScreen to close, PolicyPickerScreen.kt:676-681), not over a tutorial
+            && !screenPushedOverWorld && (currentTip?.steps.isEmpty ?? true)
+    }
+    /// Unciv WorldScreen.update: DiplomaticVoteResultScreen is pushed from the same `!hasOpenPopups()` block, so a vote
+    /// result due at turn start waits while a ToastPopup or a tutorial popup is open (WorldScreen.kt:394, 446-448).
+    var voteResultDue: Bool { showVoteResult && toasts.isEmpty && (currentTip?.steps.isEmpty ?? true) }
 
     // MARK: Unciv PopupAlert queue
     /// Unciv WorldScreen.update: `popupAlerts.any() -> AlertPopup(popupAlerts.first())`, and only once none is left
@@ -2363,7 +2850,11 @@ final class GameController: ObservableObject {
     var currentAlert: PopupAlert? {
         // WorldScreen.update opens them only `!autoPlay.isAutoPlaying()`: while a multi-turn AutoPlay has turns left the
         // alerts wait - and its next automated turn answers and clears them (respondToPopupAlerts)
-        guard isMyTurn && !isProcessing && handoffTo == nil && !(isAutoPlaying && autoPlayTurnsLeft > 0) else { return nil }
+        // and `!hasOpenPopups()`: an open ToastPopup holds them as well, and so does the tutorial popup
+        // displayTutorialsOnUpdate opens before (WorldScreen.kt:394; TutorialController.showTutorial is a Popup)
+        guard isMyTurn && !isProcessing && handoffTo == nil && !(isAutoPlaying && autoPlayTurnsLeft > 0) && toasts.isEmpty && currentTip == nil else { return nil }
+        // the free great person picker comes before the alerts (WorldScreen.update's `when` order)
+        if showGreatPersonPicker || freeGreatPersonPickerDue { return nil }
         let ok: (PopupAlert) -> Bool = { ($0.type != .GameHasBeenWon || self.state.oneMoreTurnMode) && self.state.alertShouldOpen($0) }
         return player.popupAlerts.first { $0.type != .TradeRequest && ok($0) } ?? player.popupAlerts.first { $0.type == .TradeRequest && ok($0) }
     }
@@ -2425,7 +2916,6 @@ final class GameController: ObservableObject {
         var isWaiting: Bool { if case .waiting = self { return true }; return false }
         var isChoice: Bool { self != .nextTurn && self != .working && !isWaiting && self != .autoPlay && self != .retryUpload }
     }
-    var movedAutomatedUnitsThisTurn = false
     @Published var isAutoPlaying = false
     var autoPlayTurnsLeft = 0
     @Published var showAutoPlayMenu = false
@@ -2472,7 +2962,9 @@ final class GameController: ObservableObject {
     /// Unciv CivView.hasUnitsReadyToAutomate: `currentMovement > Constants.minimumMovementEpsilon && (isAutomated() ||
     /// isExploring() || isMoving())` - a worker connecting a road is automated there (ConnectRoad sets `automated = true`)
     var canMoveAutomatedUnits: Bool {
-        if player.isSpectator || UserSettings.automatedUnitsMoveOnTurnStart || movedAutomatedUnitsThisTurn { return false }
+        // Unciv CivView.hasMovedAutomatedUnitsThisTurn: the civ's saved hasMovedAutomatedUnits, so a game saved after the
+        // button was pressed does not offer it again when loaded
+        if player.isSpectator || UserSettings.automatedUnitsMoveOnTurnStart || player.hasMovedAutomatedUnits { return false }
         return state.units(of: state.playerId).contains { u in
             Float(u.movementLeft) > Float(GameState.minimumMovementEpsilon)
                 && (u.isAutomated || u.order == .explore || { if case .moveTo = u.order { return true }; return false }())
@@ -2481,7 +2973,7 @@ final class GameController: ObservableObject {
 
     func moveAutomatedUnits() {
         guard isMyTurn, !isProcessing else { return }
-        movedAutomatedUnitsThisTurn = true
+        if let ci = state.civIndex(state.playerId) { state.civs[ci].hasMovedAutomatedUnits = true }   // CivView.tryMarkMovedAutomatedUnits
         state.continueOrders(for: state.playerId)
         refresh()
     }
@@ -2514,6 +3006,9 @@ final class GameController: ObservableObject {
     /// civ's unit list turns to start there on the next unit added or removed.
     /// Unciv WorldScreen.switchToNextUnit + UnitManager.cycleThroughDueUnits: the selected unit stops being due (unless the
     /// button cycles), then the next due idle unit after the last one found is selected — the selected one only if it is the last left.
+    /// Unciv 5.0.1 (3943b280b) "Moved unit cycling logic to UI": WorldScreen.cycleThroughDueUnits with its own
+    /// `lastCycledUnit` (ours: `state.lastCycledUnitId`) - the search starts right after the unit last cycled to in the
+    /// civ's unit list (from 0 when that unit is no longer in it), instead of at an index the list was turned to.
     func switchToNextUnit(resetDue: Bool = true) {
         guard !isProcessing else { return }
         let skip = selectedUnitId
@@ -2521,26 +3016,27 @@ final class GameController: ObservableObject {
         let list = state.units(of: state.playerId)
         let dueIds = Set(idleUnits.map { $0.id })
         var next: Unit? = nil
-        if !list.isEmpty {
-            if UserSettings.cycleIdleUnitsByDistance {
-                // Unciv alternateCycleThroughDueUnits: the due unit closest to the selected unit (or the capital), never the selected one
-                let center = skip.flatMap { state.unit($0)?.coord } ?? state.capital(of: state.playerId)?.coord ?? list[0].coord
-                if let e = list.enumerated().filter({ dueIds.contains($0.element.id) && $0.element.id != skip }).min(by: { $0.element.coord.distance(to: center) < $1.element.coord.distance(to: center) }) {
-                    state.nextPotentiallyDueAt[state.playerId] = (e.offset + 1) % list.count; next = e.element
-                }
-            } else {
-                let start = (state.nextPotentiallyDueAt[state.playerId] ?? 0) % list.count   // below the count: add/remove reset it
-                var at = start, fallback = -1
-                repeat {
-                    if dueIds.contains(list[at].id) {
-                        if list[at].id != skip { state.nextPotentiallyDueAt[state.playerId] = (at + 1) % list.count; next = list[at]; break }
-                        fallback = at
-                    }
-                    at = (at + 1) % list.count
-                } while at != start
-                if next == nil && fallback >= 0 { state.nextPotentiallyDueAt[state.playerId] = (fallback + 1) % list.count; next = list[fallback] }
-            }
+        if UserSettings.cycleIdleUnitsByDistance {
+            // Unciv alternateCycleThroughDueUnits: the due unit closest to the selected unit (or the capital), never the selected one
+            // (UnitManager.kt:228-232: `unitToSkip?.currentTile ?: getCapital(true)?.getCenterTile() ?: tileMap[0, 0]` - the
+            // tile at Unciv's position 0,0, the map's middle)
+            // Unciv 5.0.1 (3943b280b): `unitToSkip?.getTile() ?: civView.getCapital()?.getCenterTile() ?: tileMapView.getTile(
+            // HexCoord.Zero)` - CivView.getCapital() is `cities().firstOrNull { it.isCapital() }`, without Civilization
+            // .getCapital(true)'s "first city when there is no capital"; and with no centre at all, the first due unit
+            let center = skip.flatMap { state.unit($0)?.coord } ?? state.cities(of: state.playerId).first { $0.isCapital }?.coord
+                ?? state.map.tiles.first { let p = state.map.uncivPosition($0.coord); return p.x == 0 && p.y == 0 }?.coord
+            let dueUnits = list.filter { dueIds.contains($0.id) && $0.id != skip }
+            if let center { next = dueUnits.min(by: { $0.coord.distance(to: center) < $1.coord.distance(to: center) }) }
+            else { next = dueUnits.first }
+        } else {
+            // Unciv 5.0.1 (3943b280b): `val start = units.indexOf(lastCycledUnit) + 1 // not found: 0`, `dueUnits = (units.drop(
+            // start) + units.take(start)).filter { it.due && it.isIdle() }`, `dueUnits.firstOrNull { it != unitToSkip } ?:
+            // dueUnits.firstOrNull()` (4.22.18 walked from UnitManager.nextPotentiallyDueAt, which add/remove reset to 0)
+            let start = (state.lastCycledUnitId.flatMap { id in list.firstIndex { $0.id == id } } ?? -1) + 1
+            let dueUnits = (Array(list.dropFirst(start)) + Array(list.prefix(start))).filter { dueIds.contains($0.id) }
+            next = dueUnits.first { $0.id != skip } ?? dueUnits.first
         }
+        if let next { state.lastCycledUnitId = next.id }   // `if (nextDueUnit != null) lastCycledUnit = nextDueUnit`
         // Unciv: `setCenterPosition(nextDueUnit's tile, immediately = false, selectUnit = false)` then selectUnit(it); with
         // none, the blink stops, `mapHolder.selectedTile = null` and selectUnit() - nothing selected
         if let u = next { setCenterPosition(u.coord, selectUnit: false); select(unitId: u.id) }
@@ -2559,13 +3055,30 @@ final class GameController: ObservableObject {
         showAutoPlayMenu = false
         autoPlayStep()
     }
+    /// Unciv AutoPlayStatusButton.directAutoPlay - the button's right click (our long press) and the AutoPlay key: never in
+    /// an online game, and only while the civ the world screen shows is the current player
+    /// (`selectedGameView.civView.getCiv() == gameInfo.currentPlayerCiv`, AutoPlayStatusButton.kt:31-36). It does not ask
+    /// whether AutoPlay is running or the turn is being played: startMultiturnAutoPlay sets the turn count afresh, so a
+    /// second press restarts the count, and NextTurnButton.update starts the AutoPlay turn once it is the player's turn -
+    /// at once, or when the turn being played comes back (continueAutoPlayIfNeeded)
+    func directAutoPlay() {
+        guard !state.settings.isOnline, selectedCiv.id == state.playerId else { return }
+        let running = isAutoPlaying
+        autoPlayTurnsLeft = UserSettings.autoPlayUntilEnd ? Int.max : UserSettings.autoPlayMaxTurns
+        isAutoPlaying = true
+        showAutoPlayMenu = false
+        if !running && !isProcessing { autoPlayStep() }
+    }
     func stopAutoPlay() { isAutoPlaying = false; autoPlayTurnsLeft = 0 }
     private func autoPlayStep() {
         // Unciv NextTurnButton.update: the multi-turn AutoPlay goes on `if (autoPlay.shouldContinueAutoPlaying() &&
         // worldScreen.isPlayersTurn && !worldScreen.waitingForAutosave && !worldScreen.isNextTurnUpdateRunning())` - and
         // update runs only while the WorldScreen renders, never under a screen pushed over it (screenPushedOverWorld).
-        // (Ours also waits out a game download, whose modal "Loading latest game state..." holds Next Turn.)
-        if isAutoPlaying && (waitingForAutosave || screenPushedOverWorld || loadingLatestState) {
+        // (Ours also waits out a game download, whose modal "Loading latest game state..." holds Next Turn.) In a hot-seat game
+        // UncivGame.loadGame shows the new WorldScreen behind a PlayerReadyScreen, so its update - and the AutoPlay job with
+        // it - waits for the next player's tap; ours went on to endTurn, which the handoff refused, and the AutoPlay stalled
+        // with its turn counted down.
+        if isAutoPlaying && (waitingForAutosave || screenPushedOverWorld || loadingLatestState || handoffTo != nil) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.autoPlayStep() }; return
         }
         guard isAutoPlaying, autoPlayTurnsLeft > 0, state.outcome == nil, isMyTurn else { stopAutoPlay(); return }
@@ -2597,9 +3110,31 @@ final class GameController: ObservableObject {
         game.autoPlayTurnInProgress = false
         if promote { promoteAutomatedUnits(game) }
     }
+    /// The world screen's multi-turn AutoPlay turn with no world screen - the hot-seat measurement (`--unciv-turndump <save>
+    /// <n> --hotseat`, against Unciv MpDump's hotseat-load): what endTurn(automatingPlayer: true) does on the turn's thread
+    /// while turns are left - automatePlayer on the game itself (autoPlayTurnInProgress), the clone of the automated game,
+    /// its walk with autoPlayGoesOn (isAutoPlaying() holds through Unciv's walk, the job having counted the turn down
+    /// already) - with the settings read as endTurn reads them. Returns the clone, which showNextTurn would make the game.
+    /// `goesOn: false` is "AutoPlay End Turn" (AutoPlayMenu.autoPlayEndTurn: stopAutoPlay before worldScreen.nextTurn) - the
+    /// only AutoPlay an online game offers; `automate: false` is the plain Next Turn with nothing automated.
+    nonisolated static func autoPlayTurnHeadless(_ game: GameState, goesOn: Bool = true, automate: Bool = true) throws -> GameState {
+        let promote = UserSettings.automaticPromotions != "Off"
+        let bombard = UserSettings.citiesAutoBombardAtEndOfTurn
+        HexCoord.wrapWidth = game.map.wrapX ? game.map.width : nil
+        game.rs.buildLazyTables()
+        if automate { automatePlayer(game, promote: promote) }
+        let data = try JSONEncoder().encode(game)
+        let clone = try GameState.nextTurnClone(of: data, carrying: game.nextTurnCloneCarry)
+        clone.autoPlayGoesOn = goesOn
+        _ = clone.playWorldScreenNextTurn(citiesAutoBombard: bombard)
+        clone.autoPlayGoesOn = false
+        HexCoord.wrapWidth = clone.map.wrapX ? clone.map.width : nil
+        clone.registerCoastalLookup()
+        return clone
+    }
     nonisolated static func promoteAutomatedUnits(_ game: GameState) {
         let ai = AI(state: game, civId: game.playerId)
-        for u in game.units(of: game.playerId) where u.isMilitary && u.isAutomated && game.promotionsAvailable(u) > 0 { ai.promoteIfPossible(u) }
+        for u in game.units(of: game.playerId) where u.isMilitary && u.isAutomated && game.canBePromoted(u) { ai.promoteIfPossible(u) }
     }
 
     /// AutoPlay's turn, the world screen's copy of the game decoded: from now on the screen shows the copy and the game
@@ -2610,7 +3145,7 @@ final class GameController: ObservableObject {
     private func showWhileAutomating(_ copy: GameState, insteadOf game: GameState) -> Bool {
         guard state === game, isProcessing, GameController.current === self else {
             endTurnBackgroundTask()
-            if state === game { isProcessing = false; turnProgress = 0; turnProgressMax = 0; turnProgressCiv = nil }
+            if state === game { isProcessing = false; turnProgress = 0; turnProgressMax = 0 }
             return false
         }
         copy.registerCoastalLookup()
@@ -2653,7 +3188,8 @@ final class GameController: ObservableObject {
     func autoPlayMilitaryOnce() {
         guard !isProcessing else { return }
         state.autoPlayTurnInProgress = true
-        for id in autoPlayOrder(state.units(of: state.playerId).filter { $0.isMilitary }) where state.unit(id) != nil { state.automateUnitMoves(id) }
+        // Unciv 4.22.15: one `AutomationCache()` for the priority sort and the loop
+        state.withFreshAutomationCache { for id in autoPlayOrder(state.units(of: state.playerId).filter { $0.isMilitary }) where state.unit(id) != nil { state.automateUnitMoves(id) } }
         state.automateCityBombardment(state.playerId)
         state.autoPlayTurnInProgress = false; refresh()
     }
@@ -2662,7 +3198,7 @@ final class GameController: ObservableObject {
     func autoPlayCiviliansOnce() {
         guard !isProcessing else { return }
         state.autoPlayTurnInProgress = true
-        for id in autoPlayOrder(state.units(of: state.playerId).filter { $0.isCivilian }) where state.unit(id) != nil { state.automateUnitMoves(id) }
+        state.withFreshAutomationCache { for id in autoPlayOrder(state.units(of: state.playerId).filter { $0.isCivilian }) where state.unit(id) != nil { state.automateUnitMoves(id) } }
         state.autoPlayTurnInProgress = false; refresh()
     }
     /// Unciv AutoPlayMenu.autoPlayEconomy: NextTurnAutomation.automateCities and nothing else - no research, no policy -
@@ -2688,6 +3224,8 @@ final class GameController: ObservableObject {
         // the camera is on its capital (else its first unit) and that tile is selected
         selectTurnStartTile(centerCamera: true)
     }
+
+
 
     /// Hands the current save to the share sheet (AirDrop, Files, Messages…) for pass-and-play across devices.
     func exportSave() {

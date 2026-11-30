@@ -18,6 +18,10 @@ enum Production: Codable, Equatable, Hashable {
 struct ConstructionRejection: Equatable {
     let type: String
     let message: String
+    /// Unciv 4.22.15 RejectionReason.RequiresBuildingInAllCitiesExtraData (beaea33df): the building required and the
+    /// cities (ids, civ.cities order) still missing it - read by the city screen's "Show cities missing requirements"
+    var requiredBuilding: String? = nil
+    var missingCities: [Int] = []
     static let defaultMessages: [String: String] = [
         "AlreadyBuilt": "Building already built in this city", "Unbuildable": "Unbuildable", "CanOnlyBePurchased": "Can only be purchased",
         "ShouldNotBeDisplayed": "Should not be displayed", "DisabledBySetting": "Disabled by setting",
@@ -175,18 +179,33 @@ extension GameState {
         city.currentProduction?.name == name || city.productionQueue.contains { $0.name == name }
     }
 
-    /// Unciv CivConstructions.countConstructedObjects: the spaceship's copies, plus one per city that has the building
-    /// (or its equivalent) or has it in its queue - for a unit, every one the civ fields plus every queue it is in.
-    func countConstructedObjects(_ p: Production, civId: Int) -> Int {
+    /// Unciv CityConstructions.queueWithoutOneOf(queue, name) (4.22.18, #15937): the queue without its first entry of that
+    /// name, or the queue itself if there is none - what remains once that entry is bought or built, so it does not count
+    /// against itself for MaxNumberBuildable.
+    func queueWithoutOneOf(_ queue: [Production], _ name: String) -> [Production] {
+        guard let index = queue.firstIndex(where: { $0.name == name }) else { return queue }
+        var out = queue; out.remove(at: index); return out
+    }
+
+    /// Unciv CivConstructions.countConstructedObjects (4.22.18, #15937): the spaceship's copies, plus one per city that has
+    /// the building (or its equivalent) or has it in its queue - for a unit, every one the civ fields plus every copy in
+    /// every queue (each queued copy becomes a unit). `checkedCityQueue`, if given, is taken as `checkedCity`'s queue
+    /// instead of its current one: the part that counts as existing (getRejectionReasons' ownQueue).
+    func countConstructedObjects(_ p: Production, civId: Int, checkedCity: Int? = nil, checkedCityQueue: [Production]? = nil) -> Int {
         let amountInSpaceShip = civ(civId)?.spaceshipParts[p.name] ?? 0
-        // validateConstructions probes a city with its queue half rebuilt: that city counts as the probe, not as its stored self
+        // a probe (a city copy some check runs on) counts as that city, not as its stored self
         let probe = constructionProbe
         func cities(of civId: Int) -> [City] { self.cities(of: civId).map { $0.id == probe?.id ? probe! : $0 } }
+        func queue(_ c: City) -> [Production] {
+            if c.id == checkedCity, let checkedCityQueue { return checkedCityQueue }
+            return combinedQueue(c)
+        }
         switch p {
         case .building(let n):
-            return amountInSpaceShip + cities(of: civId).filter { containsBuildingOrEquivalent($0, n) || isBeingConstructedOrEnqueued(n, in: $0) }.count
+            return amountInSpaceShip + cities(of: civId).filter { containsBuildingOrEquivalent($0, n) || queue($0).contains { $0.name == n } }.count
         case .unit(let n):
-            return amountInSpaceShip + units(of: civId).filter { $0.name == n }.count + cities(of: civId).filter { isBeingConstructedOrEnqueued(n, in: $0) }.count
+            return amountInSpaceShip + units(of: civId).filter { $0.name == n }.count
+                + cities(of: civId).reduce(0) { sum, c in sum + queue(c).filter { $0.name == n }.count }
         }
     }
 
@@ -219,10 +238,13 @@ extension GameState {
                 }
             case "if [] is constructed in all [] cities":   // ConditionalBuildingBuiltAll
                 let building = equivalentBuilding(city.civId, c.param(0)), cityFilter = c.param(1)
-                // Unciv's lambda reads `it.matchesFilter(cityFilter)` as a statement and discards it: only the
-                // puppet and building test decide.
-                if own.contains(where: { !$0.isPuppet && !containsBuildingOrEquivalent($0, building) }) {
-                    out.append(rejection("RequiresBuildingInAllCities", "Requires a [\(building)] in all [\(cityFilter)] cities"))
+                // Unciv 4.22.15 (4a702fc16, beaea33df): the cities matching the filter, not puppets, without the building -
+                // kept on the rejection as RequiresBuildingInAllCitiesExtraData
+                let missingCities = own.filter { cityMatchesFilter(cityFilter, city: $0, viewer: city.civId) && !$0.isPuppet && !containsBuildingOrEquivalent($0, building) }
+                if !missingCities.isEmpty {
+                    var r = rejection("RequiresBuildingInAllCities", "Requires a [\(building)] in all [\(cityFilter)] cities")
+                    r.requiredBuilding = building; r.missingCities = missingCities.map(\.id)
+                    out.append(r)
                 }
             default:
                 out.append(built ? rejection("CanOnlyBeBuiltInSpecificCities", u.text) : rejection("ShouldNotBeDisplayed"))
@@ -231,8 +253,10 @@ extension GameState {
         return out
     }
 
-    /// Unciv Building.getRejectionReasons, in its order
-    func buildingRejections(_ b: BuildingDef, city: City) -> [ConstructionRejection] {
+    /// Unciv Building.getRejectionReasons(cityConstructions, ownQueue), in its order. `ownQueue` (4.22.18, #15937): the part
+    /// of the city's own queue that counts as existing for MaxNumberBuildable - nil is the whole queue ("may another copy be
+    /// added?"); a re-checked entry passes the entries before it, one about to be bought the queue without it.
+    func buildingRejections(_ b: BuildingDef, city: City, ownQueue: [Production]? = nil) -> [ConstructionRejection] {
         let umT = UIMeasure.start(); defer { UIMeasure.stop("buildingRejections", umT) }
         guard let civ = civ(city.civId), let cityCenter = map[city.coord] else { return [rejection("ShouldNotBeDisplayed")] }
         let stateForConditionals = UniqueContext(civId: city.civId, city: city)
@@ -276,7 +300,7 @@ extension GameState {
             case "Obsolete with []":
                 if civ.hasTech(unique.param(0)) { out.append(rejection("Obsoleted", unique.text)) }
             case "Limited to [] per Civilization":
-                if countConstructedObjects(.building(b.name), civId: city.civId) >= unique.int(0) { out.append(rejection("MaxNumberBuildable")) }
+                if countConstructedObjects(.building(b.name), civId: city.civId, checkedCity: city.id, checkedCityQueue: ownQueue ?? combinedQueue(city)) >= unique.int(0) { out.append(rejection("MaxNumberBuildable")) }
             case "Spaceship part":   // To be replaced with `Only available <after [Apollo Project] has been build>`
                 if !civUniques(city.civId).contains(where: { $0.pattern == "Enables construction of Spaceship parts" && conditionalsHold($0, UniqueContext(civId: city.civId)) }) {
                     out.append(rejection("RequiresBuildingInSomeCity", "Apollo project not built!"))
@@ -387,9 +411,13 @@ extension GameState {
                     out.append(rejection("RequiresBuildingInSomeCities", "Requires a [\(building)] in at least [\(amount)] cities (\(numberOfCities)/\(numberOfCities))"))
                 }
             case "if [] is constructed in all [] cities":
-                let building = equivalentBuilding(civId, c.param(0))
-                if own.contains(where: { !$0.isPuppet && !containsBuildingOrEquivalent($0, building) }) {
-                    out.append(rejection("RequiresBuildingInAllCities", "Requires a [\(building)] in all cities"))
+                let building = equivalentBuilding(civId, c.param(0)), cityFilter = c.param(1)
+                // Unciv 4.22.15 BaseUnit (4a702fc16, beaea33df): as Building's - the filter now counts, the message names it
+                let missingCities = own.filter { cityMatchesFilter(cityFilter, city: $0, viewer: civId) && !$0.isPuppet && !containsBuildingOrEquivalent($0, building) }
+                if !missingCities.isEmpty {
+                    var r = rejection("RequiresBuildingInAllCities", "Requires a [\(building)] in all [\(cityFilter)] cities")
+                    r.requiredBuilding = building; r.missingCities = missingCities.map(\.id)
+                    out.append(r)
                 }
             default:
                 out.append(built ? rejection("CanOnlyBeBuiltInSpecificCities", u.text) : rejection("ShouldNotBeDisplayed"))
@@ -398,11 +426,14 @@ extension GameState {
         return out
     }
 
-    /// Unciv BaseUnit.getRejectionReasons(cityConstructions)
-    func unitRejections(_ u: UnitDef, city: City) -> [ConstructionRejection] { unitRejections(u, civId: city.civId, city: city) }
+    /// Unciv BaseUnit.getRejectionReasons(cityConstructions, ownQueue = cityConstructions.constructionQueue)
+    func unitRejections(_ u: UnitDef, city: City, ownQueue: [Production]? = nil) -> [ConstructionRejection] {
+        unitRejections(u, civId: city.civId, city: city, ownQueue: ownQueue ?? combinedQueue(city))
+    }
 
-    /// Unciv BaseUnit.getRejectionReasons(civ, city?, additionalResources), in its order
-    func unitRejections(_ u: UnitDef, civId: Int, city: City?, additionalResources: [String: Int] = [:]) -> [ConstructionRejection] {
+    /// Unciv BaseUnit.getRejectionReasons(civ, city?, additionalResources, ownQueue), in its order. `ownQueue` nil: the
+    /// city's current queue (none without a city), see buildingRejections.
+    func unitRejections(_ u: UnitDef, civId: Int, city: City?, additionalResources: [String: Int] = [:], ownQueue: [Production]? = nil) -> [ConstructionRejection] {
         let umT = UIMeasure.start(); defer { UIMeasure.stop("unitRejections", umT) }
         guard let civ = civ(civId) else { return [rejection("ShouldNotBeDisplayed")] }
         let stateForConditionals = UniqueContext(civId: civId, city: city)
@@ -449,7 +480,7 @@ extension GameState {
         }
 
         if uniques.contains(where: { $0.pattern == "Limited to [] per Civilization" && conditionalsHold($0, stateForConditionals)
-                && countConstructedObjects(.unit(u.name), civId: civId) >= $0.int(0) }) {
+                && countConstructedObjects(.unit(u.name), civId: civId, checkedCity: city?.id, checkedCityQueue: city.map { ownQueue ?? combinedQueue($0) }) >= $0.int(0) }) {
             out.append(rejection("MaxNumberBuildable"))
         }
 
@@ -503,7 +534,7 @@ extension GameState {
             if isBeingConstructedOrEnqueued(n, in: city) { return nil }
             // getMatchingUniques(MaxNumberBuildable): no state
             for unique in b.uniqueObjects where unique.pattern == "Limited to [] per Civilization" && conditionalsHold(unique, UniqueContext(civId: -1)) {
-                if countConstructedObjects(p, civId: city.civId) >= unique.int(0) { return nil }
+                if countConstructedObjects(p, civId: city.civId, checkedCity: city.id, checkedCityQueue: combinedQueue(city)) >= unique.int(0) { return nil }
             }
             reasons = buildingRejections(b, city: city); uniques = b.uniqueObjects
             guard !reasons.isEmpty else { return nil }
@@ -545,11 +576,10 @@ extension GameState {
     /// Unciv City.getMatchingUniques(type, city.state): the civ's uniques, then the city's local ones, conditionals applied.
     func cityMatchingUniques(_ city: City, _ pattern: String) -> [Unique] {
         let ctx = UniqueContext(civId: city.civId, city: city)
-        let all = cityUniques(city)
-        // cityUniques lists the city's local uniques first and appends the civ's non-local ones
-        let civPart = min(all.count, civUniques(city.civId).filter { !$0.isLocalEffect }.count)
-        let ordered = Array(all.suffix(civPart)) + Array(all.prefix(all.count - civPart))
-        return ordered.filter { $0.pattern == pattern && conditionalsHold($0, ctx) }
+        // Unciv City.getMatchingUniques: the civ's uniques first, then the city's local ones
+        // (the civ's pool is asked for the pattern before it is multiplied in the city's state: per unique, same order)
+        let ordered = multiplied(civUniquesBase(city.civId, pattern: pattern), ctx) + cityLocalUniques(city).filter { $0.pattern == pattern }
+        return ordered.filter { conditionalsHold($0, ctx) }
     }
 
     private func constructionUniques(_ p: Production) -> [Unique] {
@@ -602,7 +632,8 @@ extension GameState {
             guard let u = rs.units[n] else { return false }
             guard let city else { return canBePurchasedWithStatReasons(p, city: nil, stat: stat).purchasable }
             if u.rulesetUniqueObjects.contains(where: { $0.pattern == "Cannot be purchased" && conditionalsHold($0, UniqueContext(civId: -1)) }) { return false }
-            if unitRejections(u, city: city).contains(where: { $0.type != "Unbuildable" }) { return false }
+            // 4.22.18 (#15937): buying a queued copy takes it out of the queue, so it must not count against itself
+            if unitRejections(u, city: city, ownQueue: queueWithoutOneOf(combinedQueue(city), n)).contains(where: { $0.type != "Unbuildable" }) { return false }
             if unitCostCanBePurchasedWithStat(u, city: city, stat: stat) { return true }
             return canBePurchasedWithStatReasons(p, city: city, stat: stat).purchasable
         }
@@ -619,11 +650,13 @@ extension GameState {
         return false
     }
 
-    /// Unciv INonPerpetualConstruction.isPurchasable: every rejection reason is "Unbuildable"
+    /// Unciv INonPerpetualConstruction.isPurchasable: every rejection reason is "Unbuildable" - judged with the queue
+    /// without this entry (4.22.18, #15937: buying a queued entry takes it out of the queue)
     func isPurchasable(_ p: Production, city: City) -> Bool {
+        let ownQueue = queueWithoutOneOf(combinedQueue(city), p.name)
         switch p {
-        case .building(let n): return rs.buildings[n].map { buildingRejections($0, city: city).allSatisfy { $0.type == "Unbuildable" } } ?? false
-        case .unit(let n): return rs.units[n].map { unitRejections($0, city: city).allSatisfy { $0.type == "Unbuildable" } } ?? false
+        case .building(let n): return rs.buildings[n].map { buildingRejections($0, city: city, ownQueue: ownQueue).allSatisfy { $0.type == "Unbuildable" } } ?? false
+        case .unit(let n): return rs.units[n].map { unitRejections($0, city: city, ownQueue: ownQueue).allSatisfy { $0.type == "Unbuildable" } } ?? false
         }
     }
 

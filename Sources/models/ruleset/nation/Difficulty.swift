@@ -33,12 +33,18 @@ struct DifficultyDef: Decodable, Identifiable {
     let aiBuildingMaintenanceModifier: Double
     let aiCityStateBonusStartingUnits: [String]
     let aiDifficultyLevel: String?
+    /// Unciv Difficulty.uniques: GameInfo.combinedGlobalUniques adds them to the ruleset's global uniques
+    let uniques: [String]
+    /// `uniques` parsed once (Unciv's uniqueObjects is a lazy val of the object)
+    let uniqueObjects: [Unique]
     private enum CodingKeys: String, CodingKey {
-        case name, baseHappiness, extraHappinessPerLuxury, researchCostModifier, unitCostModifier, buildingCostModifier, policyCostModifier, unhappinessModifier, barbarianBonus, barbarianSpawnDelay, playerBonusStartingUnits, aiCityGrowthModifier, aiUnitCostModifier, aiBuildingCostModifier, aiWonderCostModifier, aiFreeTechs, aiMajorCivBonusStartingUnits, aiUnhappinessModifier, turnBarbariansCanEnterPlayerTiles, clearBarbarianCampReward, unitSupplyBase, unitSupplyPerCity, aiUnitMaintenanceModifier, aiUnitSupplyModifier, aiBuildingMaintenanceModifier, aiCityStateBonusStartingUnits, aiDifficultyLevel
+        case uniques, name, baseHappiness, extraHappinessPerLuxury, researchCostModifier, unitCostModifier, buildingCostModifier, policyCostModifier, unhappinessModifier, barbarianBonus, barbarianSpawnDelay, playerBonusStartingUnits, aiCityGrowthModifier, aiUnitCostModifier, aiBuildingCostModifier, aiWonderCostModifier, aiFreeTechs, aiMajorCivBonusStartingUnits, aiUnhappinessModifier, turnBarbariansCanEnterPlayerTiles, clearBarbarianCampReward, unitSupplyBase, unitSupplyPerCity, aiUnitMaintenanceModifier, aiUnitSupplyModifier, aiBuildingMaintenanceModifier, aiCityStateBonusStartingUnits, aiDifficultyLevel
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
+        uniques = try c.decodeIfPresent([String].self, forKey: .uniques) ?? []
+        uniqueObjects = uniques.map(Unique.init)
         baseHappiness = try c.decodeIfPresent(Int.self, forKey: .baseHappiness) ?? 0   // Unciv Difficulty.baseHappiness = 0
         extraHappinessPerLuxury = Stats.f32(try c.decodeIfPresent(Double.self, forKey: .extraHappinessPerLuxury) ?? 0)
         researchCostModifier = Stats.f32(try c.decodeIfPresent(Double.self, forKey: .researchCostModifier) ?? 1)

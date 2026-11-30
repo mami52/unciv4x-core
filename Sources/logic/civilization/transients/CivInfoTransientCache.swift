@@ -18,9 +18,9 @@ extension GameState {
     }
 
     /// Per-turn resource supply (tiles, buildings, deals, city-states, minus consumption).
-    /// Unciv TileResource.matchesSingleFilter
+    /// Unciv TileResource.matchesSingleFilter (4.22.15: `in Constants.all` - "All" as well as "all")
     func resourceMatches(_ r: ResourceDef, _ filter: String) -> Bool {
-        if filter == r.name || filter == "any" || filter == "all" || filter == r.resourceType { return true }
+        if filter == r.name || filter == "any" || filter == "all" || filter == "All" || filter == r.resourceType { return true }
         return r.improvementStats[filter] != 0   // Unciv: improvementStats?.any { filter == it.key.name }
     }
 
@@ -29,7 +29,7 @@ extension GameState {
     func cityResourceModifiers(_ city: City) -> [String: Float] {
         var modifiers: [String: Float] = [:]
         let ctx = UniqueContext(civId: city.civId, city: city)
-        for u in cityUniques(city) where u.pattern == "[]% [] resource production" && conditionalsHold(u, ctx) {
+        for u in cityUniques(city, only: ["[]% [] resource production"]) where conditionalsHold(u, ctx) {
             let bonus = Float(u.double(0)) / 100
             for r in rs.resourcesInOrder where resourceMatches(r, u.param(1)) { modifiers[r.name] = (modifiers[r.name] ?? 1) + bonus }
         }
@@ -187,7 +187,7 @@ extension GameState {
         else if let civIdx = civIndex(cities[ci].civId) { civs[civIdx].resourceStockpiles[name, default: 0] += amount; invalidateHappiness(cities[ci].civId) }
     }
 
-    /// Unciv ImprovementFunctions.getImprovementBuildingProblems → MissingResources
+    /// Unciv ImprovementBuildingProblem.MissingResources.isRelevant (ImprovementFunctions.getImprovementBuildingProblems until 4.22.16)
     func improvementResourcesAvailable(_ imp: ImprovementDef, civId: Int) -> Bool { improvementResourcesAvailable(uniques: imp.uniqueObjects, civId: civId) }
 
     func improvementResourcesAvailable(uniques: [Unique], civId: Int) -> Bool {
@@ -227,7 +227,7 @@ extension GameState {
         if storedDetailedSupply[civId] == nil { storeCivResources(civId, ResourceSupplyList()) }
         let newDetailed = computeDetailedCivResources(civId)
         if newDetailed == storedDetailedSupply[civId] { return }
-        if let who = ProcessInfo.processInfo.environment["RESDIFF"], who == civ(civId)?.nation {
+        if let who = ProcEnv["RESDIFF"], who == civ(civId)?.nation {
             let old = Set((storedDetailedSupply[civId]?.entries ?? []).map { "\($0.resource)/\($0.origin)=\($0.amount)" })
             let new = Set(newDetailed.entries.map { "\($0.resource)/\($0.origin)=\($0.amount)" })
             print("RESDIFF t=\(turn) \(who) +\(new.subtracting(old).sorted()) -\(old.subtracting(new).sorted()) by " + Thread.callStackSymbols.dropFirst(1).prefix(5).map { String($0.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).first ?? "") }.joined(separator: " < "))
@@ -399,7 +399,7 @@ extension GameState {
         civs[cv].citiesConnectedByRailroad = found.filter { $0.mediums.contains { $0.isRailroad } }.map { $0.cityId }
         civs[cv].citiesConnectedByRoad = found.filter { $0.mediums.contains { $0.roadLevel > 0 } }.map { $0.cityId }
         let now = Set(newConnected)
-        if ProcessInfo.processInfo.environment["DUMP_CONN"] == civ(civId)?.nation {
+        if ProcEnv["DUMP_CONN"] == civ(civId)?.nation {
             print("CONNE t=\(turn) \(civ(civId)?.nation ?? "?") [\(cities(of: civId).map { "\($0.name)=\(now.contains($0.id))" }.joined(separator: ","))] found[\(found.map { f in "\(city(f.cityId)?.name ?? "?")=\(f.mediums.map { "\($0)" }.sorted().joined(separator: "+"))" }.joined(separator: ","))]")
         }
         let capitalId = capital(of: civId)?.id
@@ -407,9 +407,13 @@ extension GameState {
             guard let city = city(id), city.civId == civId, city.id != capitalId else { continue }
             notify(civId, "[\(city.name)] has been connected to your capital!", category: .Cities, icons: ["Gold"], actions: [.location(city.coord)])   // Unciv: NotificationIcon.Gold
         }
-        // "This may still contain cities that have just been destroyed by razing - thus the population test"
+        // "This may still contain cities that have just been destroyed by razing - thus the population test": the test does
+        // not keep a razed city out, since CityTurnManager.endTurn razes it at its last citizens (`population <=
+        // removedPopulation` → destroyCity, which leaves the City's civ and population as they were), so its owner is told
+        // it was disconnected at the next update - for a city the player razes, within the same Next Turn. The dead City
+        // object is destroyedCitySnapshots' copy (dropped with the clone's transients, as Unciv's map is rebuilt).
         for id in oldOrder where !now.contains(id) {
-            guard let city = city(id), city.civId == civId, city.population > 0 else { continue }
+            guard let city = city(id) ?? destroyedCitySnapshots[id], city.civId == civId, city.population > 0 else { continue }
             notify(civId, "[\(city.name)] has been disconnected from your capital!", category: .Cities, icons: ["Gold"], actions: [.location(city.coord)])   // Unciv addNotification(text, city.location, ...): a LocationAction
         }
         for i in cities.indices where cities[i].civId == civId { cities[i].connectedToCapital = now.contains(cities[i].id) }
@@ -612,7 +616,10 @@ extension GameState {
         let vis = visibleTiles(for: civId)
         guard let me = civ(civId), !vis.isEmpty else { return [] }
         var walk: [HexCoord]
-        if me.isSpectator {
+        // setNewViewableTiles' first branch is `hasSpectatorVision()` (a spectator, or a human defeated in a game that is not
+        // online): `tileMap.values.toSet()`, the whole map in tile-list order - a defeated human walked its (empty) own
+        // tiles here and met civs / discovered wonders in another order than Unciv (human sweep v1, turn 102)
+        if hasSpectatorVision(me) {
             walk = map.tilesInUncivOrder().map { $0.coord }
         } else {
             // ourTilesAndNeighboringTiles: cities.flatMap { getTiles() }.flatMap { sequenceOf(it) + it.neighbors }.toSet()
@@ -657,7 +664,7 @@ extension GameState {
     /// Elevation used for line of sight: hills 1, mountains 2 ("Has an elevation of [] for visibility calculations").
     func tileHeight(_ t: Tile) -> Int {
         var h = 0
-        // Unciv Tile.unitHeight: allTerrains = base terrain, dogal harika, sonra feature'lar
+        // Unciv Tile.unitHeight: allTerrains = the base terrain, the natural wonder, then the features
         for name in [t.baseTerrain] + (t.naturalWonder.map { [$0] } ?? []) + t.features { if let e = rs.terrainElevation[name] { h += e } }   // Unciv sumOf
         return h
     }
@@ -821,8 +828,15 @@ extension GameState {
         }
         guard !vis.isSubset(of: civs[i].explored) else { return updatedCivView }
         fireDiscoveryTriggers(u, sees: vis, alreadyExplored: civs[i].explored)
+        noteExplored(civs[i].id, vis.subtracting(civs[i].explored))
         civs[i].explored.formUnion(vis)
         return updatedCivView
+    }
+
+    /// Unciv Tile.setExplored(civ, true) - `exploredBy.add(civInfo.civID)`, a HashSet<String> - for the order inside its hash
+    /// buckets: the civ goes after those that explored the tile before it (Tile.exploredBy). Called beside every `explored` write
+    func noteExplored<S: Sequence>(_ civId: Int, _ coords: S) where S.Element == HexCoord {
+        for c in coords { if let k = map.index(of: c), !map.tiles[k].exploredBy.contains(civId) { map.tiles[k].exploredBy.append(civId) } }
     }
 
     /// `invisible: false` for the calls that stand in for a unit's own updateVisibleTiles, which decides for itself
@@ -834,9 +848,10 @@ extension GameState {
         let vis = civs[i].nation == "Spectator" ? civs[i].explored : liveVisibleTiles(for: civId)
         civStoredViewableTiles[civId] = vis   // `civInfo.viewableTiles = newViewableTiles`: what visibleTiles(for:) reads
         let exploredBefore = civs[i].explored
+        noteExplored(civId, vis.subtracting(exploredBefore))
         civs[i].explored.formUnion(vis)
         // Unciv `viewableTiles.forEach { it.setExplored(civInfo, true, explorerPosition) }`: a human player's
-        // exploredRegion.checkTilePosition for each tile, in the HashSet's walk. A tile inside the region changes
+        // exploredRegion.expandToInclude for each tile, in the HashSet's walk. A tile inside the region changes
         // nothing, so the walk is only built when some tile lies outside it.
         if civs[i].isPlayer {
             let region = civs[i].exploredRegion
@@ -854,8 +869,15 @@ extension GameState {
             fireDiscoveryTriggers(u, sees: unitVis, alreadyExplored: exploredSoFar)
             exploredSoFar.formUnion(unitVis)
         }
-        // Unciv setLastSeenImprovement: remember what stood on every tile we can see, so the fog keeps showing it later.
-        for c in vis { if let t = map[c] { if let imp = t.improvement { civs[i].lastSeenImprovement[c] = imp } else if civs[i].lastSeenImprovement[c] != nil { civs[i].lastSeenImprovement[c] = nil } } }
+        // Unciv updateLastSeenImprovements (CivInfoTransientCache.kt:216-221): `if (playerType == AI) return`, then
+        // setLastSeenImprovement(tile.position, tile.improvement) on every viewable tile, so the fog keeps showing it later.
+        // Two tiles seen for the first time in one pass may share a bucket of that HashMap, where the earlier put comes
+        // first in the save: then the pass must be Unciv's HashSet walk, not a Swift Set's (klon v_31, France: (-2,5) and (-1,6)).
+        if civs[i].isPlayer {
+            let fresh = vis.reduce(0) { $0 + ((map[$1]?.improvement != nil && civs[i].lastSeenImprovement[$1] == nil) ? 1 : 0) }
+            let walk = fresh > 1 ? civViewableTilesUncivOrder(civId) : Array(vis)
+            for c in walk { if let t = map[c] { civs[i].setLastSeenImprovement(c, t.improvement) } }
+        }
         // Meeting other civs (Unciv DiplomacyFunctions.makeCivilizationsMeet)
         // Unciv updateViewableTiles: `viewedCivs = HashMap<Civilization, Tile>()`, filled while walking viewableTiles
         // with each tile's owner and then the civ of its getFirstUnit() (military, else civilian, else air) - a civ
@@ -885,7 +907,7 @@ extension GameState {
             // `metCiv == civInfo || metCiv.isBarbarian || civInfo.diplomacy.containsKey(metCiv.civID)`, asked anew
             // for each entry
             guard other != civId, !civs[i].metCivs.contains(other), let met = civ(other), !met.isBarbarian else { continue }
-            if ProcessInfo.processInfo.environment["MEETTRACE"] != nil, let at = seen[other] {
+            if ProcEnv["MEETTRACE"] != nil, let at = seen[other] {
                 let p = uncivPosition(at)
                 let viewers = units.filter { $0.civId == civId && unitViewableTiles($0, civSight: civSight).contains(at) }.map { v -> String in let q = uncivPosition(v.coord); return "\(v.name)@\(q.x),\(q.y)" }
                 let own = ourTilesAndNeighboringTiles(civId).contains(at)
@@ -909,7 +931,6 @@ extension GameState {
 
     /// Unciv Tile.getShownImprovement(viewingCiv): the tile's real improvement for no viewer, an AI or a spectator,
     /// otherwise the human's getLastSeenImprovement - what updateViewableTiles last recorded there, visible or not
-    /// (ours records one for the AI too, which Unciv's setLastSeenImprovement never does, so an AI's is never read)
     func shownImprovement(_ c: HexCoord, for civId: Int) -> String? {
         guard let t = map[c] else { return nil }
         guard let viewer = civ(civId), viewer.isPlayer, !viewer.isSpectator else { return t.improvement }

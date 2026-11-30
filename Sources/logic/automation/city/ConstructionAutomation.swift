@@ -23,13 +23,14 @@ extension GameState {
         // counts as empty - the flag is not read for it.) Unciv leaves the flag alone here: an emptied queue keeps a
         // flag set when validateConstructionQueue, not removeFromQueue, did the emptying - a wonder a Great Engineer
         // queued twice ([Statue of Liberty, Statue of Liberty]) finishes, the second entry follows as the player's
-        // (flag true) and validation drops it - and the perpetual then chosen is kept for good (a test game, turn 190).
+        // (flag true) and validation drops it - and the perpetual then chosen is kept for good (scen6 vanilla, turn 190).
         if city.currentProduction != nil { return }
         if city.convertProductionTo == City.idleConstruction {
             // isQueueEmptyOrIdle: go on to the automation
         } else if !city.convertProductionTo.isEmpty {
             if city.currentConstructionIsUserSet { return }
         }
+        defer { autoMarkCreatesOneImprovement(cityId: cityId) }   // Unciv chooseNextConstruction's CreatesOneImprovement tail
         let personality = self.personality(of: city.civId)
         let avoid = personality.willNotBuild
         func shouldAvoid(_ name: String) -> Bool { avoid.contains { productionMatches(rs.units[name] != nil ? .unit(name) : .building(name), $0) } }
@@ -75,6 +76,12 @@ extension GameState {
         // Unciv computeCityBaseline builds the baseline on a clone too, with the same broken connection, so
         // both sides of every building's difference are measured without trade-route gold.
         let baseline = computeStats(for: city, growthModifiers: false, hypothetical: true)   // Unciv compares constructions without the growth curve
+        // Unciv computeCityBaseline / getStatDifferenceFromBuilding are "NOT readonly safe": the clone's setTransients and the
+        // `city.expansion.setTransients()` that reverts it run Tile.setOwningCity(city) on every REAL tile of the city - the
+        // road on it leaves its old road owner's neutralRoads and the tile's roadOwner becomes this civ. A city-state that
+        // captured and razed Austria's Salzburg in one turn left its road-less tiles with Singapore as road owner, and paid
+        // for the road of the city Babylon later founded there (human sweep g8, Singapore's Transportation upkeep at t56).
+        for c in city.tiles { setOwningCityRoadOwner(at: c, civId: city.civId) }
         // Unciv `buildings` / `units`: `.filterNot { (civInfo.isHuman() && it.name in city.disabledConstructions) || ... }` -
         // the only place the city's disabled constructions are read; every choice below draws from these two lists
         let unitsBuildable = buildableUnits(for: city).filter { !(civ.isPlayer && city.disabledConstructions.contains($0.name)) }
@@ -108,7 +115,7 @@ extension GameState {
                 if !alreadyHas && workBoatTileWorthImproving(city) { addChoice(.unit(boat.name), 6) }
             }
             // addMilitaryUnitChoice
-            if ProcessInfo.processInfo.environment["CHOICE_CITY"] == city.name { print("MILE t=\(uncivTurns) \(city.name) atWar=\(atWar) over=\(overAverage) deficit=\(unitSupplyDeficit(city.civId)) goldNext=\(netGoldPerTurn(city.civId)) mil=\(militaryUnits) cities=\(cityCount) gold=\(civ.gold) units=\(civUnits.count) milList=\(civUnits.filter { $0.isMilitary }.map { $0.name }.sorted().joined(separator: ","))") }
+            if ProcEnv["CHOICE_CITY"] == city.name { print("MILE t=\(uncivTurns) \(city.name) atWar=\(atWar) over=\(overAverage) deficit=\(unitSupplyDeficit(city.civId)) goldNext=\(netGoldPerTurn(city.civId)) mil=\(militaryUnits) cities=\(cityCount) gold=\(civ.gold) units=\(civUnits.count) milList=\(civUnits.filter { $0.isMilitary }.map { $0.name }.sorted().joined(separator: ","))") }
             if (atWar || overAverage) && unitSupplyDeficit(city.civId) == 0 && (atWar || (netGoldPerTurn(city.civId) >= 0 && militaryUnits <= max(7, cityCount * 5))) && civ.gold >= -50 {
                 if let mil = chooseMilitaryUnit(for: city, availableUnits: unitsBuildable.filter { !shouldAvoid($0.name) }) {
                     // Unciv: `cities.toFloat() / (militaryUnits + 1)`, `1 + sqrt(ratio) / 2` - Float arithmetic
@@ -214,6 +221,15 @@ extension GameState {
     }
 
     /// Unciv ConstructionAutomation.getValueOfBuilding
+    /// valueOfBuilding as chooseNextConstruction weighs `b` in this city (an above-average producer at peace) - for
+    /// ScenarioSelfTests.buildingUniqueConditions
+    func buildingValueForSelfTest(_ b: BuildingDef, cityId: Int) -> Double? {
+        guard let city = city(cityId) else { return nil }
+        let baseline = computeStats(for: city, growthModifiers: false, hypothetical: true)
+        let empire = cities(of: city.civId).reduce(Stats()) { $0 + currentCityStats($1.id).total }
+        return valueOfBuilding(b, city: city, baseline: baseline, overAverage: true, atWar: false, personality: personality(of: city.civId), empire: empire)
+    }
+
     private func valueOfBuilding(_ b: BuildingDef, city: City, baseline: CityStats, overAverage: Bool, atWar: Bool, personality: PersonalityDef, empire: Stats) -> Double {
         var value = 0.0
         let vStats = applyBuildingStats(b, city: city, baseline: baseline, personality: personality, empire: empire)
@@ -259,7 +275,7 @@ extension GameState {
         } else {
             if has("Creates a [] improvement on a specific tile") { value = Stats.f32(value + 5) }
             else if has("Provides [] []") { value = Stats.f32(value + 3) }
-            else if has("[]% [] from every []") { value = Stats.f32(value + 1.5) }
+            else if has("[]% of [] from every [] in the city added to []") { value = Stats.f32(value + 1.5) }   // UniqueType.StatPercentFromObjectToResource
             else if let req = b.requiredResource, rs.units.values.contains(where: { $0.isSpaceshipPart && $0.requiredResource == req }) { value = Stats.f32(value - 4) }
         }
         return value
@@ -282,7 +298,10 @@ extension GameState {
         // walls - not the combat strength, which also carries the population, the era and the garrison.
         let builtStrength = city.builtBuildingObjects.reduce(0.0) { $0 + (rs.buildings[$1]?.cityStrength ?? 0) }   // Unciv City.getStrength: getBuiltBuildings()
         value = Stats.f32(value + Stats.f32(Stats.f32(Stats.f32(warModifier * b.cityStrength) / (builtStrength + 3)) * personality.inverseModifierFocus(.aggressive, 0.3)))
-        for u in b.uniqueObjects where u.pattern == "New [] units start with [] XP []" {
+        // Unciv getMilitaryBuildingValue: `building.forEachMatchingUnique(UniqueType.UnitStartingExperience, cityState)`
+        // (ConstructionAutomation.kt:333) - conditionals against the city, multipliers counted, timed uniques skipped
+        let cityContext = UniqueContext(civId: city.civId, city: city)
+        for u in multiplied(b.uniqueObjects.filter { $0.pattern == "New [] units start with [] XP []" && $0.timedTurns == nil && conditionalsHold($0, cityContext) }, cityContext) {
             var m = Stats.f32(u.double(1) / 5)
             m = Stats.f32(m * (overAverage ? 1 : 0.2))
             m = Stats.f32(m * personality.modifierFocus(.military, 0.3))
@@ -308,7 +327,7 @@ extension GameState {
         // Unciv's city stats carry the maintenance bill as negative gold, so its diff is net of upkeep; ours keeps
         // it in its own field, which left every building that costs gold per turn over-valued.
         diff.gold = Stats.f32(diff.gold - Double(withStats.maintenance - baseline.maintenance))
-        if epochsDebug, city.name == epochsRankCity, b.name == ProcessInfo.processInfo.environment["RANK_BUILDING"] {
+        if epochsDebug, city.name == epochsRankCity, b.name == ProcEnv["RANK_BUILDING"] {
             print("BRAWE t=\(uncivTurns) \(b.name) gold=\(civ(city.civId)?.gold ?? 0) sfnGold=\(netGoldPerTurn(city.civId)) baseGold=\(baseline.total.gold) baseMaint=\(baseline.maintenance) withGold=\(withStats.total.gold) withMaint=\(withStats.maintenance) diff gold=\(diff.gold) faith=\(diff.faith) happy=\(diff.happiness)")
         }
         // Unciv's getBuildingStatsFromUniques adds only StatPercentBonusCities and CarryOverFood - a
@@ -317,7 +336,22 @@ extension GameState {
         // aggregate here zeroed a unique's happiness (`st2.happiness = 0`) and this line put it back; the
         // mirrored CityStats does not zero it, so the line had become a double count.
         // Uniques not captured by the stat diff
-        for u in b.uniqueObjects where u.pattern == "[]% [] []" {   // Unciv getBuildingStatsFromUniques: StatPercentBonusCities
+        // Unciv getBuildingStatsFromUniques: `building.forEachMatchingUnique(type, cityState)` (UniqueMap.kt:121-129) - a
+        // timed unique is skipped, the conditionals are checked against the city (City.state) and a "<for every []>" one
+        // counts as many times as it multiplies to. Ours took every unique of the pattern: DeCiv-Redux's Pre-Med Lab
+        // "[+5]% [Science] [in this city] <with [Machine Parts]>" without the parts was worth +25.85 to Hexlock's Halimax
+        // (Unciv -0.8, its upkeep) and was built over the Plastics Reprocessor (deciv 400+20, EV t=420).
+        let cityContext = UniqueContext(civId: city.civId, city: city)
+        func matching(_ pattern: String) -> [Unique] {
+            multiplied(b.uniqueObjects.filter { $0.pattern == pattern && $0.timedTurns == nil && conditionalsHold($0, cityContext) }, cityContext)
+        }
+        // Unciv getBuildingStatsFromUniques(building, buildingStats) builds its own `stats` and reads `buildingStats.food`
+        // as it was BEFORE any of them; applyBuildingStats adds them to buildingStats only afterwards. Ours added each
+        // unique straight into `diff`, so a second CarryOverFood (or a StatPercentBonusCities Food one before it) counted
+        // the earlier ones' food again.
+        let buildingFood = diff.food
+        var extra = Stats()
+        for u in matching("[]% [] []") {   // Unciv getBuildingStatsFromUniques: StatPercentBonusCities
             // Unciv: `civInfo.stats.statsForNextTurn[statType] * relativeAmount` - the empire's NET figure, the
             // one the stats overview shows. We summed every city's gross total instead, which for food is the
             // yield before the citizens eat: measured on `fresh`, Orleans valued the Temple of Artemis (+10%
@@ -327,9 +361,12 @@ extension GameState {
             if epochsDebug, let want = epochsRankCity, city.name == want {
                 print("BPCT t=\(turn) \(city.name)/\(b.name) pattern=\(u.pattern) stat=\(stat) pct=\(u.double(0)) sfn=\(sfn[stat]) empire=\(empire[stat]) stored=\(civ(city.civId)?.statsForNextTurn != nil)")
             }
-            diff[stat] = Stats.f32(diff[stat] + Stats.f32(Stats.f32(sfn[stat] * u.double(0)) / 100))
+            // `val relativeAmount = unique.params[0].toFloat() / 100f; statsForNextTurn[statType] * relativeAmount` - the
+            // Float quotient first, then the product (ours multiplied first and divided after: a last bit apart)
+            let relativeAmount = (Float(u.param(0)) ?? Float(u.double(0))) / 100
+            extra[stat] = Stats.f32(extra[stat] + Stats.f32(sfn[stat] * Double(relativeAmount)))
         }
-        for u in b.uniqueObjects where u.pattern == "[]% Food is carried over after population increases []" && cityMatchesFilter(u.param(1), city: city, viewer: city.civId) && u.double(0) != 0 {
+        for u in matching("[]% Food is carried over after population increases []") where cityMatchesFilter(u.param(1), city: city, viewer: city.civId) && u.double(0) != 0 {
             // Unciv ConstructionAutomation.getBuildingStatsFromUniques:
             //     val foodGain = cityStats.currentCityStats.food + buildingStats.food
             // The city's LIVE food, not the growthModifiers-off baseline the stat difference is measured
@@ -337,8 +374,9 @@ extension GameState {
             // the value of a Granary never moved as the city grew. Measured on `fresh` at turn 39: Unciv
             // valued Sparta's Granary at 11.12 and we valued it at 5.36, which is the whole reason Sparta
             // built a Monument in our game and a Granary in Unciv's.
-            diff.food = Stats.f32(diff.food + Stats.f32(Stats.f32(Stats.f32(currentCityStats(city.id).foodSurplus + diff.food) * u.double(0)) / 100))
+            extra.food = Stats.f32(extra.food + Stats.f32(Stats.f32(Stats.f32(currentCityStats(city.id).foodSurplus + buildingFood) * u.double(0)) / 100))
         }
+        diff += extra   // Unciv applyBuildingStats: `buildingStats.add(getBuildingStatsFromUniques(...))`
         diff.food = Stats.f32(diff.food * 3); diff.production = Stats.f32(diff.production * 2); diff.gold = Stats.f32(diff.gold * 2)
         if happiness(of: city.civId) < 10 || happiness(of: city.civId) < cities(of: city.civId).count { diff.happiness = Stats.f32(diff.happiness * 3) }
         if currentCityStats(city.id).total.culture < 2 { diff.culture = Stats.f32(diff.culture * 2) }   // Unciv: the city's live currentCityStats, not the baseline
