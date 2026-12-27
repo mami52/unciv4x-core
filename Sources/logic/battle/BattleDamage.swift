@@ -227,15 +227,18 @@ extension GameState {
             guard let city = cCity(c) else { return 1 }
             return cityAttackingStrength(city, defender: defender)
         case .fakeRanged(_, let baseRangedStrength):
-            // Battle.FakeUnitForExtraRangedAttack.getAttackingStrength
+            // Battle.FakeUnitForExtraRangedAttack.getAttackingStrength. Unciv 5.0.5 (b5dd072cf, "Apply global
+            // "[relativeAmount] Strength" uniques to units"): `forEachMatchingUnique(StrengthAmount, state,
+            // checkCivInfoUniques = true)` here and in MapUnitCombatant's attacking and defending strength - the unique's
+            // Global target (a policy's, a building's, a nation's) reached no unit before
             guard let u = cUnit(c) else { return baseRangedStrength }
             let state = combatContext(c, defender, attackedTile: u.coord, action: "Attack")
-            return baseRangedStrength + unitMatchingUniques(u, "[] Strength", state).reduce(0) { $0 + $1.int(0) }
+            return baseRangedStrength + unitMatchingUniques(u, "[] Strength", state, checkCivInfoUniques: true).reduce(0) { $0 + $1.int(0) }
         case .unit, .probe:
             // MapUnitCombatant.getAttackingStrength: GameContext(this, defender, this.getTile(), Attack)
             guard let u = cUnit(c) else { return 0 }
             let state = combatContext(c, defender, attackedTile: u.coord, action: "Attack")
-            let extraStrength = unitMatchingUniques(u, "[] Strength", state).reduce(0) { $0 + $1.int(0) }
+            let extraStrength = unitMatchingUniques(u, "[] Strength", state, checkCivInfoUniques: true).reduce(0) { $0 + $1.int(0) }
             return (cIsRanged(c) ? u.def.rangedStrength : u.def.strength) + extraStrength
         }
     }
@@ -247,7 +250,7 @@ extension GameState {
         // MapUnitCombatant.getDefendingStrength: GameContext(this, attacker, this.getTile(), Defend)
         let attackedByRanged = attacker.map { cIsRanged($0) } ?? false
         let state = combatContext(c, attacker, attackedTile: u.coord, action: "Defend")
-        let extraStrength = unitMatchingUniques(u, "[] Strength", state).reduce(0) { $0 + $1.int(0) }
+        let extraStrength = unitMatchingUniques(u, "[] Strength", state, checkCivInfoUniques: true).reduce(0) { $0 + $1.int(0) }
         if isEmbarked(u) && !u.isCivilian { return rs.era(named: civ(u.civId)?.eraName ?? "")?.embarkDefense ?? 3 }
         if u.def.isRanged && attackedByRanged { return u.def.rangedStrength + extraStrength }
         return u.def.strength + extraStrength
@@ -349,8 +352,9 @@ extension GameState {
         let opponentCivId = opponent?.civId ?? (opponentIsCity ? attacked.flatMap { city(at: $0.coord)?.civId } : nil)
         let ctx = UniqueContext(civId: unit.civId, unit: unit, tile: fightTile, attackedTile: attacked, attacking: attacking, opponentUnit: opponent, opponentIsCity: opponentIsCity, opponentCivId: opponentCivId)
         let unitUniques = unit.promotionUniques + civUniques(unit.civId)
-        var s = attacking ? unitAttackingStrength(unit, ranged: ranged, uniques: unit.promotionUniques, ctx: ctx)
-                          : unitDefendingStrength(unit, attackedByRanged: ranged, uniques: unit.promotionUniques, ctx: ctx)
+        // Unciv 5.0.5 (b5dd072cf): the flat "[amount] Strength" is read with checkCivInfoUniques - the civ's too
+        var s = attacking ? unitAttackingStrength(unit, ranged: ranged, uniques: unitUniques, ctx: ctx)
+                          : unitDefendingStrength(unit, attackedByRanged: ranged, uniques: unitUniques, ctx: ctx)
         var pct = extraPercent
         for u in unitUniques where u.pattern == "[]% Strength" && conditionalsHold(u, ctx) { pct += Double(u.int(0)); trace(u.text, Double(u.int(0))) }
         if civ(unit.civId)?.isBarbarian != true {

@@ -106,7 +106,7 @@ struct TechTreeView: View {
                 ForEach(Array(eras.enumerated()), id: \.offset) { _, e in
                     let n = eraNumber(e.era)
                     // (Unciv 4X's minimal look, 20 Oct: the era's name on a faint band - gold for the current era, dim for the others)
-                    Text(L(e.era).uppercased()).font(.system(size: 9, weight: .semibold)).tracking(1).lineLimit(1)
+                    Text(L(e.era).uppercased()).font(Theme.font(.xs, weight: .semibold)).tracking(1).lineLimit(1)
                         .foregroundStyle(e.era == civ.eraName ? Theme.gold : Theme.creamDim)
                         .frame(width: CGFloat(e.count) * colW - 2, height: TechTreeView.headerH - 2)
                         .background(Rectangle().fill(e.era == civ.eraName ? Theme.gold.opacity(0.12) : Color.white.opacity(n < civEra ? 0.02 : 0.04)))
@@ -130,10 +130,10 @@ struct TechTreeView: View {
                         ArtIcon(name: t.name, folder: "TechIcons", fallback: "book", size: 34)
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 2) {
-                                Text(verbatim: L(t.name)).font(.system(size: 10, weight: .semibold)).lineLimit(1).truncationMode(.tail)   // Unciv TechButton: one line, ellipsis
+                                Text(verbatim: L(t.name)).font(Theme.font(.xs, weight: .semibold)).lineLimit(1).truncationMode(.tail)   // Unciv TechButton: one line, ellipsis
                                 Spacer(minLength: 0)
                                 // Unciv: turns to research, only `if (!isResearched || techName == Constants.futureTech)`
-                                if !known || continual { InlineIcons.text("\(s.turnsToTech(civ, t.name, science: science))⏳", size: 9).font(.system(size: 9)).lineLimit(1) }
+                                if !known || continual { InlineIcons.text("\(s.turnsToTech(civ, t.name, science: science))⏳", size: 9).font(Theme.font(.xs)).lineLimit(1) }
                             }
                             // Unciv addTechEnabledIcons: up to five icons on a rounded charcoal strip
                             HStack(spacing: 3) {
@@ -141,7 +141,7 @@ struct TechTreeView: View {
                                     ArtIcon(name: ic.name, folder: ic.folder, fallback: "star", size: 16)
                                         .overlay { if ic.crossed { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.danger) } }
                                         // PortraitUnavailableWonderForTechTree: the portrait's outer ring in Color.RED
-                                        .overlay { if ic.unavailable { Circle().stroke(Color.red, lineWidth: 1.5).padding(-1.5) } }
+                                        .overlay { if ic.unavailable { Circle().stroke(Theme.danger, lineWidth: 1.5).padding(-1.5) } }
                                 }
                                 Spacer(minLength: 0)
                             }
@@ -155,13 +155,13 @@ struct TechTreeView: View {
                     // Unciv 4X's minimal look (20 Oct): the state in a soft tint and the edge - researched gold, the current one
                     // blue, researchable light, queued dim gold, the rest faint - where Unciv fills the whole button
                     .foregroundStyle(nodeText)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(nodeFill))
-                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(nodeEdge, lineWidth: current ? 1.5 : 1))
+                    .background(RoundedRectangle(cornerRadius: Theme.R.row).fill(nodeFill))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.R.row).stroke(nodeEdge, lineWidth: current ? 1.5 : 1))
                     // Unciv addOrderIndicators: the place in the queue in a ringed circle just left of the button,
                     // when more than one tech is lined up
                     .overlay(alignment: .leading) {
                         if tempTechsToResearch.count > 1, let i = tempTechsToResearch.firstIndex(of: t.name) {
-                            Text("\(i + 1)").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.cream)
+                            Text("\(i + 1)").font(Theme.font(.xs, weight: .bold)).foregroundStyle(Theme.cream)
                                 .frame(width: 16, height: 16).background(Circle().fill(Theme.accent))
                                 .padding(1).background(Circle().fill(Theme.cream))
                                 .offset(x: -18)
@@ -196,7 +196,7 @@ struct TechTreeView: View {
         }
         }
         .frame(maxHeight: min(height + 12, maxHeight))   // the room the screen leaves it, never more than the tree
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.panelDark.opacity(0.6)))
+        .background(RoundedRectangle(cornerRadius: Theme.R.row).fill(Theme.panelDark.opacity(0.6)))
     }
 }
 
@@ -311,8 +311,8 @@ struct PolicyTreeView: View {
                     .opacity(have || can ? 1 : 0.2)
                     .frame(width: side, height: side)
                     // (Unciv 4X's minimal look, 20 Oct: soft tints and edges - selected gold, adopted gold edge, pickable light)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(selected ? Theme.gold.opacity(0.22) : can ? Color.white.opacity(0.08) : have ? Theme.gold.opacity(0.08) : Color.white.opacity(0.03)))
-                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(selected ? Theme.gold : have ? Theme.gold.opacity(0.55) : can ? Color.white.opacity(0.22) : Color.white.opacity(0.06), lineWidth: selected ? 1.5 : 1))
+                    .background(RoundedRectangle(cornerRadius: Theme.R.row).fill(selected ? Theme.gold.opacity(0.22) : can ? Color.white.opacity(0.08) : have ? Theme.gold.opacity(0.08) : Color.white.opacity(0.03)))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.R.row).stroke(selected ? Theme.gold : have ? Theme.gold.opacity(0.55) : can ? Color.white.opacity(0.22) : Color.white.opacity(0.06), lineWidth: selected ? 1.5 : 1))
                     .contentShape(Rectangle())
                     // Unciv getPolicyButton: click selects, double click adopts a pickable policy
                     .uncivTaps(onTap: { onSelect(p.name) }, onDoubleTap: { if can { onConfirm(p.name) } else { onSelect(p.name) } })
@@ -443,18 +443,18 @@ struct PromotionTreeView: View {
                     Group {
                         HStack(spacing: 4) {
                             ArtIcon(name: p.name, folder: "PromotionIcons", fallback: "star", size: 18)
-                            Text(verbatim: L(p.name)).font(.system(size: 9, weight: .semibold)).lineLimit(2).minimumScaleFactor(0.7)
+                            Text(verbatim: L(p.name)).font(Theme.font(.xs, weight: .semibold)).lineLimit(2).minimumScaleFactor(0.7)
                         }
                         .padding(.horizontal, 4).frame(width: PromotionTreeView.cellW, height: PromotionTreeView.cellH)
                         // (Unciv 4X's minimal look, 20 Oct: adopted a soft gold, pickable a gold edge, the rest faint)
                         .foregroundStyle(have || can ? Theme.cream : Theme.creamDim)
-                        .background(RoundedRectangle(cornerRadius: 9).fill(have ? Theme.gold.opacity(0.18) : can ? Color.white.opacity(0.08) : Color.white.opacity(0.03)))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(have ? Theme.gold.opacity(0.7) : can ? Theme.gold : Color.white.opacity(0.08), lineWidth: 1))
+                        .background(RoundedRectangle(cornerRadius: Theme.R.row).fill(have ? Theme.gold.opacity(0.18) : can ? Color.white.opacity(0.08) : Color.white.opacity(0.03)))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.R.row).stroke(have ? Theme.gold.opacity(0.7) : can ? Theme.gold : Color.white.opacity(0.08), lineWidth: 1))
                     }
                     .contentShape(Rectangle())
                     // Unciv getButton: click selects (adopted ones too), double click accepts a pickable promotion
                     .uncivTaps(onTap: { selected = p.name }, onDoubleTap: { if canPromoteNow, let i = s.promotionPath(to: p.name, for: unit), s.canPickPromotionPath(i, for: unit) { controller.promotePath(p.name, saveDefault: saveUnitPromotion); selected = nil } else { selected = p.name } })
-                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(selected == p.name ? Theme.cream : Color.clear, lineWidth: 1.5).frame(width: PromotionTreeView.cellW, height: PromotionTreeView.cellH).offset(x: c.x - PromotionTreeView.cellW / 2, y: c.y - PromotionTreeView.cellH / 2), alignment: .topLeading)
+                    .overlay(RoundedRectangle(cornerRadius: Theme.R.row).stroke(selected == p.name ? Theme.cream : Color.clear, lineWidth: 1.5).frame(width: PromotionTreeView.cellW, height: PromotionTreeView.cellH).offset(x: c.x - PromotionTreeView.cellW / 2, y: c.y - PromotionTreeView.cellH / 2), alignment: .topLeading)
                     .offset(x: c.x - PromotionTreeView.cellW / 2, y: c.y - PromotionTreeView.cellH / 2)
                 }
             }.frame(width: width, height: height, alignment: .topLeading)
@@ -799,7 +799,7 @@ struct RenamePopup: View {
                     if clean != t { text = clean }
                 }
             // AskTextPopup: the error label is added to the body (`row(); add(errorLabel)`), the buttons stay in the bottomTable
-            if showError { Text(L("Invalid input! Please enter a different string.")).font(Theme.caption).foregroundStyle(Color.red) }
+            if showError { Text(L("Invalid input! Please enter a different string.")).font(Theme.caption).foregroundStyle(Theme.danger) }
         } footer: {
             // AskTextPopup: addCloseButton() and addOKButton() in the Popup's bottomTable (Scrollability.WithoutButtons), the
             // cells' pad 5 - 10 apart (Theme.stage) - and their widths equalized (equalizeLastTwoButtonWidths)
@@ -916,7 +916,7 @@ struct DetailedStatsPopup: View {
             .frame(width: leading ? Theme.stage(150) : nil)   // the source column under the toggle's minWidth(150f), Theme.stage
             .padding(.vertical, 2)
             // (Unciv 4X's minimal look, 20 Oct: the highlighted row a soft tint of its colour, where Unciv frames each cell)
-            .background(RoundedRectangle(cornerRadius: 5).fill((color ?? .clear).opacity(0.16)))
+            .background(RoundedRectangle(cornerRadius: Theme.R.chip).fill((color ?? .clear).opacity(0.16)))
     }
     /// Unciv decimalFormatter "0.#" and percentFormatter "+0.#%"
     private func number(_ v: Double, percentage: Bool) -> String {

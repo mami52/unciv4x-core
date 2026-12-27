@@ -8,6 +8,8 @@ import Foundation
 extension UniqueDeprecation {
     /// UniqueType's @Deprecated entries (typed: true, still working) and DeprecatedUniqueType's (removed), in source order
     static let all: [UniqueDeprecation] = [
+        // Unciv 5.0.5 (2831b215d), by hand: UniqueType's own deprecated region
+        UniqueDeprecation(name: "CityStateMilitaryUnitsOld", text: "Provides military units every ≈[positiveAmount] turns", message: "As of 5.0.3", replaceWith: "Provides [{Military} {Land}] units every ≈[positiveAmount] turns", isError: false, typed: true),
         UniqueDeprecation(name: "FoodConsumptionBySpecialists", text: "[relativeAmount]% Food consumption by specialists [cityFilter]", message: "As of 4.19.10", replaceWith: "[relativeAmount]% Food consumption by [Specialists] [cityFilter]", isError: false, typed: true),
         UniqueDeprecation(name: "TripleGoldFromEncampmentsAndCities", text: "Receive triple Gold from Barbarian encampments and pillaging Cities", message: "As of 4.18.15", replaceWith: "Receive [+200]% Gold from Barbarian encampments and pillaging Cities", isError: true, typed: false),
         UniqueDeprecation(name: "DoublesGoldFromCapturingCity", text: "Doubles Gold given to enemy if city is captured", message: "As of 4.18.15", replaceWith: "[+100]% Gold given to enemy if city is captured <in this city>", isError: true, typed: false),

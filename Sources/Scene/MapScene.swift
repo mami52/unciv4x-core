@@ -51,6 +51,8 @@ final class MapScene: SKScene {
     let labelLayer = SKNode()
     /// Effects that outlive a refresh (the nuke circle); the other layers are rebuilt on every refresh.
     let fxLayer = SKNode()
+    /// 2.5D: the ground of the whole map as one surface (NaturalGround); nil where the tiles draw their own
+    private(set) var naturalGround: NaturalGround?
     let yieldLayer = SKNode()     // Unciv MapOverlayToggleButton: yields / worked tiles
     /// The camera starts at the scene's starting zoom, so the city buttons a refresh draws before the scene is shown are
     /// already sized for it (clampCityButtonSize reads the camera's scale) and any scene draws them alike.
@@ -480,6 +482,7 @@ final class MapScene: SKScene {
         if abs(cam.yScale * MapScene.tilt - cam.xScale) > 0.0001 { setCameraScale(cam.xScale) }   // the setting changed, or a scale action ran
         uprightStanding()
         viewport.update(viewportRect)
+        naturalGround?.zoom(pixelsPerUnit: (view?.contentScaleFactor ?? 3) * (view?.bounds.width ?? size.width) / max(1, size.width) / cam.xScale)
         renderFrameDone()
     }
 
@@ -488,6 +491,7 @@ final class MapScene: SKScene {
     /// otherwise the camera goes there, at once or with a ScrollToAction, and the tile blinks.
     @discardableResult
     func center(on hex: HexCoord, animated: Bool = true) -> Bool {
+        if StoreShots.lockCamera { return false }   // promo recordings (StoreShots grow/siege) keep their framing
         requestRendering()
         var p = hex.pixelCenter
         if wraps {
@@ -641,7 +645,8 @@ final class MapScene: SKScene {
                 let amounts: [(String, Int)] = [("Production", Int(y.production)), ("Food", Int(y.food)), ("Gold", Int(y.gold)), ("Science", Int(y.science)),
                                                 ("Culture", Int(y.culture)), ("Happiness", Int(y.happiness)), ("Faith", Int(y.faith))]
                 if let g = YieldGroupArt.node(amounts) {
-                    g.position = CGPoint(x: 0, y: -4)
+                    g.position = CGPoint(x: 0, y: naturalGround == nil || UserSettings.showPlaceNames && tile.naturalWonder != nil ? -4 : -8.5)   // (the natural ground) one line for all, low on the tile, clear of what stands in its middle
+                    if naturalGround != nil { g.setScale(0.95) }
                     node.addChild(g); added = true
                 }
             }
@@ -693,6 +698,7 @@ final class MapScene: SKScene {
         let playerId = ctrl.viewCivId
         let viewer = state.civ(playerId) ?? state.player
         let explored = viewer.explored
+        noteCityChanges(state, viewerId: playerId)
         let visible = state.visibleTiles(for: playerId)
         let cityEra: [Int: String] = Dictionary(uniqueKeysWithValues: state.civs.map { ($0.id, $0.eraName) })
         let uncivFrame = UncivSave.Frame.forMap(state.map)   // the tiles' Unciv positions (a mod tileset's numbered variants)
@@ -709,6 +715,13 @@ final class MapScene: SKScene {
         // single-player human watching the game out. TileLayerTerrain then asks getViewableResource(null) and
         // TileLayerMisc shows the resource icon whatever the viewer's techs.
         let forceVisible = UserSettings.debugVisibleMap || state.isMapRevealed(viewer)
+        let natural = NaturalGround.isOn
+        if natural {
+            let g = naturalGround ?? NaturalGround()
+            if g.node.parent == nil { mapNode.addChild(g.node) }
+            naturalGround = g
+            g.update(state.map, state.rs, explored: explored, visible: visible)
+        } else if let g = naturalGround { g.node.removeFromParent(); naturalGround = nil }
         for var tile in state.map.tiles {
             let c = tile.coord
             guard explored.contains(c) else { continue }
@@ -750,7 +763,11 @@ final class MapScene: SKScene {
             if p25, resourceIcon != nil || resource25D != nil { tile.resource = nil }
             var terrainLayers = MapScene.tileArtLayers(tile, at: c, cityEra: era, owner: owner, state: state, explored: explored, frame: uncivFrame)
             // 2.5D: a soft shadow along each north-facing edge whose explored neighbour stands higher, over the slab
-            if Art.shared.p25, terrainLayers.first?.hasPrefix("p25:") == true {
+            if natural, let first = terrainLayers.first, first.hasPrefix("p25:") {
+                // the ground is NaturalGround's; what stands on it stays
+                terrainLayers = Art.shared.naturalLayers(terrainLayers, at: c)
+                if let r = resource25D { terrainLayers.append(Art.shared.has25D("N-Res-" + r) ? "p25:N-Res-" + r : "p25:Res-" + r) }
+            } else if Art.shared.p25, terrainLayers.first?.hasPrefix("p25:") == true {
                 let own = Art.shared.elevation25D(tile)
                 var shades: [String] = []
                 for (d, edge) in [(HexCoord.dirNW, "NW"), (HexCoord.dirN, "N"), (HexCoord.dirNE, "NE")] {
@@ -758,8 +775,18 @@ final class MapScene: SKScene {
                     guard explored.contains(n), let nt = state.map[n], Art.shared.elevation25D(nt) > own else { continue }
                     shades.append("p25:Shade-" + edge)
                 }
+                // (4 Dec) a land tile's beaches: a band of sand along every edge toward water (Beach-<direction>), the
+                // same on every side; the water tile's Shore- slopes below were half hidden by the land in front of them
+                let beaches = Art.shared.has25D("Beach-0")
+                if beaches, state.rs.terrains[tile.baseTerrain]?.type != .water, tile.baseTerrain != "Mountain" {
+                    for d in 0..<6 {
+                        let dd = HexCoord.directions[d], n = state.map.normalize(HexCoord(c.q + dd.q, c.r + dd.r))
+                        guard explored.contains(n), let nt = state.map[n], state.rs.terrains[nt.baseTerrain]?.type == .water else { continue }
+                        shades.insert("p25:Beach-\(d)", at: 0)
+                    }
+                }
                 // a water tile's beaches: a sand slope toward every land neighbour (Shore-<direction>), under the shadows
-                if state.rs.terrains[tile.baseTerrain]?.type == .water {
+                if !beaches, state.rs.terrains[tile.baseTerrain]?.type == .water {
                     for d in 0..<6 where Art.shared.has25D("Shore-\(d)") {
                         let dd = HexCoord.directions[d], n = state.map.normalize(HexCoord(c.q + dd.q, c.r + dd.r))
                         guard explored.contains(n), let nt = state.map[n], state.rs.terrains[nt.baseTerrain]?.type != .water else { continue }
@@ -796,13 +823,35 @@ final class MapScene: SKScene {
             // 2.5D: a unit standing here fades the tile's buildings, crops and resources, so it reads over them
             let underUnit = Art.shared.p25 && isVisible && state.units(at: c).contains { !$0.def.isAir }
             unitOnTile = underUnit
-            let key = layers.joined(separator: ",") + "|\(underUnit)|\(isVisible)|\(ownerColor)|\(borderSegments(for: tile, state: state, explored: explored))|\(tile.improvementInProgress ?? "")|\(tile.pillaged)|\(tile.roadPillaged)|\(roadBits)|\(resourceIcon == nil ? 0 : tile.resourceAmount)|\(provides)|\(barbCamp)|\(startsHere.joined(separator: ","))"
+            // 2.5D: the edges toward an explored neighbour whose sight differs from ours (bit d for direction d)
+            var fogCut = 0
+            if Art.shared.p25, !natural {
+                for (d, dd) in HexCoord.directions.enumerated() {
+                    let n = state.map.normalize(HexCoord(c.q + dd.q, c.r + dd.r))
+                    if explored.contains(n), visible.contains(n) != isVisible { fogCut |= 1 << d }
+                }
+            }
+            // 2.5D: the northern edges toward a different ground of the same kind (coast and ocean, plains and grassland):
+            // there the neighbour's ground comes in over ours (Blend-), and our ground's margin past the edge left a
+            // straight sliver of it beside the corners - our ground stops at the edge instead
+            var groundCut = 0
+            if Art.shared.p25, !natural {
+                let ownWater = state.rs.terrains[tile.baseTerrain]?.type == .water
+                for d in [HexCoord.dirNE, HexCoord.dirN, HexCoord.dirNW] {
+                    let dd = HexCoord.directions[d], n = state.map.normalize(HexCoord(c.q + dd.q, c.r + dd.r))
+                    guard explored.contains(n), let nt = state.map[n], nt.baseTerrain != tile.baseTerrain, nt.baseTerrain != "Mountain",
+                          tile.baseTerrain != "Mountain", (state.rs.terrains[nt.baseTerrain]?.type == .water) == ownWater else { continue }
+                    groundCut |= 1 << d
+                }
+            }
+            let key = (natural ? "n|" : "") + layers.joined(separator: ",") + "|\(fogCut)|\(groundCut)|\(underUnit)|\(isVisible)|\(ownerColor)|\(borderSegments(for: tile, state: state, explored: explored))|\(tile.improvementInProgress ?? "")|\(tile.pillaged)|\(tile.roadPillaged)|\(roadBits)|\(resourceIcon == nil ? 0 : tile.resourceAmount)|\(provides)|\(barbCamp)|\(startsHere.joined(separator: ","))"
             if tileKeys[c] == key { continue }
             tileKeys[c] = key
             tileNodes[c]?.removeFromParent()
             tileCopies[c]?.forEach { $0.removeFromParent() }
             let node = buildTileNode(tile, layers: layers, visible: isVisible, state: state, explored: explored, roads: roadBits,
-                                     resourceIcon: resourceIcon, provides: provides, barbCamp: barbCamp, startingNations: startsHere)
+                                     resourceIcon: resourceIcon, provides: provides, barbCamp: barbCamp, startingNations: startsHere,
+                                     fogCut: fogCut, groundCut: groundCut)
             tileNodes[c] = node
             tileLayer.addChild(node)
             if wraps {
@@ -837,6 +886,12 @@ final class MapScene: SKScene {
             guard let n = neighbour(i), n.ownerCivId != owner else { continue }
             let before = neighbour(i - 1), after = neighbour(i + 1)
             out[i] = 1 | ((before == nil || before?.ownerCivId == owner) ? 2 : 0) | ((after == nil || after?.ownerCivId == owner) ? 4 : 0)
+            // 2.5D (4 Dec): where our land meets another nation's, one line in our colour centred on the edge; where two
+            // other nations meet, each a thin line in its own colour on its own side (8)
+            if Art.shared.p25, let other = n.ownerCivId {
+                let me = state.playerId
+                if other == me { out[i] = 0 } else if owner != me { out[i] |= 8 }
+            }
         }
         return out
     }
@@ -850,6 +905,8 @@ final class MapScene: SKScene {
         return atan2((a.y + b.y) / 2, (a.x + b.x) / 2) + .pi / 2
     }
     private static func zFor(_ c: HexCoord) -> CGFloat { -c.pixelCenter.y / HexCoord.rowStep }
+    /// 2.5D: the flat ground of every tile is drawn this far under the tiles' standing art (zFor spans only the rows)
+    static let groundBand: CGFloat = -1000
 
     /// Unciv TileLayerTerrain: an unseen tile is tinted Color.WHITE.lerp(fogOfWarColor = CHARCOAL #111111, 0.6), i.e. its
     /// colours times 0.44; blending towards black by 0.56 gives the same product
@@ -867,11 +924,13 @@ final class MapScene: SKScene {
 
     /// 2.5D: where a tile's portraits stand, in one row along the tile's upper left edge, the same on every tile (0 the
     /// resource, 1 the improvement when its portrait is shown) - clear of the unit in the middle and the city banner above
-    static func iconSlot(_ i: Int, dx: CGFloat = 0, dy: CGFloat = 0) -> CGPoint { CGPoint(x: -8 + CGFloat(i) * 7.5 + dx, y: 5.5 + dy) }
+    static func iconSlot(_ i: Int, dx: CGFloat = 0, dy: CGFloat = 0) -> CGPoint { CGPoint(x: -8 + CGFloat(i) * 7.5 + dx * slotScale, y: 5.5 + dy * slotScale) }
+    /// The portraits' size there: smaller on the natural ground, which they would crowd
+    static var slotScale: CGFloat { NaturalGround.isOn ? 0.82 : 1 }
     /// The round dark disc a 2.5D portrait sits in, ringed in white
     static func iconDisc(at p: CGPoint, z: CGFloat) -> SKShapeNode {
-        let d = SKShapeNode(circleOfRadius: 3.3)
-        d.fillColor = UIColor(white: 0.1, alpha: 0.82); d.strokeColor = UIColor(white: 0.95, alpha: 0.85); d.lineWidth = 0.35
+        let d = SKShapeNode(circleOfRadius: 3.3 * slotScale)
+        d.fillColor = UIColor(red: 0.11, green: 0.09, blue: 0.07, alpha: 0.72); d.strokeColor = UIColor(red: 0.85, green: 0.74, blue: 0.5, alpha: NaturalGround.isOn ? 0.4 : 0.6); d.lineWidth = 0.3 * slotScale
         d.position = p; d.zPosition = z
         upright(d)
         return d
@@ -879,6 +938,31 @@ final class MapScene: SKScene {
 
     /// A Tiles25D image (tiles25d.py: 32 x 59 points, the hexagon's centre 21 points above the bottom), its hexagon on the
     /// tile's
+    /// Cuts a 2.5D picture away past some edges of its hexagon: `a_cut` bit d for edge d (between corners d-1 and d),
+    /// `a_size` the sprite's size in points, `a_lift` how far the hexagon's centre lies above the anchor (a water slab's
+    /// lies lower). One shader for all; the fog's tint and alpha still come from the sprite (SKDefaultShading)
+    static let edgeCutShader: SKShader = {
+        var edges = ""
+        for d in 0..<6 {
+            let (a, b) = HexCoord.edgeCorners(d)
+            let ux = b.x - a.x, uy = b.y - a.y, l = hypot(ux, uy)
+            let nx = uy / l, ny = -ux / l   // outward: the corners run anticlockwise
+            let dist = nx * a.x + ny * a.y
+            edges += "    if (mod(floor(a_cut / \(pow(2.0, Double(d)))), 2.0) > 0.5 && dot(p, vec2(\(nx), \(ny))) > \(dist) + 0.12) { c = vec4(0.0); }\n"
+        }
+        let src = """
+        void main() {
+            vec4 c = SKDefaultShading();
+            vec2 p = vec2((v_tex_coord.x - 0.5) * a_size.x, (v_tex_coord.y - \(168.0 / 472.0)) * a_size.y - a_lift);
+        \(edges)    gl_FragColor = c;
+        }
+        """
+        let sh = SKShader(source: src)
+        sh.attributes = [SKAttribute(name: "a_cut", type: .float), SKAttribute(name: "a_size", type: .vectorFloat2),
+                         SKAttribute(name: "a_lift", type: .float)]
+        return sh
+    }()
+
     static func place25DImage(_ s: SKSpriteNode, _ tex: SKTexture) {
         s.size = MapScene.hexImageSize(tex)
         s.anchorPoint = CGPoint(x: 0.5, y: 168.0 / 472.0)
@@ -938,13 +1022,17 @@ final class MapScene: SKScene {
     /// Set by refreshTiles for the tile buildTileNode is about to build: a unit stands on it (2.5D fades what is on it)
     private var unitOnTile = false
     private func buildTileNode(_ tile: Tile, layers: [String], visible: Bool, state: GameState, explored: Set<HexCoord>, roads: Int,
-                               resourceIcon: String?, provides: Bool, barbCamp: Bool, startingNations: [String]) -> SKNode {
+                               resourceIcon: String?, provides: Bool, barbCamp: Bool, startingNations: [String], fogCut: Int = 0, groundCut: Int = 0) -> SKNode {
         let node = SKNode()
         node.position = tile.coord.pixelCenter
         node.zPosition = MapScene.zFor(tile.coord)
         var z: CGFloat = 0
         var blendZ: CGFloat = 0
-        var isBaseLayer = true   // Unciv TileLayerTerrain: taban zemin gorseli ustteki katmanlardan farkli renklenir
+        let natural = NaturalGround.isOn && (layers.isEmpty || layers.first != Art.shared.slabLayer(tile))
+        var isBaseLayer = !natural   // Unciv TileLayerTerrain: taban zemin gorseli ustteki katmanlardan farkli renklenir
+        // 2.5D (4 Dec): the z of the first drawing that stands up from the ground (a forest, a mine, a farm's barn): the
+        // roads and railways lie under it, on the ground, where they ran over rocks, fences and trees
+        var uprightZ: CGFloat? = nil
         let config = Art.shared.tileSetConfig
         // 2.5D: the slab has its height baked in; everything over it stands on its top
         let lift = Art.shared.elevation25D(tile)
@@ -952,7 +1040,7 @@ final class MapScene: SKScene {
             if name.hasPrefix("icon:") {
                 guard let tex = Art.shared.texture(String(name.dropFirst(5)), folder: "ImprovementIcons") else { continue }
                 let icon = SKSpriteNode(texture: tex); icon.size = CGSize(width: 12, height: 12); icon.position = Art.shared.p25 ? MapScene.iconSlot(1) : CGPoint(x: 0, y: -4); icon.zPosition = z; z += 0.01
-                if Art.shared.p25 { icon.size = CGSize(width: 4.6, height: 4.6); node.addChild(MapScene.iconDisc(at: icon.position, z: z - 0.005)) }
+                if Art.shared.p25 { icon.size = CGSize(width: 4.6 * MapScene.slotScale, height: 4.6 * MapScene.slotScale); node.addChild(MapScene.iconDisc(at: icon.position, z: z - 0.005)) }
                 MapScene.upright(icon)
                 if !visible { icon.color = .black; icon.colorBlendFactor = MapScene.fogBlend }
                 icon.name = MapScene.improvementIconName(String(name.dropFirst(5)), cityCenter: tile.isCityCenter, rs: state.rs)
@@ -961,26 +1049,50 @@ final class MapScene: SKScene {
             }
             if name.hasPrefix("resicon:") { continue }   // the resource portrait, drawn over the roads below
             guard let tex = Art.shared.texture(name) else { continue }
+            var cutHere = false
+            let cut = isBaseLayer ? fogCut | groundCut : fogCut
+            // 2.5D (4 Dec): the ground reaches a little past the hexagon over its neighbours; toward a neighbour in or out of
+            // sight where we are not, it stops at the edge, so the fog's dark ends on the edge (and on the border line)
+            if cut != 0, name.hasPrefix("p25:"), isBaseLayer || ["p25:Blend-", "p25:Seam-", "p25:Under-", "p25:Shore-", "p25:Beach-", "p25:Shade-"].contains(where: name.hasPrefix) {
+                cutHere = true
+            }
             let s = SKSpriteNode(texture: tex)
             if name.hasPrefix("City center") { s.name = "cityicon" }   // Unciv layerImprovement.improvementIcon, used by battleAnimation
             let scaleKey = name.split(separator: ":", maxSplits: 1).last.map(String.init) ?? name   // the file name, as takeLastWhile { it != '/' }
-            if name.hasPrefix("p25:") { MapScene.place25DImage(s, tex) }
+            if name.hasPrefix("p25:") {
+                MapScene.place25DImage(s, tex)
+                s.setScale(NaturalGround.artScale(name))
+                if cutHere {
+                    s.shader = MapScene.edgeCutShader
+                    s.setValue(SKAttributeValue(float: Float(cut)), forAttribute: "a_cut")
+                    s.setValue(SKAttributeValue(vectorFloat2: vector_float2(Float(s.size.width), Float(s.size.height))), forAttribute: "a_size")
+                    s.setValue(SKAttributeValue(float: Float(isBaseLayer ? lift : 0)), forAttribute: "a_lift")
+                }
+            }
             else { MapScene.placeHexImage(s, tex, scale: config.tileScales.isEmpty ? config.tileScale : config.tileScales[scaleKey] ?? config.tileScale) }
             if !isBaseLayer { s.position.y += lift }
-            if unitOnTile, name.hasPrefix("p25:Imp-") || name.hasPrefix("p25:Res-") || name.hasPrefix("hd:improvement:") { s.alpha = 0.45 }
-            // 2.5D (20 Oct): a forest, jungle or marsh carrying an improvement drawn faint, so the lumber mill or camp reads
-            // over it instead of two full scenes on one tile
-            else if name.hasPrefix("p25:"), tile.improvement != nil, !tile.isCityCenter,
-                    tile.features.contains(where: { name == "p25:" + $0 || name == "p25:Feat-" + $0 }) { s.alpha = 0.5 }
+            if natural, name.hasPrefix("p25:Res-") || name.hasPrefix("p25:N-Res-") { let o = Art.resourceOffset(tile.coord); s.position.x += o.x; s.position.y += o.y }
+            // (4 Dec) the painted tile art stays solid, as objects in a 3D scene: no see-through building or resource under a
+            // unit (it ghosted as units came near) and no faint forest under an improvement; the unit stands in front of it
+            if unitOnTile, name.hasPrefix("hd:improvement:") { s.alpha = 0.45 }
             // 2.5D: a neighbour's ground over the edge (Blend- / Seam-) lies just over our base, under everything else and
             // under the rivers the row above draws across our top; fog darkens it like the ground, pillaging does not
             if name.hasPrefix("p25:Blend-") || name.hasPrefix("p25:Seam-") || name.hasPrefix("p25:Under-") {
                 blendZ += 0.001
-                s.zPosition = blendZ
+                s.zPosition = blendZ + MapScene.groundBand
                 if !visible { s.color = .black; s.colorBlendFactor = MapScene.fogBlend }
                 node.addChild(s); continue
             }
+            if uprightZ == nil, !isBaseLayer, name.hasPrefix("p25:"),
+               !Map3DPrototype.isFlat(name) || name.hasPrefix("p25:Imp-Pasture") {   // fields (farms, plantations) count as ground: a road runs over them; a pasture's fence stands over it
+                uprightZ = z
+            }
             s.zPosition = z; z += 0.01
+            // 2.5D (4 Dec): the flat ground (the slab's top, a shore's sand, a shade) lies in a band under every tile's
+            // standing art, so the rim of the tile in front no longer covers the foot of a city or a building behind it
+            if Art.shared.p25, name.hasPrefix("p25:"), isBaseLayer || ["p25:Shore-", "p25:Beach-", "p25:Shade-"].contains(where: name.hasPrefix) {
+                s.zPosition += MapScene.groundBand
+            }
             // Unciv TileLayerTerrain.updateTileColor (TileLayerTerrain.kt:235-259): the first image gets baseTerrainColor, the
             // others `color`; Image.color multiplies the texture, which is SpriteKit's colour at blend factor 1
             let tint = MapScene.tileTint(base: isBaseLayer, visible: visible, pillaged: tile.pillaged || tile.roadPillaged,   // Unciv Tile.isPillaged: improvement or road
@@ -1001,7 +1113,7 @@ final class MapScene: SKScene {
                 }
             }
         }
-        for d in tile.riverEdges {
+        for d in tile.riverEdges where !NaturalGround.isOn {   // the natural ground's shader draws the rivers
             let edge = d == HexCoord.dirS ? "Bottom" : d == HexCoord.dirSE ? "BottomRight" : "BottomLeft"
             // 2.5D: a channel along the edge (Tiles25D River-<d>) laid over both tiles it divides: drawn above the southern
             // neighbour's ground (drawn after this tile) and under what stands on it
@@ -1012,6 +1124,25 @@ final class MapScene: SKScene {
                 s.zPosition = d == HexCoord.dirS ? 1.005 : 0.505
                 if !visible { s.color = .black; s.colorBlendFactor = MapScene.fogBlend }
                 node.addChild(s)
+                // (4 Dec) a river end at the sea: its water carried on from the corner across the beaches into the water
+                // (RiverMouth), where it stopped short on the sand. Corner k is shared with neighbours k and k + 1.
+                if lift == 0, let mtex = Art.shared.texture("p25:RiverMouth") {
+                    let (a, b) = HexCoord.edgeCorners(d)
+                    for (corner, other) in [(a, (d + 5) % 6), (b, (d + 1) % 6)] {
+                        let dd = HexCoord.directions[other], n = state.map.normalize(HexCoord(tile.coord.q + dd.q, tile.coord.r + dd.r))
+                        guard let nt = state.map[n], state.rs.terrains[nt.baseTerrain]?.type == .water else { continue }
+                        let o = HexCoord(dd.q, dd.r).pixelCenter, z0 = HexCoord(0, 0).pixelCenter
+                        let dir = CGVector(dx: o.x - z0.x - corner.x, dy: o.y - z0.y - corner.y)
+                        let len = max(0.01, hypot(dir.dx, dir.dy))
+                        let m = SKSpriteNode(texture: mtex)
+                        m.size = mtex.size(); m.anchorPoint = CGPoint(x: 0, y: 0.5)
+                        m.position = CGPoint(x: corner.x - dir.dx / len * 1.2, y: corner.y - dir.dy / len * 1.2)
+                        m.zRotation = atan2(dir.dy, dir.dx)
+                        m.zPosition = 1.006
+                        if !visible { m.color = .black; m.colorBlendFactor = MapScene.fogBlend }
+                        node.addChild(m)
+                    }
+                }
                 continue
             }
             let name = Art.shared.hd ? "hd:river:" + edge : "River-" + edge
@@ -1026,7 +1157,25 @@ final class MapScene: SKScene {
         // Unciv TileLayerFeatures.updateRoadImages: toward every neighbour where both tiles have a road, the tileset's Road
         // (Railroad when both are railroads) image, 10 x 6 world units, starting halfway to the neighbour (0.8 x 25 along
         // the neighbour's world vector) and pointing back at this tile's centre. The neighbour draws the other half.
-        if tile.roads {
+        if tile.roads, natural, Art.shared.has25D("Path-0") {
+            // (the natural ground) one bend from edge to edge where the way passes through (Path-<a><b>, Track-<a><b> for a
+            // railway), else its arms meeting in the middle (Path-<a>)
+            var arms: [(d: Int, rail: Bool)] = []
+            for (i, d) in HexCoord.directions.enumerated() where roads & (1 << i) != 0 {
+                guard let nt = state.map[state.map.normalize(HexCoord(tile.coord.q + d.q, tile.coord.r + d.r))], nt.roads else { continue }
+                arms.append((i, tile.railroad && nt.railroad))
+            }
+            let through = arms.count == 2 && arms[0].rail == arms[1].rail && !tile.isCityCenter
+            let names = through ? [(arms[0].rail ? "Track-" : "Path-") + "\(arms[0].d)\(arms[1].d)"] : arms.sorted { !$0.rail && $1.rail }.map { ($0.rail ? "Track-" : "Path-") + "\($0.d)" }
+            for (k, n) in names.enumerated() {
+                guard let tex = Art.shared.texture("p25:" + n) else { continue }
+                let s = SKSpriteNode(texture: tex)
+                MapScene.place25DImage(s, tex)
+                s.zPosition = -0.01 + CGFloat(k) * 0.0001   // on the ground, under all that stands on the tile: not over a barn's roof
+                if !visible { s.color = .black; s.colorBlendFactor = MapScene.fogBlend }
+                node.addChild(s)
+            }
+        } else if tile.roads {
             for (i, d) in HexCoord.directions.enumerated() {
                 guard roads & (1 << i) != 0 else { continue }   // no road where neither this tile nor the neighbour is visible
                 let n = state.map.normalize(HexCoord(tile.coord.q + d.q, tile.coord.r + d.r))
@@ -1038,7 +1187,7 @@ final class MapScene: SKScene {
                     let s = SKSpriteNode(texture: tex)
                     MapScene.place25DImage(s, tex)
                     s.position.y += lift
-                    s.zPosition = z + 0.005 + CGFloat(i) * 0.0001
+                    s.zPosition = (uprightZ.map { $0 - 0.006 } ?? z) + 0.005 + CGFloat(i) * 0.0001
                     if !visible { s.color = .black; s.colorBlendFactor = MapScene.fogBlend }
                     node.addChild(s)
                     // toward a southern neighbour: the half's last stretch again (Road-/Rail-<d>-end), over the ground
@@ -1077,7 +1226,7 @@ final class MapScene: SKScene {
             MapScene.upright(icon)
             if !visible { icon.alpha = 0.5 }
             if Art.shared.p25 {
-                icon.size = CGSize(width: 4.6, height: 4.6)
+                icon.size = CGSize(width: 4.6 * MapScene.slotScale, height: 4.6 * MapScene.slotScale)
                 let disc = MapScene.iconDisc(at: icon.position, z: z + 0.085); if !visible { disc.alpha = 0.5 }
                 node.addChild(disc)
             }
@@ -1092,7 +1241,7 @@ final class MapScene: SKScene {
             amt.text = "\(tile.resourceAmount)"; amt.fontSize = 4.5; amt.fontColor = .white; amt.verticalAlignmentMode = .center
             amt.position = badge.position; amt.zPosition = z + 0.11
             if !visible { badge.alpha = 0.55; amt.alpha = 0.55 }
-            if Art.shared.p25 { badge.setScale(0.6); amt.setScale(0.6) }
+            if Art.shared.p25 { badge.setScale(0.6 * MapScene.slotScale); amt.setScale(0.6 * MapScene.slotScale) }
             MapScene.upright(badge); MapScene.upright(amt)
             node.addChild(badge); node.addChild(amt)
         }
@@ -1103,7 +1252,7 @@ final class MapScene: SKScene {
             back.position = Art.shared.p25 ? MapScene.iconSlot(0, dx: 2.8, dy: 3.0) : CGPoint(x: -1, y: 8); back.zPosition = z + 0.115
             let gold = SKSpriteNode(texture: star); gold.size = CGSize(width: 4.2, height: 4.2); gold.color = UIColor(red: 1, green: 0.843, blue: 0, alpha: 1); gold.colorBlendFactor = 1   // Color.GOLD
             gold.position = back.position; gold.zPosition = z + 0.116
-            if Art.shared.p25 { back.setScale(0.6); gold.setScale(0.6) }
+            if Art.shared.p25 { back.setScale(0.6 * MapScene.slotScale); gold.setScale(0.6 * MapScene.slotScale) }
             MapScene.upright(back); MapScene.upright(gold)
             node.addChild(back); node.addChild(gold)
         }
@@ -1118,13 +1267,43 @@ final class MapScene: SKScene {
             // two images in its two colours; one colour reads cleaner over the painted map). Drawn at full strength in sight
             // or out of it: no tint over the territory and no fading in the fog
             let outer = UIColor(rgb: nation.outerColor)
-            let size = CGSize(width: HexCoord.imageWidth, height: 15 * HexCoord.imageWidth / 81)
+            let m = OverlayArt.stripMargin, unit = HexCoord.imageWidth / 81
+            let size = CGSize(width: (81 + 2 * m) * unit, height: (15 + m) * unit)
             for (i, seg) in borderSegments(for: tile, state: state, explored: explored).enumerated() where seg != 0 {
-                let edge = SKNode(); edge.zRotation = MapScene.edgeRotation[i]; edge.zPosition = z + 0.19
-                let s = SKSpriteNode(texture: OverlayArt.borderStrip(leftConcave: seg & 2 != 0, rightConcave: seg & 4 != 0))
-                s.size = size; s.anchorPoint = CGPoint(x: 0.5, y: 0)
-                // a hair past the edge, so the bands of two neighbouring nations meet with no gap between them
-                s.position = CGPoint(x: 0, y: -HexCoord.imageHeight / 2 - 0.2)
+                // (4 Dec) over every tile's ground art, not only this tile's: the southern neighbour, drawn later, laid its
+                // ground and its edge blend over this tile's southern strips and broke the line; over the fog hatch (300),
+                // so a line along a tile out of sight is the same colour as the rest of it.
+                // On a water tile the line lies on the lowered water top.
+                let edge = SKNode(); edge.zPosition = Art.shared.p25 ? 310 : z + 0.19
+                let s = SKSpriteNode(texture: OverlayArt.borderStrip(leftConcave: seg & 2 != 0, rightConcave: seg & 4 != 0, half: seg & 8 != 0))
+                // the strip's edge row on the tile's edge (its centred line reaches a little past it)
+                s.size = size; s.anchorPoint = CGPoint(x: 0.5, y: m / (15 + m))
+                if Art.shared.p25 {
+                    // (4 Dec) on the edge's own two corners: the hexagon is a little flattened (slanted edges 13.9 from the
+                    // centre, 16.1 long; flat ones 14 and 16), so the flat edge's strip turned onto a slanted edge lay past
+                    // it - the two halves of a two-nation line overlapped, one thin and one thick
+                    let (a0, b0) = HexCoord.edgeCorners(i)
+                    // (4 Dec) on a water tile, a corner that touches land is at the land top's height (where the land's
+                    // own line and the beach are): lowered with the water, the line ran on past the land's corner and
+                    // crossed the land's line; a corner among water only stays on the water (where the fog's dark ends)
+                    func cornerLift(_ k: Int) -> CGFloat {
+                        guard lift != 0 else { return 0 }
+                        for d in [k, (k + 1) % 6] {
+                            let dd = HexCoord.directions[d], n = state.map.normalize(HexCoord(tile.coord.q + dd.q, tile.coord.r + dd.r))
+                            if let nt = state.map[n], state.rs.terrains[nt.baseTerrain]?.type != .water { return 0 }
+                        }
+                        return lift
+                    }
+                    let a = CGPoint(x: a0.x, y: a0.y + cornerLift((i + 5) % 6)), b = CGPoint(x: b0.x, y: b0.y + cornerLift(i))
+                    let len = hypot(b.x - a.x, b.y - a.y)
+                    edge.position = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+                    edge.zRotation = atan2(b.y - a.y, b.x - a.x)
+                    if (a.x + b.x) * -sin(edge.zRotation) + (a.y + b.y) * cos(edge.zRotation) > 0 { edge.zRotation += .pi }
+                    s.size.width = size.width * len / 16
+                } else {
+                    edge.zRotation = MapScene.edgeRotation[i]
+                    s.position = CGPoint(x: 0, y: -HexCoord.imageHeight / 2)
+                }
                 s.color = outer; s.colorBlendFactor = 1
                 edge.addChild(s)
                 node.addChild(edge)
@@ -1132,11 +1311,23 @@ final class MapScene: SKScene {
         }
         // Unciv TileLayerOverlay.setFog: an explored tile out of sight carries the tileset's CrosshatchHexagon at white
         // alpha 0.2, in the overlay layer over the terrain, borders and unit sprites
-        if !visible {
+        if !visible, !NaturalGround.isOn {   // (the natural ground darkens and cools it without a hexagon's edge)
             let fog = SKSpriteNode(texture: OverlayArt.crosshatchHexagon)
             fog.size = CGSize(width: HexCoord.imageWidth, height: HexCoord.imageHeight); fog.alpha = 0.2
             fog.zPosition = 300
             node.addChild(fog)
+        }
+        // (6 Dec) a natural wonder's name under it, as an option (UserSettings.showPlaceNames); rivers have no names in the rules
+        if UserSettings.showPlaceNames, NaturalGround.isOn, let nw = tile.naturalWonder,
+           // once for a wonder of several tiles: on the one no explored neighbour of it comes before
+           !state.map.neighbors(of: tile.coord).contains(where: { n in explored.contains(n) && state.map[n]?.naturalWonder == nw && (n.r, n.q) > (tile.coord.r, tile.coord.q) }) {
+            for (color, d, zz) in [(UIColor(red: 0.04, green: 0.07, blue: 0.10, alpha: 0.75), CGFloat(0.22), CGFloat(0)), (UIColor(red: 0.98, green: 0.93, blue: 0.80, alpha: 1), CGFloat(0), CGFloat(0.1))] {
+                let l = SKLabelNode(fontNamed: "AvenirNext-DemiBold")
+                l.text = Translations.shared.tr(nw); l.fontSize = 36; l.setScale(0.1); l.fontColor = color; l.alpha = visible ? 1 : 0.6
+                l.verticalAlignmentMode = .center; l.position = CGPoint(x: d, y: -12.2 - d); l.zPosition = 320 + zz
+                MapScene.upright(l)
+                node.addChild(l)
+            }
         }
         // Unciv TileLayerMisc.updateStartingLocationIcon: up to three nation portraits, 20 units at alpha 0.6, the third
         // drawn first at ((n-1)*4, (n-1)*2) from the centre and each next one (-8, -4) further, so the first sits on top;
@@ -1284,6 +1475,7 @@ final class MapScene: SKScene {
         var frame: Int              // CityTable's border: 1 the selected civ's city, 2 at war with it, 0 the dark one
         var capital: Int            // CityTable.addCityText: 0 none, 1 OtherIcons/Capital, 2 NationIcons/CityState tinted
         var religionIcon: TextureRef?
+        var religionIconTinted = true   // Unciv's white symbol takes the inner colour; our painted one stays as drawn
         var civIcon: TextureRef     // CityTable.addCivIcon beside a city that is not the viewer's
         var civIconTinted: Bool     // a city-state's white symbol takes the inner colour; a nation's painted flag stays as drawn
         var strength: String
@@ -1296,7 +1488,7 @@ final class MapScene: SKScene {
         var air: Int                // AirUnitTable over the DefenceTable
         var influence: CGFloat?     // InfluenceTable: the influence, clamped to ±60
         var influenceLevel: Int     // its colour: 0 unforgivable, 1 enemy, 2 afraid, 3 neutral or friend, 4 ally, 5 other
-        var health: CGFloat?        // the health bar of a hurt city we see
+        var health: CGFloat?        // the health bar of a hurt city, in sight or not (Unciv 5.0.4)
         var hiddenMarkers: [Int]    // updateHiddenUnitMarkers: HiddenUnitMarkerPosition ordinals (0 left, 1 centre, 2 right)
         var wasDown: Bool
         var isDown: Bool
@@ -1314,6 +1506,9 @@ final class MapScene: SKScene {
         var coord: HexCoord
         var wrap: CGFloat?
         var stack: Int              // its place among the units drawn on its tile
+        /// 2.5D, a tile holding a civilian and a military unit: -1 the military one (left, a little back), +1 the civilian
+        /// (right, a little in front), so neither covers the other; 0 a unit alone
+        var side: CGFloat = 0
         var texture: TextureRef
         var outer: [Int]
         var inner: [Int]
@@ -1434,7 +1629,7 @@ final class MapScene: SKScene {
         }
         let nameLabel = text(m.name, 18 * fs, inner)
         place(nameLabel, width: nameLabel.frame.width)
-        if let r = m.religionIcon { x += 5 * s; place(icon(r.texture, 20 * s, tint: inner), width: 20 * s) }
+        if let r = m.religionIcon { x += 5 * s; place(icon(r.texture, 20 * s, tint: m.religionIconTinted ? inner : nil), width: 20 * s) }
         x += 10 * s   // padRight(10)
         if let p = m.production {
             let t = text(p.turns, turnsFont, inner); t.verticalAlignmentMode = .bottom
@@ -1570,6 +1765,19 @@ final class MapScene: SKScene {
 
     private static func makeUnitArt(_ m: UnitArtModel) -> [SKNode] { wrapped(makeUnitSprite(m), m.wrap) }
     /// A unit's painted walk cycle in 2.5D (Tiles25D Unit-<name>~walk1...4 and their -outer / -inner masks), if it has one
+    /// (4 Dec) a painted 2.5D unit's size on the map, by its drawing's frame (units25d.py): every drawing is fitted to
+    /// the same height, so a figure stood two-thirds of a tile high, a ship as wide as the tile and a tank or a wagon
+    /// as tall as a man; each kind is brought down to its own size beside the others (a soldier about a third of the
+    /// tile's height, a rider a little taller, a machine about a soldier's height, a ship two-thirds of the tile wide)
+    static func unitScale25D(_ size: CGSize, embarked: Bool) -> CGFloat {
+        let w = size.width, h = size.height
+        if embarked { return 0.55 }                    // a rowboat, under a ship's size
+        if abs(w - h) < 1 { return 0.7 }               // ships (30 x 30)
+        if w > h * 1.1 { return 0.55 }                 // machines, wagons, aircraft (26 x 22, 28 x 22)
+        if w <= h * 0.75 { return h > 25 ? 0.62 : 0.7 } // a man (16 x 22); the giant robot (22 x 30)
+        return h > 30 ? 0.58 : 0.66                    // a rider (24 x 26); an elephant (30 x 32)
+    }
+
     static func walkFrames(_ unitName: String) -> (art: [SKTexture], outer: [SKTexture], inner: [SKTexture])? {
         guard Art.shared.p25 else { return nil }
         let art = (1...4).compactMap { i in Art.shared.has25D("Unit-\(unitName)~walk\(i)") ? Art.shared.texture("p25:Unit-\(unitName)~walk\(i)") : nil }
@@ -1606,17 +1814,23 @@ final class MapScene: SKScene {
             guard let mask else { continue }
             let tinted = SKSpriteNode(texture: mask)
             tinted.size = sprite.size; tinted.anchorPoint = sprite.anchorPoint
-            tinted.color = UIColor(rgb: rgb); tinted.colorBlendFactor = 1; tinted.zPosition = 0.01
+            tinted.color = m.p25 ? OverlayArt.clothTone(UIColor(rgb: rgb)) : UIColor(rgb: rgb); tinted.colorBlendFactor = 1; tinted.zPosition = 0.01
             tinted.name = "mask"   // part of the art, as the shadow: it walks with the unit
             sprite.addChild(tinted)
         }
         let n = CGFloat(m.stack)
         // the low-poly figure is smaller: the next unit on the tile stands closer
         let step: CGFloat = m.p25 ? 0.7 : 1
-        // 2.5D: every unit stands with its feet a little below the tile's centre, on the tile's top
-        let footY: CGFloat = m.p25 ? (m.lowPoly ? -5.5 : -5.0) : -9
-        sprite.position = CGPoint(x: m.coord.pixelCenter.x + n * 6 * step, y: m.coord.pixelCenter.y + footY + n * 3 * step + m.lift)
-        sprite.zPosition = MapScene.zFor(m.coord) + n * 0.1
+        // 2.5D: every unit stands with its feet just below the tile's centre, on the tile's top
+        // (5 Dec) a little below the face centre, so a lone unit sits in the middle of its tile, not on its front edge
+        let footY: CGFloat = m.p25 ? (m.lowPoly ? -3.5 : -3.0) : -9
+        if m.p25 && m.side != 0 {
+            sprite.position = CGPoint(x: m.coord.pixelCenter.x + m.side * 6.5, y: m.coord.pixelCenter.y + footY - m.side * 1.5 + m.lift)
+            sprite.zPosition = MapScene.zFor(m.coord) + (m.side > 0 ? 0.1 : 0)
+        } else {
+            sprite.position = CGPoint(x: m.coord.pixelCenter.x + n * 6 * step, y: m.coord.pixelCenter.y + footY + n * 3 * step + m.lift)
+            sprite.zPosition = MapScene.zFor(m.coord) + n * 0.1
+        }
         // Civ colour flag
         let flag = SKShapeNode(circleOfRadius: m.flagOnly ? 8.5 : 3.2)
         flag.fillColor = UIColor(rgb: m.outer); flag.strokeColor = UIColor(rgb: m.inner); flag.lineWidth = m.flagOnly ? 1 : 0.6
@@ -1659,18 +1873,31 @@ final class MapScene: SKScene {
             let disc = SKShapeNode(circleOfRadius: 4); disc.fillColor = UIColor(white: 0.13, alpha: 0.9); disc.strokeColor = .white; disc.lineWidth = 0.4
             disc.position = CGPoint(x: 11, y: 22.5); sprite.addChild(disc)
             let icon = SKSpriteNode(texture: tex); icon.size = CGSize(width: 6, height: 6); disc.addChild(icon)
+            if m.lowPoly {
+                // beside the small painted figure's head: up there it stood over the next tile and seemed to be that one's
+                disc.setScale(0.62); disc.strokeColor = UIColor(red: 0.85, green: 0.74, blue: 0.5, alpha: 0.7)
+                disc.position = CGPoint(x: sprite.size.width * 0.32 + 1.6, y: sprite.size.height * 0.86)
+            }
         } else if let e = m.badgeEmoji {
             let f = SKLabelNode(text: e); f.fontSize = 6; f.position = CGPoint(x: 11, y: 20); sprite.addChild(f)
         }
         if m.enemy {
             // Unciv UnitIconGroup.highlightRed: the flag's selection shape behind it turns red (`flagSelection.color =
             // colorFromRGB(230, 0, 0)`) - a red glow where the selected unit's is white, not a ring round it
-            let red = SKShapeNode(circleOfRadius: m.flagOnly ? 10 : m.lowPoly ? 5.5 : m.p25 ? 12 : m.hd ? 11.5 : 5)
-            if m.p25 && !m.flagOnly { red.yScale = 0.5 }
-            // (Unciv 4X's own look, 20 Oct: a red ring with a faint fill, where it was a solid red disc)
-            red.fillColor = UIColor(red: 0.85, green: 0.15, blue: 0.15, alpha: 0.18); red.strokeColor = UIColor(red: 0.92, green: 0.2, blue: 0.2, alpha: 0.95); red.lineWidth = 0.9
-            red.position = flag.position; red.zPosition = m.hd ? -0.3 : flag.zPosition - 0.01   // behind the medallion
-            sprite.addChild(red)
+            if m.p25 && !m.flagOnly {
+                // 2.5D (4 Dec): a soft red glow on the ground round the figure's feet, where it was a hard red ring
+                let red = SKSpriteNode(texture: OverlayArt.softLight)
+                red.size = CGSize(width: 15, height: 7.5); red.color = UIColor(red: 0.95, green: 0.12, blue: 0.1, alpha: 1); red.colorBlendFactor = 1
+                red.alpha = 0.55
+                red.position = flag.position; red.zPosition = -0.42
+                sprite.addChild(red)
+            } else {
+                let red = SKShapeNode(circleOfRadius: m.flagOnly ? 10 : m.lowPoly ? 5.5 : m.hd ? 11.5 : 5)
+                // (Unciv 4X's own look, 20 Oct: a red ring with a faint fill, where it was a solid red disc)
+                red.fillColor = UIColor(red: 0.85, green: 0.15, blue: 0.15, alpha: 0.18); red.strokeColor = UIColor(red: 0.92, green: 0.2, blue: 0.2, alpha: 0.95); red.lineWidth = 0.9
+                red.position = flag.position; red.zPosition = m.hd ? -0.3 : flag.zPosition - 0.01   // behind the medallion
+                sprite.addChild(red)
+            }
         }
         if let air = m.air {
             if let tex = Art.shared.texture("Aircraft", folder: "OtherIcons") {   // our OtherIcons/Aircraft art, then the count
@@ -1683,9 +1910,18 @@ final class MapScene: SKScene {
         if m.selected {
             // Unciv UnitIconGroup.selectUnit: the flag's selection glow (1, 1, 0.9) behind the flag - 0.8 alpha, or
             // with continuous rendering fading to 0 over 1s and back over 1s, forever. The unit itself stays still.
-            let glow = SKShapeNode(circleOfRadius: m.flagOnly ? 10 : m.lowPoly ? 5.5 : m.p25 ? 12 : m.hd ? 11.5 : 5)
-            if m.p25 && !m.flagOnly { glow.yScale = 0.5 }
-            glow.fillColor = UIColor(red: 1, green: 1, blue: 0.9, alpha: 1); glow.strokeColor = .clear
+            let glow: SKNode
+            if m.p25 && !m.flagOnly {
+                // 2.5D (4 Dec): a soft warm light on the ground round the feet, where it was a flat white disc
+                let g = SKSpriteNode(texture: OverlayArt.softLight)
+                g.size = CGSize(width: 17, height: 8.5); g.color = UIColor(red: 1, green: 0.95, blue: 0.75, alpha: 1); g.colorBlendFactor = 1
+                g.blendMode = .add
+                glow = g
+            } else {
+                let g = SKShapeNode(circleOfRadius: m.flagOnly ? 10 : m.lowPoly ? 5.5 : m.hd ? 11.5 : 5)
+                g.fillColor = UIColor(red: 1, green: 1, blue: 0.9, alpha: 1); g.strokeColor = .clear
+                glow = g
+            }
             glow.position = flag.position; glow.zPosition = m.hd ? -0.3 : flag.zPosition - 0.01   // behind the medallion
             sprite.addChild(glow)
             if m.glowing {
@@ -1702,11 +1938,19 @@ final class MapScene: SKScene {
         if m.p25 && !m.walking && !m.flagOnly {
             // a flat ring in the nation's colour on the ground under the unit, over a soft dark disc: the unit stands out
             // from the buildings and crops of its tile, and whose it is reads at a glance
+            // (4 Dec: a soft painted-style contact shadow and a thin ring, where it was a dark disc with a thick ring)
             let ringW: CGFloat = 8.5
-            let ring = SKShapeNode(ellipseOf: CGSize(width: m.lowPoly ? ringW : ringW / max(0.01, m.scale), height: (m.lowPoly ? ringW : ringW / max(0.01, m.scale)) * 0.5))
-            ring.fillColor = UIColor(white: 0, alpha: 0.32)
-            ring.strokeColor = UIColor(rgb: m.outer); ring.lineWidth = m.lowPoly ? 1.1 : 1.1 / max(0.01, m.scale)
-            ring.position = CGPoint(x: 0, y: m.lowPoly ? 1.9 : 1.9 / max(0.01, m.scale)); ring.zPosition = -0.4
+            // (4 Dec) with the painted figure's own size (it was set for the old 0.95), so a smaller unit has a smaller ring
+            let k: CGFloat = m.lowPoly ? m.scale / 0.95 : 1 / max(0.01, m.scale)
+            let shade = SKSpriteNode(texture: OverlayArt.softShadow)
+            shade.size = CGSize(width: ringW * 1.25 * k, height: ringW * 0.55 * k)
+            shade.position = CGPoint(x: 0.6 * k, y: 1.7 * k); shade.zPosition = -0.45
+            shade.name = "groundshadow"
+            sprite.addChild(shade)
+            let ring = SKShapeNode(ellipseOf: CGSize(width: ringW * k, height: ringW * 0.5 * k))
+            ring.fillColor = .clear
+            ring.strokeColor = UIColor(rgb: m.outer).withAlphaComponent(0.85); ring.lineWidth = 0.6 * k
+            ring.position = CGPoint(x: 0, y: 1.9 * k); ring.zPosition = -0.4
             ring.name = "groundring"
             ring.alpha = m.flagAlpha   // out of movement: the ring half faded, the figure solid
             sprite.addChild(ring)
@@ -1749,7 +1993,7 @@ final class MapScene: SKScene {
             var civIcon: SKTexture? = nil, civIconTinted = false
             if city.civId != viewerId, let owner = state.civ(city.civId) {
                 let isMajor = !owner.isCityState
-                civIconTinted = !isMajor
+                civIconTinted = !isMajor && !(owner.cityStateType.map { Art.shared.isPainted($0, folder: "CityStateIcons") } ?? false)
                 civIcon = isMajor ? Art.shared.texture(nation.name, folder: "NationIcons")
                     : owner.cityStateType.flatMap { Art.shared.texture($0, folder: "CityStateIcons") }
             }
@@ -1807,10 +2051,11 @@ final class MapScene: SKScene {
             if city.razing { st("Fire", "OtherIcons") }
             if city.civId == viewerId, city.isCelebrating { st("WLTKD", "OtherIcons") }
             // CityTable.addCityText: ReligionIcons/<religion.getIconName()> - a pantheon's is "Pantheon"
-            var religionIcon: TextureRef? = nil
+            var religionIcon: TextureRef? = nil, religionIconTinted = true
             if let r = state.majorityReligion(of: city) {
                 let founded = state.civs.contains { $0.religionName == r }
                 religionIcon = TextureRef(texture: Art.shared.texture(founded ? r : "Pantheon", folder: "ReligionIcons"))
+                religionIconTinted = !Art.shared.isPainted(founded ? r : "Pantheon", folder: "ReligionIcons")
             }
             // Unciv CityButton: the AirUnitTable only for a city we see, counting the air units we see
             let air = visible.contains(city.coord) ? airInCity[city.coord] ?? 0 : 0
@@ -1863,7 +2108,7 @@ final class MapScene: SKScene {
                 pop: city.population, name: L(city.name),   // Unciv CityTable: city.name.toLabel() - translated
                 labelColor: nation.innerColor ?? [255, 255, 255], fill: nation.outerColor,
                 frame: city.civId == selectedId ? 1 : atWarWithUs ? 2 : 0,
-                capital: capital, religionIcon: religionIcon,
+                capital: capital, religionIcon: religionIcon, religionIconTinted: religionIconTinted,
                 civIcon: TextureRef(texture: civIcon), civIconTinted: civIconTinted,
                 strength: "⚔\(Int(state.cityStrength(city).rounded()))",
                 strengthFrame: city.civId == viewerId ? 1 : state.areAtWar(viewerId, city.civId) ? 2 : 0,
@@ -1871,7 +2116,9 @@ final class MapScene: SKScene {
                 constructionIcon: TextureRef(texture: constructionIcon), constructionPortrait: constructionPortrait,
                 statusIcons: status, air: air,
                 influence: influence, influenceLevel: influenceLevel,
-                health: city.health < maxHP && visible.contains(city.coord) ? CGFloat(city.health) / CGFloat(maxHP) : nil,
+                // Unciv 5.0.4 (747df99b1): `if (foreignCityView.getHealth() < foreignCityView.getMaxHealth())` - "as in Civ V, a
+                // known city shows its damage whether or not it is in sight" (5.0.1: `isCityViewable &&`)
+                health: city.health < maxHP ? CGFloat(city.health) / CGFloat(maxHP) : nil,
                 hiddenMarkers: markers,
                 wasDown: wasDown, isDown: isDown)))
         }
@@ -1880,6 +2127,13 @@ final class MapScene: SKScene {
 
         // Units
         var perTile: [HexCoord: Int] = [:]
+        // the tiles where a civilian and a military unit stand together (Unciv's two slots of a tile)
+        var kinds: [HexCoord: (civ: Int, mil: Int)] = [:]
+        for u in shown where visible.contains(u.coord) && !u.def.isAir {
+            var k = kinds[u.coord] ?? (0, 0)
+            if u.isCivilian { k.civ += 1 } else { k.mil += 1 }
+            kinds[u.coord] = k
+        }
         var arts: [(id: Int, model: UnitArtModel)] = []
         // Unciv UnitIconGroup.getActionImage starts with `unitView.tryGetMapUnitView() ?: return null`, and
         // ForeignMapUnitView.tryGetMapUnitView is null when `unit.civ != viewer && !viewer.isSpectator()`: a foreign
@@ -1899,10 +2153,12 @@ final class MapScene: SKScene {
             let modUnit = Art.shared.activeUnitSet != Art.defaultSet || Art.shared.modHas(artName, in: "Units")
             // Unciv's "None" unit set: no art, the flag alone (with the unit's UnitIcons image)
             let flagOnly = Art.shared.activeUnitSet == nil
-            let lowPoly = !flagOnly && Art.shared.p25 && !modUnit && !embarked && Art.shared.has25D("Unit-" + unit.name)
+            // (4 Dec) an embarked unit has its painted boat too (Tiles25D Unit-EmbarkedUnit-<kind>), as Unciv's EmbarkedUnit art
+            let p25Name = embarked ? artName : unit.name
+            let lowPoly = !flagOnly && Art.shared.p25 && !modUnit && Art.shared.has25D("Unit-" + p25Name)
             let useHD = !flagOnly && Art.shared.hd && !(Art.shared.p25 && modUnit)
             let flagIcon = flagOnly ? Art.shared.texture(unit.name, folder: "UnitIcons") ?? Art.shared.texture("CivilianLandUnit", folder: "Units") : nil
-            guard let tex = flagOnly ? flagIcon : lowPoly ? Art.shared.texture("p25:Unit-" + unit.name) : useHD ? Art.shared.texture(hdKey, folder: "Units") : Art.shared.unitTexture(artName) else { continue }
+            guard let tex = flagOnly ? flagIcon : lowPoly ? Art.shared.texture("p25:Unit-" + p25Name) : useHD ? Art.shared.texture(hdKey, folder: "Units") : Art.shared.unitTexture(artName) else { continue }
             let n = perTile[unit.coord, default: 0]; perTile[unit.coord] = n + 1
             tex.filteringMode = .linear
             var flagAlpha = CGFloat(UserSettings.unitIconOpacity)   // Unciv "Unit icon opacity"
@@ -1946,14 +2202,15 @@ final class MapScene: SKScene {
                                      enemy: unit.civId != viewerId && state.areAtWar(viewerId, unit.civId), air: carried,
                                      selected: selected, glowing: selected && UserSettings.continuousRendering, walking: false)
             model.flagOnly = flagOnly
+            if let k = kinds[unit.coord], k.civ == 1, k.mil == 1 { model.side = unit.isCivilian ? 1 : -1 }
             if Art.shared.p25, let t = state.map[unit.coord] {
                 model.p25 = true
                 model.lift = Art.shared.elevation25D(t)
                 if lowPoly {
                     model.lowPoly = true
-                    model.outerMask = TextureRef(texture: Art.shared.texture("p25:Unit-\(unit.name)-outer"))
-                    model.innerMask = TextureRef(texture: Art.shared.texture("p25:Unit-\(unit.name)-inner"))
-                    model.scale = 0.95   // (20 Oct: from 0.68 - the figures read too small on a phone)
+                    model.outerMask = TextureRef(texture: Art.shared.texture("p25:Unit-\(p25Name)-outer"))
+                    model.innerMask = TextureRef(texture: Art.shared.texture("p25:Unit-\(p25Name)-inner"))
+                    model.scale = MapScene.unitScale25D(tex.size(), embarked: embarked)
                 } else if useHD {
                     model.scale = 0.64   // the sharp figure at the low-poly one's size (20 Oct: from 0.46)
                 }
@@ -1968,12 +2225,12 @@ final class MapScene: SKScene {
                     let dy = ghost.position.y - unit.coord.pixelCenter.y
                     let dx = ghost.position.x - unit.coord.pixelCenter.x
                     ghost.removeAllActions()
-                    for child in ghost.children where child.name != "shadow" && child.name != "mask" && child.name != "groundring" { child.removeFromParent() }
+                    for child in ghost.children where child.name != "shadow" && child.name != "mask" && child.name != "groundring" && child.name != "groundshadow" { child.removeFromParent() }
                     ghost.position = CGPoint(x: anim.from.pixelCenter.x + dx, y: anim.from.pixelCenter.y + dy)
                     ghost.zPosition = 10   // fxLayer sits above the units
                     // 2.5D: a unit with painted walk frames (Tiles25D Unit-<name>~walk1...4, their masks with them) steps
                     // through them on the way, a little slower per tile so a stride shows
-                    let walk = MapScene.walkFrames(unit.name)
+                    let walk = embarked ? nil : MapScene.walkFrames(unit.name)
                     // every painted 2.5D unit keeps the stride's rhythm on the way; one with walk frames steps through them too
                     if walk != nil || model.lowPoly {
                         let frameTime = 0.13, period = frameTime * 4
@@ -2086,7 +2343,7 @@ final class MapScene: SKScene {
         // had hidden every layer (TileLayerOverlay.kt:41-46, :122-124; TileLayer.kt:28-33), so an unknown tile shows it too.
         if let t = ctrl.infoTile, !isMapEditor {
             // (Unciv 4X's own look, 20 Oct: a thin gold edge, where Unciv draws its white highlight at 0.3)
-            addWrapped(highlightOverlay(at: t, color: UIColor(Theme.gold), alpha: 0.75), to: overlayLayer)
+            addWrapped(highlightOverlay(at: t, color: NaturalGround.isOn ? UIColor(red: 1, green: 0.85, blue: 0.42, alpha: 1) : UIColor(Theme.gold), alpha: 0.75), to: overlayLayer)
         }
         // Unciv MapEditorScreen.highlightTile: TileLayerOverlay.showHighlight(color), alpha 0.3, for each highlighted tile
         if isMapEditor {
@@ -2099,33 +2356,17 @@ final class MapScene: SKScene {
             // move to, a red cross anywhere else - while the state may change
             if let t = ctrl.spyOverlayTile, ctrl.isMyTurn, !state.player.isSpectator {
                 let button = SKNode(); button.position = t.pixelCenter; button.zPosition = 5
-                let disc = SKShapeNode(circleOfRadius: 11); disc.fillColor = .white; disc.strokeColor = .clear
-                button.addChild(disc)
                 let canMove = ctrl.spyOverlayCity(t) != nil
-                if let tex = canMove ? Art.shared.texture("Movement", folder: "StatIcons") : Art.shared.texture("Close", folder: "OtherIcons") {
-                    let icon = SKSpriteNode(texture: tex); icon.size = CGSize(width: 11, height: 11)
-                    icon.color = canMove ? UIColor(white: 0.13, alpha: 1) : .red; icon.colorBlendFactor = 1
-                    button.addChild(icon)
-                }
-                // Unciv 4.22.11 (29cf76a34): over a city it may move to, a small charcoal circle with the spy icon at the
-                // button's top-left (smallerCircleSizes 25 of buttonSize 60, 2 in from the corner)
-                if canMove {
-                    let d: CGFloat = 22 * 25 / 60, inset: CGFloat = 22 * 2 / 60
-                    let badge = SKShapeNode(circleOfRadius: d / 2); badge.fillColor = UIColor(white: 0.13, alpha: 1); badge.strokeColor = .clear
-                    badge.position = CGPoint(x: -11 + inset + d / 2, y: 11 - inset - d / 2); badge.zPosition = 1
-                    if let tex = Art.shared.texture("Spy_White", folder: "OtherIcons") {
-                        let spyIcon = SKSpriteNode(texture: tex); spyIcon.size = CGSize(width: d * 0.75, height: d * 0.75)
-                        badge.addChild(spyIcon)
-                    }
-                    button.addChild(badge)
-                }
+                button.addChild(canMove ? OverlayArt.medallionNode("Movement", folder: "StatIcons") : OverlayArt.medallionNode("Close", folder: "OtherIcons"))
+                // Unciv 4.22.11 (29cf76a34): over a city it may move to, the spy icon at the button's top-left
+                if canMove { MapScene.addCornerMedallion(button, "Spy_White", "OtherIcons") }
                 addOverlayButton(button, over: t)
             }
         }
         // Unciv ConnectRoadOverlayButtonData: an actor of its own above the tapped tile, with the icon of the worker that raised
         // it - it stays when the tap selected another of our units there (unitActionOverlays outlive the selection change)
         if let ro = ctrl.roadOverlay, let worker = state.unit(ro.unitId), state.rs.improvements["Road"] != nil {
-            addOverlayButton(overlayActionButton(at: ro.tile, icon: Art.shared.texture("Road", folder: "ImprovementIcons"), unit: worker, tinted: false), over: ro.tile)
+            addOverlayButton(overlayActionButton(at: ro.tile, "Road", "ImprovementIcons", unit: worker), over: ro.tile)
         }
         // Selection + reachable/attackable overlays
         if let sel = ctrl.selectedUnitId, let unit = state.unit(sel) {
@@ -2138,7 +2379,7 @@ final class MapScene: SKScene {
                 for c in state.distanceToTiles(unit).keys where state.canUnitSwapTo(unit, c) {   // Unciv getUnitSwappableTiles: reachable this turn
                     addWrapped(highlightOverlay(at: c, color: purple, alpha: UserSettings.singleTapMove ? 0.7 : 0.3), to: overlayLayer)
                 }
-                if let t = ctrl.swapOverlayTile { addOverlayButton(overlayActionButton(at: t, icon: Art.shared.texture("Swap", folder: "OtherIcons"), unit: unit), over: t) }
+                if let t = ctrl.swapOverlayTile { addOverlayButton(overlayActionButton(at: t, "Swap", "UnitActionIcons", unit: unit), over: t) }
             } else if ctrl.connectRoadMode {
                 if state.rs.improvements["Road"] != nil {   // Unciv: rulesetHasRoadImprovement
                     for c in state.map.tiles.map(\.coord) where state.isValidRoadPathTile(c, civId: unit.civId) { addWrapped(highlightOverlay(at: c, color: .red, alpha: 0.3), to: overlayLayer) }
@@ -2195,6 +2436,9 @@ final class MapScene: SKScene {
                             addWrapped(n, to: overlayLayer)
                         }
                     }
+                } else if NaturalGround.isOn {
+                    // the tiles it can reach as one lit field with a dashed rim, not a mark on each
+                    addReach(ctrl.reachable, from: unit.coord, color: moveColor, state)
                 } else {
                     // Unciv layerMisc.overlayTerrain(moveTileOverlayColor, 0.4f) washes the painted tile out; Unciv 4X's own
                     // look (20 Oct): a faint tint and a small soft dot at the tile's centre
@@ -2211,7 +2455,8 @@ final class MapScene: SKScene {
                 // selected unit's (WorldMapTileUpdater.kt:38-41, 163-167): a route planned by another unit is not drawn
                 if let pm = ctrl.pendingMove, pm.unitId == unit.id {
                     let sky = UIColor(red: 135/255, green: 206/255, blue: 235/255, alpha: 1)
-                    for c in pm.path + ctrl.pendingMoveOthers.flatMap(\.path) { addWrapped(highlightOverlay(at: c, color: sky, alpha: 0.8), to: overlayLayer) }
+                    for c in pm.path + ctrl.pendingMoveOthers.flatMap(\.path) where !(NaturalGround.isOn && c == ctrl.infoTile) {   // (the chosen tile keeps its gold)
+                        addWrapped(highlightOverlay(at: c, color: sky, alpha: 0.8), to: overlayLayer) }
                 }
                 // Unciv WorldMapTileUpdater: suggested city locations for units that can found cities (best three explored sites).
                 // `unitView.hasUnique(UniqueType.FoundCity)`: the unit's own uniques, promotions and conditionals included
@@ -2338,49 +2583,65 @@ final class MapScene: SKScene {
         // Unciv MoveHereOverlayButtonData: half transparent when no unit on it can move any further.
         let movers = [pm.unitId] + ctrl.pendingMoveOthers.map(\.unitId)
         if !movers.contains(where: { (ctrl.state.unit($0)?.movementLeft ?? 0) > 0 }) { button.alpha = 0.5 }
-        // (Unciv 4X's own look, 20 Oct: a dark disc in a thin gold ring with the gold step symbol, the turns in a small
-        // gold pill under it, where Unciv draws a white disc)
-        MapScene.themedOverlayDisc(button, symbol: "figure.walk")
-        let badge = SKShapeNode(rectOf: CGSize(width: 11, height: 6.5), cornerRadius: 3.25)
-        badge.fillColor = UIColor(Theme.gold); badge.strokeColor = .clear; badge.position = CGPoint(x: 0, y: -10.5)
-        let n = SKLabelNode(fontNamed: "AvenirNext-Bold"); n.text = "\(pm.turns)"; n.fontSize = 5.5; n.fontColor = UIColor(Theme.panelDark); n.verticalAlignmentMode = .center; badge.addChild(n)
-        button.addChild(badge)
+        // (Unciv 4X's own look: a medallion with the painted boot, the turns on a gold coin at its lower right, where
+        // Unciv draws a white disc)
+        button.addChild(OverlayArt.medallionNode("Movement", folder: "StatIcons"))
+        let coin = SKShapeNode(circleOfRadius: 3.7); coin.position = CGPoint(x: 7, y: -5.6); coin.zPosition = 0.2
+        coin.fillColor = UIColor(red: 0.96, green: 0.8, blue: 0.42, alpha: 1); coin.strokeColor = UIColor(red: 0.3, green: 0.2, blue: 0.07, alpha: 1); coin.lineWidth = 0.5
+        let n = SKLabelNode(fontNamed: "AvenirNext-Bold"); n.text = "\(pm.turns)"; n.fontSize = pm.turns > 9 ? 4.4 : 5.6; n.fontColor = UIColor(red: 0.16, green: 0.1, blue: 0.03, alpha: 1)
+        n.verticalAlignmentMode = .center; n.zPosition = 0.1; coin.addChild(n)
+        button.addChild(coin)
         // Unciv MoveHereOverlayButtonData: the icon of the unit the button would move, so a badge
         // belonging to a unit other than the selected one can still be told apart.
         if movers.count > 1, let mover = ctrl.state.unit(pm.unitId), let nation = ctrl.state.civ(mover.civId)?.nationDef {
             // with several units: their number in the civ's inner colour on its outer colour
-            let disc = SKShapeNode(circleOfRadius: 5.5)
+            let disc = SKShapeNode(circleOfRadius: 4.2)
             disc.fillColor = UIColor(rgb: nation.outerColor); disc.strokeColor = UIColor(Theme.gold); disc.lineWidth = 0.6
-            disc.position = CGPoint(x: -8, y: 7)
-            let n = SKLabelNode(fontNamed: "AvenirNext-Bold"); n.text = Translations.shared.numberTr(movers.count); n.fontSize = 6; n.verticalAlignmentMode = .center
-            n.fontColor = UIColor(rgb: nation.innerColor ?? [255, 255, 255])
+            disc.position = CGPoint(x: -6.8, y: 6); disc.zPosition = 0.2
+            let n = SKLabelNode(fontNamed: "AvenirNext-Bold"); n.text = Translations.shared.numberTr(movers.count); n.fontSize = 5.6; n.verticalAlignmentMode = .center
+            n.fontColor = UIColor(rgb: nation.innerColor ?? [255, 255, 255]); n.zPosition = 0.1
             disc.addChild(n); button.addChild(disc)
-        } else if let mover = ctrl.state.unit(pm.unitId), let tex = Art.shared.texture(mover.name, folder: "UnitIcons") {
-            let disc = SKShapeNode(circleOfRadius: 5.5)
-            disc.fillColor = UIColor(Theme.panelDark); disc.strokeColor = UIColor(Theme.gold); disc.lineWidth = 0.6
-            disc.position = CGPoint(x: -8, y: 7)
-            let icon = SKSpriteNode(texture: tex); icon.size = CGSize(width: 8, height: 8)
-            icon.color = .white; icon.colorBlendFactor = 1
-            disc.addChild(icon); button.addChild(disc)
+        } else if let mover = ctrl.state.unit(pm.unitId) { MapScene.addCornerMedallion(button, mover.name, "UnitIcons") }
+        if NaturalGround.isOn {   // the tile it goes to is lit, with a small ring where the button's tip stands
+            let gold = UIColor(red: 1, green: 0.83, blue: 0.36, alpha: 1)
+            addWrapped(hexOverlay(at: pm.tile, color: gold, alpha: 0.3), to: overlayLayer)
+            let spot = SKShapeNode(circleOfRadius: 2.6); spot.position = pm.tile.pixelCenter; spot.zPosition = 3
+            spot.fillColor = UIColor(white: 0, alpha: 0.22); spot.strokeColor = gold; spot.lineWidth = 0.7
+            addWrapped(spot, to: overlayLayer)
         }
         addOverlayButton(button, over: pm.tile)
     }
 
-    /// The map's round overlay buttons in Unciv 4X's own look (20 Oct): a dark disc in a thin gold ring, a soft shadow
-    /// under it and a gold SF symbol in it
-    static func themedOverlayDisc(_ button: SKNode, symbol: String) {
-        let shade = SKShapeNode(circleOfRadius: 11); shade.fillColor = UIColor(white: 0, alpha: 0.35); shade.strokeColor = .clear
-        shade.position = CGPoint(x: 0.6, y: -1.2)
-        let disc = SKShapeNode(circleOfRadius: 10); disc.fillColor = UIColor(Theme.panelDark).withAlphaComponent(0.94)
-        disc.strokeColor = UIColor(Theme.gold); disc.lineWidth = 0.9
-        button.addChild(shade); button.addChild(disc)
-        if let img = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 40, weight: .semibold))?
-            .withTintColor(UIColor(Theme.gold), renderingMode: .alwaysOriginal) {
-            let icon = SKSpriteNode(texture: SKTexture(image: img))
-            let k = 11 / max(img.size.width, img.size.height)
-            icon.size = CGSize(width: img.size.width * k, height: img.size.height * k)
-            button.addChild(icon)
+    /// The small medallion at a round button's upper left: whose button it is
+    private static func addCornerMedallion(_ button: SKNode, _ name: String, _ folder: String) {
+        guard Art.shared.rawImage(name, folder: folder) != nil else { return }
+        let m = OverlayArt.medallionNode(name, folder: folder, pointer: false, scale: 0.52)
+        m.position = CGPoint(x: -7, y: 6); m.zPosition = 0.2
+        button.addChild(m)
+    }
+
+    /// The tiles a unit can reach on the natural ground: a light over them all and one dashed rim round them
+    private func addReach(_ tiles: Set<HexCoord>, from: HexCoord, color: UIColor, _ state: GameState) {
+        guard !tiles.isEmpty else { return }
+        let inside = tiles.union([from]), fill = CGMutablePath(), rim = CGMutablePath()
+        for c in inside {
+            let p = c.pixelCenter
+            if c != from { fill.addLines(between: HexCoord.corners.map { CGPoint(x: p.x + $0.x, y: p.y + $0.y) }); fill.closeSubpath() }
+            for d in 0..<6 where !inside.contains(state.map.normalize(c.neighbor(d))) {
+                let (a, b) = HexCoord.edgeCorners(d), k: CGFloat = 0.97
+                for i in 0..<3 {   // three short dashes an edge, the same from corner to corner
+                    for (e, t) in [(0, 0.2), (1, 0.8)] as [(Int, CGFloat)] {
+                        let f = (CGFloat(i) + t) / 3, q = CGPoint(x: p.x + (a.x + (b.x - a.x) * f) * k, y: p.y + (a.y + (b.y - a.y) * f) * k)
+                        if e == 0 { rim.move(to: q) } else { rim.addLine(to: q) }
+                    }
+                }
+            }
         }
+        let light = SKShapeNode(path: fill); light.fillColor = color; light.strokeColor = .clear; light.lineWidth = 0; light.alpha = 0.15
+        addWrapped(light, to: overlayLayer)
+        let dots = SKShapeNode(path: rim); dots.zPosition = 1; dots.fillColor = .clear; dots.lineCap = .round; dots.lineWidth = 0.7
+        dots.strokeColor = color == .white ? UIColor(red: 1, green: 0.95, blue: 0.74, alpha: 0.95) : color
+        addWrapped(dots, to: overlayLayer)
     }
 
     /// Unciv MoveHereOverlayButtonData with isParadrop: the round button carries the Paradrop action portrait instead of
@@ -2392,15 +2653,8 @@ final class MapScene: SKScene {
         let button = SKNode(); button.position = t.pixelCenter; button.zPosition = 5
         if mover.movementLeft <= 0 { button.alpha = 0.5 }
         // the Paradrop action's own symbol (UnitActionsTable), as the portrait, in the move button's look
-        MapScene.themedOverlayDisc(button, symbol: "arrow.down.to.line")
-        if let tex = Art.shared.texture(mover.name, folder: "UnitIcons") {
-            let disc = SKShapeNode(circleOfRadius: 5.5)
-            disc.fillColor = UIColor(Theme.panelDark); disc.strokeColor = UIColor(Theme.gold); disc.lineWidth = 0.6
-            disc.position = CGPoint(x: -8, y: 7)
-            let icon = SKSpriteNode(texture: tex); icon.size = CGSize(width: 8, height: 8)
-            icon.color = .white; icon.colorBlendFactor = 1
-            disc.addChild(icon); button.addChild(disc)
-        }
+        button.addChild(OverlayArt.medallionNode("Paradrop", folder: "UnitActionIcons"))
+        MapScene.addCornerMedallion(button, mover.name, "UnitIcons")
         addOverlayButton(button, over: t)
     }
 
@@ -2412,19 +2666,27 @@ final class MapScene: SKScene {
     private func addOverlayButton(_ button: SKNode, over t: HexCoord) {
         overlayButtonTiles.insert(t)
         let icons = overlayRow.map { $0.tile == t ? $0.units.count : 0 } ?? 0
-        placeOverlay(button, over: t, dx: -CGFloat(icons) * 44 * MapScene.uncivWorldUnit, name: "overlaybtn|\(t.q)|\(t.r)")
+        placeOverlay(button, over: t, dx: -CGFloat(icons) * 44 * MapScene.uncivWorldUnit, name: "overlaybtn|\(t.q)|\(t.r)",
+                     low: NaturalGround.isOn && icons == 0 && controller.map { $0.state.city(at: t) == nil && $0.state.units(at: t).isEmpty } == true)
     }
-    private func placeOverlay(_ button: SKNode, over t: HexCoord, dx: CGFloat, name: String) {
+    private func placeOverlay(_ button: SKNode, over t: HexCoord, dx: CGFloat, name: String, low: Bool = false) {
         button.name = name
         let u = MapScene.uncivWorldUnit
-        let finalY = t.pixelCenter.y + 48 * u
+        button.setScale(0.74); button.zPosition = 2500   // over the units and the city names: nothing may cover what is to be tapped
+        MapScene.upright(button)   // it stands up out of the tilted map: round, not flattened
+        let touch = SKSpriteNode(color: .clear, size: CGSize(width: 29, height: 29)); touch.zPosition = -0.1   // what a finger hits, a little more than the disc
+        button.addChild(touch)
+        // on a free tile the button stands on the tile itself, its tip on the tile's middle: 48 up its disc lies on the tile
+        // behind, which then reads as the one meant
+        let rise = low ? 12 * button.yScale : 48 * u
+        let finalY = t.pixelCenter.y + rise
         let targetAlpha = button.alpha
         var nodes = [button]
         if wraps { for k in [-1.0, 1.0] { if let dup = button.copy() as? SKNode { dup.position.x = t.pixelCenter.x + dx + k * mapWidthPx; nodes.append(dup) } } }
         for (i, node) in nodes.enumerated() {
             if i == 0 { node.position.x = t.pixelCenter.x + dx }
             if UserSettings.animateUnitMovementButton {
-                node.position.y = finalY - 48 * u; node.alpha = 0
+                node.position.y = finalY - rise; node.alpha = 0
                 let move = SKAction.moveTo(y: finalY, duration: 0.15); move.timingMode = .easeInEaseOut
                 let fade = SKAction.fadeAlpha(to: targetAlpha, duration: 0.15); fade.timingMode = .easeInEaseOut
                 node.run(.group([move, fade]))
@@ -2445,35 +2707,19 @@ final class MapScene: SKScene {
             // cells of 60 + 2 * 10 (the button) and 68 + 2 * 10 (each icon), the row centred on the tile
             let dx = ((hasButton ? 124 : 44) + 88 * CGFloat(i) - (hasButton ? 40 : 0) - 44 * n) * u
             let node = SKNode(); node.zPosition = 5
-            let circle = SKShapeNode(circleOfRadius: 34 * u); circle.fillColor = UIColor.gray.withAlphaComponent(0.5); circle.strokeColor = .clear
-            node.addChild(circle)
             let nation = state.civ(unit.civId)?.nationDef
-            let disc = SKShapeNode(circleOfRadius: 24 * u); disc.strokeColor = .clear
-            disc.fillColor = nation.map { UIColor(rgb: $0.outerColor) } ?? .darkGray
-            node.addChild(disc)
-            if let tex = Art.shared.texture(unit.name, folder: "UnitIcons") {
-                let icon = SKSpriteNode(texture: tex); icon.size = CGSize(width: 34 * u, height: 34 * u)
-                icon.color = UIColor(rgb: nation?.innerColor ?? [255, 255, 255]); icon.colorBlendFactor = 1
-                node.addChild(icon)
-            }
+            node.addChild(OverlayArt.medallionNode(unit.name, folder: "UnitIcons", rim: nation.map { UIColor(rgb: $0.outerColor) }))
             if unit.movementLeft <= 0 { node.alpha = 0.66 }
             placeOverlay(node, over: row.tile, dx: dx, name: "uniticon|\(unit.id)")
         }
     }
 
-    /// Unciv SwapWithOverlayButtonData / ConnectRoadOverlayButtonData: a white round button with the action's icon and the
+    /// Unciv SwapWithOverlayButtonData / ConnectRoadOverlayButtonData: a round button with the action's icon and the
     /// unit's icon on its upper left
-    private func overlayActionButton(at t: HexCoord, icon tex: SKTexture?, unit: Unit, tinted: Bool = true) -> SKNode {
+    private func overlayActionButton(at t: HexCoord, _ name: String, _ folder: String, unit: Unit) -> SKNode {
         let button = SKNode(); button.position = t.pixelCenter; button.zPosition = 5
-        let disc = SKShapeNode(circleOfRadius: 11); disc.fillColor = .white; disc.strokeColor = .clear
-        button.addChild(disc)
-        if let tex { let icon = SKSpriteNode(texture: tex); icon.size = CGSize(width: tinted ? 11 : 16, height: tinted ? 11 : 16); if tinted { icon.color = UIColor(white: 0.13, alpha: 1); icon.colorBlendFactor = 1 }; button.addChild(icon) }
-        if let utex = Art.shared.texture(unit.name, folder: "UnitIcons") {
-            let small = SKShapeNode(circleOfRadius: 5.5); small.fillColor = UIColor(white: 0.13, alpha: 1); small.strokeColor = .white; small.lineWidth = 0.6
-            small.position = CGPoint(x: -6.4, y: 6.4)
-            let icon = SKSpriteNode(texture: utex); icon.size = CGSize(width: 8, height: 8); icon.color = .white; icon.colorBlendFactor = 1
-            small.addChild(icon); button.addChild(small)
-        }
+        button.addChild(OverlayArt.medallionNode(name, folder: folder))
+        MapScene.addCornerMedallion(button, unit.name, "UnitIcons")
         return button
     }
 
@@ -2518,6 +2764,7 @@ final class MapScene: SKScene {
         let flashUp = SKAction.colorize(with: .red, colorBlendFactor: 1, duration: 0.2); flashUp.timingFunction = MapScene.sine
         let flashDown = SKAction.colorize(withColorBlendFactor: 0, duration: 0.2); flashDown.timingFunction = MapScene.sine
 
+        if MapScene.battleEffects { shotEffect(from: b.attacker, to: b.defender) }
         run(.sequence([
             .run { attackerActors.forEach { moveArt($0, out) } },
             .wait(forDuration: 0.3),
@@ -2527,6 +2774,7 @@ final class MapScene: SKScene {
                 if !b.hideDefenderDamage { self.damageLabel(b.toDefender, at: b.defender) }
                 attackerActors.forEach { moveArt($0, back) }
                 flashing.forEach { $0.color = .red; $0.run(.sequence([flashUp, flashDown])) }
+                if MapScene.battleEffects { self.blastEffect(from: b.attacker, to: b.defender) }
             }
         ]))
     }
@@ -2622,9 +2870,149 @@ final class MapScene: SKScene {
         e.particleColorBlendFactor = 1
         return e
     }
+    // MARK: map effects (5 Dec) - our own look, drawn over Unciv's battle animation and city drawings; they change
+    // nothing in the rules or the timing (the lunge, the red flash and the damage figures run as before)
+
+    /// The shot, blast, smoke, fire and sparkle effects drawn over the map
+    static var battleEffects = true
+    /// What `noteCityChanges` saw last: our cities' building counts, our era and the turn
+    private var fxBuildings: [Int: (name: String, count: Int)] = [:]
+    private var fxEra = "", fxTurn = -1
+    /// A building finished in one of our cities (a new turn's, or one bought): golden sparkles over it; a city of ours
+    /// we did not have before: fire when it was taken from someone (it changes hands once the player has chosen what
+    /// to do with it), a burst when founded; a new era: a big burst over the capital. The first look at a game only
+    /// remembers what is there.
+    private func noteCityChanges(_ state: GameState, viewerId: Int) {
+        guard MapScene.battleEffects, let civ = state.civ(viewerId) else { return }
+        let mine = state.cities(of: viewerId)
+        let fresh = fxTurn < 0 || state.turn < fxTurn || state.turn > fxTurn + 1
+        if !fresh {
+            for c in mine {
+                if let old = fxBuildings[c.id] {
+                    if old.name == c.name, c.buildings.count > old.count { builtEffect(at: c.coord) }
+                } else if c.previousOwner >= 0 && c.previousOwner != viewerId {
+                    burnEffect(at: c.coord)
+                } else {
+                    builtEffect(at: c.coord, big: true)
+                }
+            }
+            if civ.eraName != fxEra, let cap = state.capital(of: viewerId) { builtEffect(at: cap.coord, big: true) }
+        }
+        fxBuildings = Dictionary(uniqueKeysWithValues: mine.map { ($0.id, (name: $0.name, count: $0.buildings.count)) })
+        fxEra = civ.eraName; fxTurn = state.turn
+    }
+    private static var softDotTexture: SKTexture = {
+        let size = CGSize(width: 16, height: 16)
+        let img = UIGraphicsImageRenderer(size: size).image { ctx in
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let g = CGGradient(colorsSpace: cs, colors: [UIColor.white.cgColor, UIColor.white.withAlphaComponent(0).cgColor] as CFArray, locations: [0, 1])!
+            ctx.cgContext.drawRadialGradient(g, startCenter: CGPoint(x: 8, y: 8), startRadius: 0, endCenter: CGPoint(x: 8, y: 8), endRadius: 8, options: [])
+        }
+        return SKTexture(image: img)
+    }()
+    private static func emitter(count: Int, life: CGFloat, speed: CGFloat, scale: CGFloat, colors: [UIColor], add: Bool,
+                                alpha: CGFloat = 1, rise: CGFloat = 0, spread: CGFloat = 0, grow: CGFloat = 0) -> SKEmitterNode {
+        let e = SKEmitterNode(); e.particleTexture = softDotTexture
+        e.particleBirthRate = CGFloat(count) * 12; e.numParticlesToEmit = count
+        e.particleLifetime = life; e.particleLifetimeRange = life * 0.4
+        e.particleSpeed = speed; e.particleSpeedRange = speed * 0.6; e.emissionAngleRange = .pi * 2
+        e.particlePositionRange = CGVector(dx: spread, dy: spread * 0.5)
+        e.yAcceleration = rise; e.particleAlpha = alpha; e.particleAlphaSpeed = -alpha / life
+        e.particleScale = scale; e.particleScaleRange = scale * 0.4; e.particleScaleSpeed = grow
+        e.particleBlendMode = add ? .add : .alpha; e.particleColorBlendFactor = 1
+        e.particleColorSequence = SKKeyframeSequence(keyframeValues: colors, times: colors.indices.map { NSNumber(value: Double($0) / Double(max(1, colors.count - 1))) })
+        return e
+    }
+    private func addFX(_ n: SKNode, at p: CGPoint, z: CGFloat = 3000, remove after: TimeInterval = 3) {
+        n.position = p; n.zPosition = z; fxLayer.addChild(n)
+        n.run(.sequence([.wait(forDuration: after), .removeFromParent()]))
+        keepRendering(for: after); requestRendering()
+    }
+    private func glowFlash(at p: CGPoint, radius: CGFloat, color: UIColor) {
+        let g = SKSpriteNode(texture: MapScene.softDotTexture); g.size = CGSize(width: radius * 2, height: radius * 2)
+        g.color = color; g.colorBlendFactor = 1; g.blendMode = .add; g.setScale(0.4)
+        g.run(.group([.scale(to: 1.3, duration: 0.35), .sequence([.wait(forDuration: 0.08), .fadeOut(withDuration: 0.3)])]))
+        addFX(g, at: p, z: 3001, remove: 0.5)
+    }
+    /// A shot's fire at the attacker (ranged), a blast, sparks and a rising smoke where it lands
+    func blastEffect(from a: HexCoord, to d: HexCoord) {
+        let w = HexCoord.imageWidth, pd = CGPoint(x: d.pixelCenter.x, y: d.pixelCenter.y + w * 0.18)
+        glowFlash(at: pd, radius: w * 0.42, color: UIColor(red: 1, green: 0.7, blue: 0.3, alpha: 1))
+        addFX(MapScene.emitter(count: 70, life: 0.6, speed: w * 1.5, scale: 0.13,
+                               colors: [UIColor(red: 1, green: 0.95, blue: 0.7, alpha: 1), UIColor(red: 1, green: 0.55, blue: 0.1, alpha: 1), UIColor(red: 0.6, green: 0.12, blue: 0.05, alpha: 1)],
+                               add: true, rise: -w * 1.2, grow: -0.12), at: pd)
+        addFX(MapScene.emitter(count: 22, life: 1.8, speed: w * 0.4, scale: 0.22,
+                               colors: [UIColor(white: 0.3, alpha: 1), UIColor(white: 0.5, alpha: 1), UIColor(white: 0.7, alpha: 1)],
+                               add: false, alpha: 0.45, rise: w * 0.6, spread: w * 0.15, grow: 0.22), at: pd, z: 2999, remove: 3.0)
+    }
+    /// A ranged shot leaving the attacker: the muzzle's fire and white smoke, then a cannonball flying an arc with a
+    /// smoke trail, landing as the attack's 0.3 s lunge ends (where blastEffect goes off)
+    func shotEffect(from a: HexCoord, to d: HexCoord) {
+        guard a.distance(to: d) > 1 else { return }
+        let w = HexCoord.imageWidth, pa = CGPoint(x: a.pixelCenter.x, y: a.pixelCenter.y + w * 0.18)
+        let pd = CGPoint(x: d.pixelCenter.x, y: d.pixelCenter.y + w * 0.18)
+        let dx = pd.x - pa.x, dy = pd.y - pa.y, len = max(1, hypot(dx, dy))
+        let muzzle = CGPoint(x: pa.x + dx / len * w * 0.22, y: pa.y + dy / len * w * 0.22)
+        glowFlash(at: muzzle, radius: w * 0.32, color: UIColor(red: 1, green: 0.8, blue: 0.4, alpha: 1))
+        addFX(MapScene.emitter(count: 24, life: 0.35, speed: w * 0.9, scale: 0.1, colors: [UIColor(red: 1, green: 0.95, blue: 0.7, alpha: 1), UIColor(red: 1, green: 0.5, blue: 0.1, alpha: 1)],
+                               add: true, grow: -0.1), at: muzzle, remove: 1)
+        addFX(MapScene.emitter(count: 26, life: 1.6, speed: w * 0.35, scale: 0.2, colors: [UIColor(white: 0.96, alpha: 1), UIColor(white: 0.8, alpha: 1)],
+                               add: false, alpha: 0.7, rise: w * 0.4, spread: w * 0.08, grow: 0.25), at: muzzle, z: 2999, remove: 2.5)
+        let ball = SKShapeNode(circleOfRadius: w * 0.055); ball.fillColor = UIColor(white: 0.12, alpha: 1); ball.strokeColor = .clear
+        let trail = MapScene.emitter(count: 0, life: 0.45, speed: 0, scale: 0.1, colors: [UIColor(white: 0.85, alpha: 1), UIColor(white: 0.6, alpha: 1)],
+                                     add: false, alpha: 0.65, grow: 0.2)
+        trail.particleBirthRate = 160; trail.numParticlesToEmit = 0; trail.targetNode = fxLayer; trail.zPosition = -1
+        ball.addChild(trail)
+        let flight: TimeInterval = 0.3, arc = max(w * 0.6, len * 0.35)
+        ball.run(.customAction(withDuration: flight) { n, t in
+            let k = CGFloat(t) / CGFloat(flight)
+            n.position = CGPoint(x: muzzle.x + (pd.x - muzzle.x) * k, y: muzzle.y + (pd.y - muzzle.y) * k + sin(k * .pi) * arc)
+        })
+        ball.run(.sequence([.wait(forDuration: flight), .run { trail.particleBirthRate = 0; ball.fillColor = .clear }]))
+        addFX(ball, at: muzzle, z: 3002, remove: flight + 0.6)
+    }
+    /// Smoke rising from a city under siege, for as long as the siege lasts
+    func siegeSmokeEffect(at c: HexCoord, seconds: TimeInterval) {
+        let w = HexCoord.imageWidth, p = CGPoint(x: c.pixelCenter.x, y: c.pixelCenter.y + w * 0.25)
+        let smoke = MapScene.emitter(count: 0, life: 2.6, speed: w * 0.2, scale: 0.22,
+                                     colors: [UIColor(white: 0.3, alpha: 1), UIColor(white: 0.55, alpha: 1)], add: false, alpha: 0.38, rise: w * 0.6, spread: w * 0.35, grow: 0.2)
+        smoke.particleBirthRate = 10; smoke.numParticlesToEmit = 0; smoke.emissionAngle = .pi / 2; smoke.emissionAngleRange = .pi / 4
+        smoke.run(.sequence([.wait(forDuration: seconds), .run { smoke.particleBirthRate = 0 }]))
+        addFX(smoke, at: p, z: 2998, remove: seconds + 3)
+    }
+    /// A conquered city burning: flames and a column of smoke for a few seconds
+    func burnEffect(at c: HexCoord, seconds: TimeInterval = 5) {
+        let w = HexCoord.imageWidth, p = CGPoint(x: c.pixelCenter.x, y: c.pixelCenter.y + w * 0.2)
+        let fire = MapScene.emitter(count: 0, life: 0.6, speed: w * 0.25, scale: 0.17,
+                                    colors: [UIColor(red: 1, green: 0.9, blue: 0.5, alpha: 1), UIColor(red: 1, green: 0.45, blue: 0.05, alpha: 1), UIColor(red: 0.5, green: 0.08, blue: 0.02, alpha: 1)],
+                                    add: true, rise: w * 1.2, spread: w * 0.4, grow: -0.12)
+        fire.particleBirthRate = 110; fire.numParticlesToEmit = 0; fire.emissionAngle = .pi / 2; fire.emissionAngleRange = .pi / 3
+        let smoke = MapScene.emitter(count: 0, life: 2.4, speed: w * 0.25, scale: 0.25,
+                                     colors: [UIColor(white: 0.25, alpha: 1), UIColor(white: 0.5, alpha: 1)], add: false, alpha: 0.4, rise: w * 0.7, spread: w * 0.3, grow: 0.2)
+        smoke.particleBirthRate = 16; smoke.numParticlesToEmit = 0; smoke.emissionAngle = .pi / 2; smoke.emissionAngleRange = .pi / 4
+        for (n, z) in [(smoke, CGFloat(2999)), (fire, CGFloat(3000))] {
+            n.run(.sequence([.wait(forDuration: seconds), .run { n.particleBirthRate = 0 }]))
+            addFX(n, at: p, z: z, remove: seconds + 3)
+        }
+    }
+    /// A building finished: golden sparkles rising round the city
+    func builtEffect(at c: HexCoord, big: Bool = false) {
+        let w = HexCoord.imageWidth, p = CGPoint(x: c.pixelCenter.x, y: c.pixelCenter.y + w * 0.2)
+        glowFlash(at: p, radius: w * (big ? 0.9 : 0.5), color: UIColor(red: 1, green: 0.82, blue: 0.4, alpha: 1))
+        let e = MapScene.emitter(count: big ? 80 : 36, life: 1.3, speed: w * (big ? 0.9 : 0.5), scale: big ? 0.14 : 0.11,
+                                 colors: [UIColor(red: 1, green: 0.95, blue: 0.7, alpha: 1), UIColor(red: 1, green: 0.75, blue: 0.25, alpha: 1)],
+                                 add: true, rise: w * 0.4, spread: w * 0.3, grow: -0.05)
+        addFX(e, at: p, remove: 2.0)
+    }
+
     /// Unciv TileLayerOverlay.showHighlight(color, alpha = 0.3): the tileset's Highlight image (an outline round the
     /// hexagon, setHexagonSize) in the colour - not the filled hexagon of TileLayerMisc.overlayTerrain
     private func highlightOverlay(at c: HexCoord, color: UIColor, alpha: CGFloat) -> SKNode {
+        if NaturalGround.isOn {   // a soft-cornered ring that lights the tile's edge, clear on any ground
+            let n = SKSpriteNode(texture: OverlayArt.tileRing); n.size = OverlayArt.tileRingSize; n.position = c.pixelCenter
+            n.color = color; n.colorBlendFactor = 1; n.alpha = min(1, 0.5 + alpha * 0.6)
+            return n
+        }
         guard let hl = Art.shared.texture("Highlight") else { return hexOverlay(at: c, color: color, alpha: alpha) }
         return MapScene.highlightSprite(hl, at: c.pixelCenter, color: color, alpha: alpha)
     }

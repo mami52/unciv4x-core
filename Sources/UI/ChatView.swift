@@ -49,7 +49,7 @@ struct ChatPopup: View {
                             HStack(spacing: labelHeight / 3) {
                                 ArtIcon(name: "Chat", folder: "OtherIcons", fallback: "bubble.left.and.bubble.right.fill", size: labelHeight * 1.6)
                                     .padding(.bottom, labelHeight / 4)
-                                Text(L("Chat")).font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.cream)
+                                Text(L("Chat")).font(Theme.font(.xl, weight: .semibold)).foregroundStyle(Theme.cream)
                             }
                             Spacer(minLength: 10)
                             // ImageButton(OtherIcons/Close), 1.3x the label's height
@@ -274,14 +274,14 @@ struct ChatButton: View {
                 }
                 .padding(8)
                 .frame(minWidth: Theme.stage(95))   // `width = 95f` (Theme.stage)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Theme.panelDark))
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.hairline, lineWidth: 1))
+                .background(RoundedRectangle(cornerRadius: Theme.R.chip).fill(Theme.panelDark))
+                .overlay(RoundedRectangle(cornerRadius: Theme.R.chip).stroke(Theme.hairline, lineWidth: 1))
                 .overlay(alignment: .topTrailing) {
                     // updateBadge: a disabled small TextButton a third of the button's height, at
                     // (width - badge.width / 1.5, height - badge.height / 1.5); its text unreadCount.toString(), "+" after
                     // it for a global message
                     if badgeVisible {
-                        Text("\(unread)" + (store.hasGlobalMessage ? "+" : "")).font(.system(size: 8, weight: .black)).foregroundStyle(.white)
+                        Text("\(unread)" + (store.hasGlobalMessage ? "+" : "")).font(Theme.font(.xs, weight: .black)).foregroundStyle(.white)
                             .padding(.horizontal, 4).padding(.vertical, 1)
                             .background(Capsule().fill(Theme.danger))
                             .alignmentGuide(.trailing) { $0.width / 1.5 }
@@ -543,8 +543,8 @@ struct MultiplayerStatusButton: View {
                 .padding(4)
             }
             .padding(.horizontal, 3)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Theme.panelDark))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.hairline, lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: Theme.R.chip).fill(Theme.panelDark))
+            .overlay(RoundedRectangle(cornerRadius: Theme.R.chip).stroke(Theme.hairline, lineWidth: 1))
         }
         .buttonStyle(.uncivPlain)
         // the button is made with each world screen: getInitialGamesWithCurrentTurn, then the MultiplayerGameUpdated events

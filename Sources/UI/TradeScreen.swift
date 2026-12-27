@@ -132,7 +132,7 @@ struct TradeScreen: View {
                                         Spacer(minLength: 0)
                                     }
                                     .foregroundStyle(Theme.creamDim).padding(.horizontal, 6).padding(.vertical, 4)
-                                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.panelLight))
+                                    .background(RoundedRectangle(cornerRadius: Theme.R.chip).fill(Theme.panelLight))
                                 }.buttonStyle(.uncivPlain)
                                 if !folded { ForEach(sortItems(byType[type] ?? [])) { item in itemButton(item) }.padding(.leading, 5) }
                             } else {
@@ -160,10 +160,10 @@ struct TradeScreen: View {
             }
             .padding(.vertical, 5).padding(.horizontal, 8)
             .foregroundStyle(item.enabled ? Theme.cream : Theme.creamDim)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.panelDark.opacity(item.enabled ? 0.9 : 0.4)))
+            .background(RoundedRectangle(cornerRadius: Theme.R.chip).fill(Theme.panelDark.opacity(item.enabled ? 0.9 : 0.4)))
             // Unciv OffersListScroll "highlight unique suggestions": `tradeButton.color = Color.GREEN` tints the button, its
             // background with the label (OffersListScroll.kt:117-121) - the button tinted green here, as the Promote button
-            .background(RoundedRectangle(cornerRadius: 6).fill(item.green ? Theme.good.opacity(0.35) : .clear))
+            .background(RoundedRectangle(cornerRadius: Theme.R.chip).fill(item.green ? Theme.good.opacity(0.35) : .clear))
         }.buttonStyle(.uncivPlain).disabled(!item.enabled)
     }
 
@@ -212,7 +212,9 @@ struct TradeScreen: View {
         let gpt = Int(s.netGoldPerTurn(civ.id))
         out.append(Item(id: "gpt", type: T.goldPerTurn.rawValue, sortName: L("Gold per turn"), amount: gpt, label: L("Gold per turn") + " (\(gpt))" + duration(s), icon: nil, enabled: gpt > 0, click: { goldEntry = GoldEntry(perTurn: true, ours: ours, max: gpt) }))
         if !s.settings.oneCityChallenge {
-            for c in s.cities(of: civ.id) where !c.isCapital && c.resistanceTurns == 0 {
+            // Unciv 5.0.4 (1f6b39dec) TradeLogic.getAvailableOffers: `civInfo.cities.filterNot { it.isCapital() }` - "allow
+            // trading cities in resistance, as in Civ V" (it left out isInResistance() ones too)
+            for c in s.cities(of: civ.id) where !c.isCapital {
                 out.append(Item(id: "city-\(c.id)", type: T.city.rawValue, sortName: "\(L(c.name)) (\(c.population))", amount: 1, label: "\(L(c.name)) (\(c.population))", icon: nil, enabled: true, click: { add(ours) { $0.cities.append(c.id) } }))
             }
         }
@@ -406,7 +408,7 @@ struct TradeScreen: View {
         let steps = entry.perTurn ? [5, 15] : [50, 500]
         Panel {
                 VStack(spacing: 8) {
-                    Text(L("Enter the amount of gold")).font(Theme.heading(15))
+                    Text(L("Enter the amount of gold")).font(Theme.heading(16))
                     HStack {
                         ForEach(steps.reversed(), id: \.self) { st in Button("-\(st)") { if let t = TradeScreen.askNumberStep(amountText, delta: -st, max: entry.max) { amountText = t } }.buttonStyle(ThemedButtonStyle(compact: true)) }
                         TextField("", text: $amountText).keyboardType(.numberPad).textFieldStyle(.roundedBorder).font(Theme.body).frame(width: 90)

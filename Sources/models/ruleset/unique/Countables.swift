@@ -28,7 +28,7 @@ extension GameState {
             case "Human player": return c.isPlayer
             case "AI player": return !c.isPlayer
             case "Open Borders": return hasOpenBorders(viewer, in: c.id)
-            case "Friendly": return c.id == viewer || relationshipLevel(viewer, c.id) >= .friend
+            case "Friendly": return c.id == viewer || isRelationshipLevelGE(viewer, c.id, .friend)
             case "Hostile": return areAtWar(viewer, c.id)
             case "Known": return c.id == viewer || (civ(viewer)?.metCivs.contains(c.id) ?? false)
             case "All", "all": return true
@@ -138,7 +138,11 @@ extension GameState {
             return city.workedTiles.filter { c in map[c].map { tileMatches($0, probe.param(0), civId: civ.id) } ?? false }.count
         case "Worked [] Tiles": return cities(of: civ.id).reduce(0) { $0 + $1.workedTiles.filter { c in map[c].map { tileMatches($0, probe.param(0), civId: civ.id) } ?? false }.count }
         case "Owned [] Tiles": return cities(of: civ.id).reduce(0) { $0 + $1.tiles.filter { c in map[c].map { tileMatches($0, probe.param(0), civId: civ.id) } ?? false }.count }
-        case "[] Tiles": return map.tiles.filter { tileMatches($0, probe.param(0), civId: civ.id) }.count
+        case "[] Tiles":
+            // every tile matches "Terrain" / "All" / "all" (tileMatchesSingleTerrainFilter): the map's size, which 5.0.4's
+            // GlobalUniques ask in nine conditionals (92e37ba55) - not a walk of the map each time
+            if ["Terrain", "All", "all"].contains(probe.param(0)) { return map.tiles.count }
+            return map.tiles.filter { tileMatches($0, probe.param(0), civId: civ.id) }.count
         case "[] resource of [] Civilizations":
             let relevant = civs.filter { $0.isAlive && civMatches($0, probe.param(1), viewer: civ.id) }
             let resources = rs.resources.values.filter { probe.param(0) == "All" || probe.param(0) == "all" || $0.name == probe.param(0) || $0.resourceType == probe.param(0) }

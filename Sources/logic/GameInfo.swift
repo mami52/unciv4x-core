@@ -108,6 +108,8 @@ final class GameState: Codable {
     /// Unciv file writes. Saved: GameInfo.clone puts the names in again one by one in the old walk (GameInfo.kt:205), a
     /// table of 16 as before, so the order a clone keeps is this one.
     var religionsOrder: [String] = []
+    /// Unciv 5.0.7 GameInfo.internationalProjects, by name: only the ones contributed to are kept (internationalProject(_:))
+    var internationalProjects: [String: InternationalProject] = [:]
     /// GameInfo.religions' put of a new pantheon or religion (religionsOrder)
     func noteReligionFounded(_ name: String) { if !religionsOrder.contains(name) { religionsOrder.append(name) } }
     var diplomaticVictoryVotesProcessed = false
@@ -288,7 +290,7 @@ final class GameState: Codable {
         if ProcEnv["GOLDX"] != nil, amount != 0 { print("GOLDX t=\(turn) \(civ(civId)?.nation ?? "?") \(amount) by=\(caller)") }
     }
 
-    private enum CodingKeys: String, CodingKey { case settings, map, civs, cities, units, turn, nextId, lastUnitId, outcome, rng, deals, tradeRecords, unVoteTurn, currentHumanIndex, pendingOffers, pendingDemands, encampments, historyStartTurn, attackEvents, currentTurnStartTime, diplomaticVictoryVotesCast, diplomaticVictoryVotesProcessed, oneMoreTurnMode, victoryData, unitNamesTaken, diplomacyTurnDoneThisRound, religionsOrder, votesCastOrder }
+    private enum CodingKeys: String, CodingKey { case settings, map, civs, cities, units, turn, nextId, lastUnitId, outcome, rng, deals, tradeRecords, unVoteTurn, currentHumanIndex, pendingOffers, pendingDemands, encampments, historyStartTurn, attackEvents, currentTurnStartTime, diplomaticVictoryVotesCast, diplomaticVictoryVotesProcessed, oneMoreTurnMode, victoryData, unitNamesTaken, diplomacyTurnDoneThisRound, religionsOrder, votesCastOrder, internationalProjects }
     var pendingDemands: [DemandRequest] = []
     /// Unciv GameInfo.historyStartTurn: the first turn the replay can show.
     var historyStartTurn: Int = 1
@@ -399,6 +401,7 @@ final class GameState: Codable {
         unitNamesTaken = try c.decodeIfPresent([String].self, forKey: .unitNamesTaken) ?? []   // a save from before it has none
         religionsOrder = try c.decodeIfPresent([String].self, forKey: .religionsOrder) ?? []
         votesCastOrder = try c.decodeIfPresent([Int].self, forKey: .votesCastOrder) ?? []
+        internationalProjects = try c.decodeIfPresent([String: InternationalProject].self, forKey: .internationalProjects) ?? [:]   // a save from before 5.0.9 has none
         pendingOffers = try c.decodeIfPresent([TradeOffer].self, forKey: .pendingOffers) ?? []
         pendingDemands = try c.decodeIfPresent([DemandRequest].self, forKey: .pendingDemands) ?? []
         encampments = try c.decodeIfPresent([Encampment].self, forKey: .encampments) ?? []
@@ -464,6 +467,7 @@ final class GameState: Codable {
         try c.encode(diplomaticVictoryVotesCast, forKey: .diplomaticVictoryVotesCast); try c.encode(diplomaticVictoryVotesProcessed, forKey: .diplomaticVictoryVotesProcessed); try c.encode(oneMoreTurnMode, forKey: .oneMoreTurnMode); try c.encodeIfPresent(victoryData, forKey: .victoryData)
         try c.encode(unitNamesTaken, forKey: .unitNamesTaken)   // Unciv's ArrayList: the order the names were taken
         try c.encode(religionsOrder, forKey: .religionsOrder); try c.encode(votesCastOrder, forKey: .votesCastOrder)
+        if !internationalProjects.isEmpty { try c.encode(internationalProjects, forKey: .internationalProjects) }
         try c.encode(diplomacyTurnDoneThisRound.sorted(), forKey: .diplomacyTurnDoneThisRound)
     }
 

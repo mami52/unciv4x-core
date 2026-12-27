@@ -143,7 +143,7 @@ enum Multiplayer {
         set { SettingsStore.set(newValue, forKey: "epochs.mpAllRefresh") }
     }
     /// Unciv UncivGame.getUserAgent (UncivGame.kt:510-512): "Unciv/${VERSION.toNiceString()}-GNU-Terry-Pratchett", toNiceString
-    /// being `"[$text] (Build [$number])".tr()` (Versioning.kt:23) of the version Unciv writes (5.0.1, 1286): the
+    /// being `"[$text] (Build [$number])".tr()` (Versioning.kt:23) of the version Unciv writes (5.0.6, 1291): the
     /// placeholder in the selected language, each parameter through translateIndividualWord, whose digit runs are written
     /// by the language's number format (Translations.kt:450-455, Number.tr(language)) - "4.22.16 (Build 1,280)" in English,
     /// "4.22.16 (Yapı 1.280)" in Turkish. SimpleHttp sends it on every request (/files, /auth, /isalive) and ChatWebSocket on
@@ -706,6 +706,7 @@ enum Multiplayer {
         catch let e as SaveManager.MissingMods { throw e }
         catch let e as UncivSave.IncompatibleVersion { throw e }
         catch let e as SaveManager.MissingNation { throw e }   // UncivShowableException too: its own message
+        catch let e as SaveManager.MissingSpeed { throw e }    // Unciv 5.0.4 (06a995e77): an online save whose speed is missing locally
         catch { throw MPError.badData }
         state.settings.multiplayerServerUrl = serverURL
         return state

@@ -89,10 +89,9 @@ extension GameState {
         var rng = city.map { stateBasedRandom("UnitManager.addUnit", city: $0) } ?? stateBasedRandom("UnitManager.addUnit", civId: civId)
         let unit = equivalentUnit(civId, base)
         let notInResistance = owned.filter { $0.resistanceTurns == 0 }
-        func isNaval(_ c: City) -> Bool { map[c.coord]?.isWater == true || cityMatchesFilter("Coastal", city: c, viewer: c.civId) }   // Unciv City.isNaval
         let cityToAddTo: City?
-        if unit.isWater && (city.map(isNaval) ?? false) { cityToAddTo = city }
-        else if unit.isWater { cityToAddTo = rng.pick(notInResistance.filter(isNaval)) ?? rng.pick(owned.filter(isNaval)) }
+        if unit.isWater && (city.map(isNavalCity) ?? false) { cityToAddTo = city }
+        else if unit.isWater { cityToAddTo = rng.pick(notInResistance.filter(isNavalCity)) ?? rng.pick(owned.filter(isNavalCity)) }
         else if let c = city { cityToAddTo = c }
         else { cityToAddTo = rng.pick(notInResistance) ?? rng.pick(owned) }
         guard let target = cityToAddTo, let placed = spawnUnit(unit.name, civId: civId, at: target.coord) else { return nil }
@@ -502,7 +501,7 @@ extension GameState {
                 guard civs[ci].isMajor else { ok = false; break }
                 let beliefType = u.param(0)
                 if beliefType != "Pantheon" && beliefType != "Any" && civs[ci].religionName == nil { ok = false; break }
-                if numberOfBeliefsAvailable(beliefType) == 0 { ok = false; break }
+                if numberOfBeliefsAvailable(beliefType, civId: civs[ci].id) == 0 { ok = false; break }
                 // Unciv: religionIcon is the belief type, Pantheon when an "Any" belief is added as a pantheon one
                 let religionIcon = beliefType == "Any" && civs[ci].religionName == nil ? "Pantheon" : beliefType
                 civs[ci].freeBeliefsByType[religionIcon, default: 0] += 1
@@ -511,7 +510,9 @@ extension GameState {
             case "Reveal up to [] [] within a [] tile radius":   // Unciv OneTimeRevealSpecificMapTiles
                 guard let origin = triggerTile else { ok = false; break }
                 var explorable = map.tilesInDistanceUncivOrder(origin, radius: u.int(2))
-                    .filter { !civs[ci].explored.contains($0) && (map[$0].map { tileMatches($0, u.param(1), civId: -1) } ?? false) }
+                    // Unciv 5.0.4 (8f3f87901): `it.matchesFilter(filter, civInfo)` - the civ goes to the tile filter, so
+                    // "Friendly Land", "Enemy Land", "Foreign", a resource it cannot see yet... are judged for it (5.0.1: no civ)
+                    .filter { !civs[ci].explored.contains($0) && (map[$0].map { tileMatches($0, u.param(1), civId: civs[ci].id) } ?? false) }
                 guard !explorable.isEmpty else { ok = false; break }
                 if u.param(0) != "all" && u.param(0) != "All" {
                     var g = triggerTileRandom(triggerTile)

@@ -165,7 +165,11 @@ extension GameState {
         // defender still names the destroyed settler (its MapUnitCombatant holds that object), so cUnit answers it
         // from the graveyard until the capture's call chain ends.
         supersededUnitIds.insert(unitId)
-        return spawnUnit(workerType.name, civId: capturingCiv, at: position, unitId: unitId)?.coord
+        // Unciv 5.0.4 (41f9029cb, "captureOrconvertToWorker movement bugfix"): `convertedUnit.currentMovement = 0f` - the
+        // worker a captured settler turns into cannot act in the turn it was taken
+        guard let worker = spawnUnit(workerType.name, civId: capturingCiv, at: position, unitId: unitId) else { return nil }
+        if let wi = unitIndex(worker.id) { units[wi].movementLeft = 0 }
+        return unit(worker.id)?.coord ?? worker.coord
     }
 
     /// Unciv UnitManager.removeUnit(unit) with updateCivInfo: the owner's stats for next turn (unit upkeep), its

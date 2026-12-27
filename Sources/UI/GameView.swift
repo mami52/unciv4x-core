@@ -44,7 +44,7 @@ struct GameView: View {
     /// coordinates
     @State private var mapFrame: CGRect = .zero
     /// The coordinate space the notification pane, the status buttons and the tile info are measured in: the world screen's
-    private static let worldSpace = "GameView.world"
+    static let worldSpace = "GameView.world"
     /// Unciv NotificationsScroll.rightPadToScreenEdge: the gap between an entry or a category header and the screen's right
     /// edge is padding inside the ListItem and the CategoryHeader, both `Touchable.enabled`, so a touch there is theirs and
     /// not the map's. Ours is 10 points, as far in as the status buttons.
@@ -56,6 +56,9 @@ struct GameView: View {
     @State private var autoPlayLongPressFired = false
     /// Unciv's stage.width: the window's width on the virtual canvas (VirtualCanvas), the screen's off it
     @Environment(\.stageWidth) private var canvasStageWidth
+    @Environment(\.cutoutZone) private var cutoutZone
+    /// The minimap's top edge in worldSpace: the bottom right corner moves in when it reaches up to the notch
+    @State private var minimapTop: CGFloat? = nil
     private var stageWidth: CGFloat { canvasStageWidth > 0 ? canvasStageWidth : Theme.canvasWidth }
     /// the city screen overlay below is up (it carries the toasts while it is)
     private var cityScreenShown: Bool { controller.showCity && controller.selectedCity != nil }
@@ -102,6 +105,7 @@ struct GameView: View {
                 .zIndex(1)   // TechPolicyDiplomacyButtons hangs below the bar, over the HUD's free top left
                 worldHUD
             }
+            .widenBesideCutout()   // to the corners beside the notch; what is level with it keeps clear of it (clearOfCutout)
             // Unciv ToastPopup: at the top of the stage, 20 below its edge, the label half its width, one after another
             // (while the city screen is shown its own stage carries the toast, below)
             if !controller.toasts.isEmpty, !cityScreenShown { ToastStack(queue: $controller.toasts).transition(.opacity) }
@@ -121,7 +125,7 @@ struct GameView: View {
                 ZStack {
                     Color(red: Double(outer[0]) / 255, green: Double(outer[1]) / 255, blue: Double(outer[2]) / 255)
                     VStack(spacing: 16) {
-                        Text(L("[\(next)] ready?")).font(Theme.title(30)).foregroundStyle(Color(red: Double(inner[0]) / 255, green: Double(inner[1]) / 255, blue: Double(inner[2]) / 255)).multilineTextAlignment(.center)
+                        Text(L("[\(next)] ready?")).font(Theme.title(28)).foregroundStyle(Color(red: Double(inner[0]) / 255, green: Double(inner[1]) / 255, blue: Double(inner[2]) / 255)).multilineTextAlignment(.center)
                     }
                 }
                 .ignoresSafeArea().bleedIntoCutout()
@@ -260,13 +264,13 @@ struct GameView: View {
         // (and while Unciv 4X's lessons are on, their bar stands here - FirstGameLessons; the tasks still tick off unseen)
         if let task = controller.currentTask, controller.guide?.holdsTips(controller.state) != true, !Lessons.isOn(controller) {
             if controller.tutorialTaskCollapsed {
-                Image(systemName: "checklist").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.gold)
+                PaintedSymbol(name: "checklist", size: 20).foregroundStyle(Theme.gold)
                     .frame(width: 28, height: 28).background(Circle().fill(Color.black.opacity(0.58))).overlay(Circle().stroke(Color.white.opacity(0.1), lineWidth: 0.5))
                     .onTapGesture { controller.tutorialTaskCollapsed = false }
                     .padding(.top, 6)
             } else if let choices = controller.tutorialTaskChoices(task) {
                 HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "checklist").foregroundStyle(Theme.gold)
+                    PaintedSymbol(name: "checklist", size: 20).foregroundStyle(Theme.gold)
                     // Unciv 4.22.6 TutorialTaskTable (0aa117755): the task in an AutoScrollPane, its scroll bar kept visible,
                     // scrolling only when the room WorldHUDLayout leaves above the bottom widgets is too short
                     ViewThatFits(in: .vertical) {
@@ -448,7 +452,7 @@ struct GameView: View {
                         Rectangle().fill(Theme.creamDim).frame(width: line, height: 2)
                         Text(L(cat.rawValue)).font(Theme.small.bold()).foregroundStyle(categoryColor(cat))
                             .padding(.horizontal, 8).padding(.vertical, 2)
-                            .background(RoundedRectangle(cornerRadius: 9).fill(Color.black.opacity(0.55)))
+                            .background(RoundedRectangle(cornerRadius: Theme.R.row).fill(Color.black.opacity(0.55)))
                             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { notificationCaptionWidths[cat.rawValue] = $0 }
                             .padding(Self.notificationsItemPad)
                         Rectangle().fill(Theme.creamDim).frame(width: line, height: 2)
@@ -470,7 +474,7 @@ struct GameView: View {
                 .padding(.horizontal, enlarged ? 12 : 8).padding(.vertical, enlarged ? 7 : 4)
                 // Unciv ListItem: the one-time notification on OneTimeNotificationColor (#fceea8), its label ImageGetter.CHARCOAL
                 // (Unciv 4X's own: a softer glass entry, rounder)
-                .background(RoundedRectangle(cornerRadius: 9).fill(n.index == -1 ? Color(red: 0xfc / 255, green: 0xee / 255, blue: 0xa8 / 255) : Color.black.opacity(enlarged ? 0.75 : 0.55)))
+                .background(RoundedRectangle(cornerRadius: Theme.R.row).fill(n.index == -1 ? Color(red: 0xfc / 255, green: 0xee / 255, blue: 0xa8 / 255) : Color.black.opacity(enlarged ? 0.75 : 0.55)))
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { notificationItemWidths[n.id] = $0 }   // ListItem.itemWidth
                 // Unciv ListItem: "using a large click area with no gap in between each message item. this avoids accidentally
                 // clicking in between the messages, resulting in a map click" - the padding around the entry is its own:
@@ -535,7 +539,7 @@ struct GameView: View {
             // Unciv MapOverlayToggleButton: the icon on a CHARCOAL circle (our panel), shown full while on and at half
             // alpha while off (`actor.color.a = if (getter()) 1f else 0.5f`) - no fill, no border
             // (Unciv 4X's own: a glass disc, cream while on)
-            Image(systemName: icon).font(.system(size: 10, weight: .semibold)).foregroundStyle(on ? Theme.cream : Theme.creamDim).opacity(on ? 1 : 0.55)
+            PaintedSymbol(name: icon, size: 17).foregroundStyle(on ? Theme.cream : Theme.creamDim).saturation(on ? 1 : 0).opacity(on ? 1 : 0.55)
                 .frame(width: 24, height: 24)
                 .background(Circle().fill(Color.black.opacity(0.55)))
                 .overlay(Circle().stroke(on ? Theme.gold.opacity(0.6) : Color.white.opacity(0.08), lineWidth: 0.5))
@@ -555,7 +559,7 @@ struct GameView: View {
     /// order puts the next-turn button first, the small unit button, AutoPlay and multiplayer under it.
     private var statusButtons: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            NextTurnButton(controller: controller)
+            NextTurnButton(controller: controller).clearOfCutout(in: GameView.worldSpace)
             // Unciv NextTurnAction.Waiting: another player's turn is only the next-turn button's "Waiting for [civ]...", no
             // panel over the map and nothing under the button - Unciv only polls (Multiplayer.multiplayerGameUpdater), and a
             // failed refresh shows only as the game's error in the multiplayer lists (MultiplayerGamePreview.error). Ours had
@@ -570,6 +574,7 @@ struct GameView: View {
                 // SmallUnitButton.update: `keyShortcuts.add(KeyboardBinding.Cycle)` in its "Next" form only (the Skip form
                 // leaves the key to the unit action); a disabled button does not answer
                 .modifier(ActivationKey(binding: UserSettings.checkForDueUnitsCycles || controller.worldShortcutsVetoed || !due ? nil : "Cycle") { controller.switchToNextUnit(resetDue: UserSettings.checkForDueUnitsCycles) })
+                .clearOfCutout(in: GameView.worldSpace)
             }
             if UserSettings.showAutoPlayButton || controller.isAutoPlaying {
                 // Unciv AutoPlayStatusButton: onActivation -> stop when running, else the menu; onRightClick -> AutoPlay directly
@@ -599,10 +604,11 @@ struct GameView: View {
                     MenuRow(title: L("AutoPlay Civilians Once")) { civilians() }.modifier(ActivationKey(key: "c", action: civilians))
                     MenuRow(title: L("AutoPlay Economy Once")) { economy() }.modifier(ActivationKey(key: "e", action: economy))
                 }
+                .clearOfCutout(in: GameView.worldSpace)
             }
             // Unciv updateMultiplayerStatusButton: for an online game, or any game with "Enable multiplayer status button in
             // singleplayer games"; last in the wrapped StatusButtons (`row(); add(it).padTop(padYSpace).right()`)
-            if controller.state.settings.isOnline || UserSettings.multiplayerStatusInSingleplayer { MultiplayerStatusButton(controller: controller) }
+            if controller.state.settings.isOnline || UserSettings.multiplayerStatusInSingleplayer { MultiplayerStatusButton(controller: controller).clearOfCutout(in: GameView.worldSpace) }
         }
     }
 
@@ -619,12 +625,12 @@ struct GameView: View {
     /// Unciv bottomUnitTable: the bottom left corner (x = 0, y = 0), with unitActionsTable stacked on top of it (WorldHUDLayout).
     @ViewBuilder private var unitTableArea: some View {
         if !controller.rulesetHasGameUnits { EmptyView() }   // another game's ruleset active over the world screen
-        else if let spy = controller.selectedSpy { SpyPanel(controller: controller, spy: spy) }
+        else if let spy = controller.selectedSpy { SpyPanel(controller: controller, spy: spy).clearOfCutout(in: GameView.worldSpace) }
         else if let u = controller.selectedUnit { UnitPanel(controller: controller, unit: u).id(u.id).transition(UserSettings.animateUnitActionsMenu ? .move(edge: .leading).combined(with: .opacity) : .identity) }   // Unciv "Animate Unit actions menu"
         // Unciv CityPresenter: our city, or anyone's for a spectator (UnitTable.tileSelected: isOwnerOf || isSpectator)
-        else if let c = controller.selectedCity, !controller.showCity, c.civId == controller.state.playerId || controller.state.player.isSpectator { CityPanel(controller: controller, city: c) }
+        else if let c = controller.selectedCity, !controller.showCity, c.civId == controller.state.playerId || controller.state.player.isSpectator { CityPanel(controller: controller, city: c).clearOfCutout(in: GameView.worldSpace) }
         // Unciv UnitTable.update: the summary is hidden only when the civ has no units
-        else if !controller.state.units(of: controller.state.playerId).isEmpty { SummaryPanel(controller: controller) }
+        else if !controller.state.units(of: controller.state.playerId).isEmpty { SummaryPanel(controller: controller).clearOfCutout(in: GameView.worldSpace) }
     }
 
     /// Unciv's bottom right corner: `minimapWrapper.x = stage.width - width` with y = 0 and the ZoomButtonPair to the left
@@ -638,6 +644,7 @@ struct GameView: View {
                 Group {
                     overlayToggles.coversNotificationsBottom(in: Self.worldSpace)
                     MinimapView(controller: controller).coversNotificationsBottom(in: Self.worldSpace)
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.worldSpace)).minY } action: { minimapTop = $0 }
                 }.opacity(controller.uiEnabled ? 1 : 0)   // toggleUI: minimapWrapper
             }
         }
@@ -660,7 +667,7 @@ struct GameView: View {
     /// (behind the others, as it is behind the top bar), the status buttons, the unit table, the minimap with its buttons,
     /// the tile info beside them and the battle table on top
     private var worldHUD: some View {
-        WorldHUDLayout(stageHeight: notificationsLayerFrame.height) {
+        WorldHUDLayout(stageHeight: notificationsLayerFrame.height, cutout: cutoutZone, minimapTop: minimapTop) {
             tutorialTaskView
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.worldSpace)) } action: { tutorialTaskFrame = $0 }
                 .opacity(controller.uiEnabled ? 1 : 0)   // Unciv toggleUI: tutorialTaskTable
@@ -823,14 +830,14 @@ struct TopBar<Menu: View>: View {
                     // addStat("Culture"): no PolicyPickerScreen when the ruleset has no policy branches (WorldScreenTopBarStats.kt:110-113)
                     Button { if !s.rs.policyBranches.isEmpty { controller.showPolicies = true } } label: { stat("Culture", GameView.rateLabel(culture), rate: policyTurns, color: Theme.cream) }
                     if s.religionEnabled { Button { overviewTab = "Religion" } label: { stat("Faith", Translations.shared.numberTr(Int(civ.faithStored)), rate: GameView.rateLabel(s.faithForNextTurn(civ.id)), color: Theme.cream) } }   // Unciv: statsForNextTurn.faith
-                    else { Text(L("Religion: Off")).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.creamDim) }   // Unciv WorldScreenTopBarStats
+                    else { Text(L("Religion: Off")).font(Theme.font(.s, weight: .medium)).foregroundStyle(Theme.creamDim) }   // Unciv WorldScreenTopBarStats
                 }
             }
             Spacer(minLength: 4)
             // Unciv WorldScreenTopBarResources: the turn and year, the Maya year opening the Long Count popup
             Button { if s.isLongCountDisplay(civ.id) { controller.showMayaCalendar = true } else { controller.showVictory = true } } label: {
                 InlineIcons.text("⏳\u{2009}" + Translations.shared.numberTr(s.uncivTurns) + " · " + s.yearString(for: civ.id), size: 12.5)
-                    .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.gold).lineLimit(1).fixedSize()
+                    .font(Theme.font(.s, weight: .semibold)).foregroundStyle(Theme.gold).lineLimit(1).fixedSize()
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(Capsule().fill(Color.black.opacity(0.35)))
             }
@@ -841,7 +848,7 @@ struct TopBar<Menu: View>: View {
                         HStack(spacing: 7) {
                             ForEach(strategic, id: \.key) { r in
                                 let perTurn = s.rs.resources[r.key]?.isStockpiled == true ? (stockpileSupply[r.key] ?? 0) : 0
-                                HStack(spacing: 2) { ArtIcon(name: r.key, folder: "ResourceIcons", fallback: "cube", size: 15); Text(perTurn == 0 ? Translations.shared.numberTr(r.value) : "\(Translations.shared.numberTr(r.value)) (\(perTurn > 0 ? "+" : "")\(perTurn))").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(r.value < 0 ? Theme.danger : Theme.cream) }
+                                HStack(spacing: 2) { ArtIcon(name: r.key, folder: "ResourceIcons", fallback: "cube", size: 15); Text(perTurn == 0 ? Translations.shared.numberTr(r.value) : "\(Translations.shared.numberTr(r.value)) (\(perTurn > 0 ? "+" : "")\(perTurn))").font(Theme.font(.s, weight: .semibold)).foregroundStyle(r.value < 0 ? Theme.danger : Theme.cream) }
                             }
                         }
                     }
@@ -850,17 +857,17 @@ struct TopBar<Menu: View>: View {
             }
             // Unciv WorldScreenTopBar.OverviewAndSupplyTable: the supply warning is its own button and opens the Units page
             if s.unitSupplyDeficit(civ.id) > 0 {
-                Button { overviewTab = "Units" } label: { Text("!").font(.system(size: 13, weight: .black)).foregroundStyle(Theme.danger) }.buttonStyle(.uncivPlain)
+                Button { overviewTab = "Units" } label: { Text("!").font(Theme.font(.m, weight: .black)).foregroundStyle(Theme.danger) }.buttonStyle(.uncivPlain)
             }
             // Unciv WorldScreenTopBar overviewButton: openEmpireOverview() with no category - the last page viewed
             Button { overviewTab = UserSettings.overviewLastPage } label: {
-                Image(systemName: "chart.bar.xaxis").font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.cream.opacity(0.9))
+                PaintedSymbol(name: "chart.bar.xaxis", size: 22).foregroundStyle(Theme.cream.opacity(0.9))
                     .frame(width: 28, height: 24)
             }.accessibilityLabel(Text(L("Overview")))
         }
         .foregroundStyle(Theme.cream).padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 10)
         .background(
-            LinearGradient(colors: [Color.black.opacity(0.78), Color.black.opacity(0.55), Color.black.opacity(0.0)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Color.black.opacity(0.78), Color.black.opacity(0.55), Color.black.opacity(0.0)], startPoint: .top, endPoint: .bottom).bleedIntoCutout()
         )
         .opacity(controller.uiEnabled ? 1 : 0)   // Unciv toggleUI: `topBar.isVisible = uiEnabled`
         // Unciv WorldScreenTopBar: the stats and resources tables carry only their tinted background - no line under the bar
@@ -880,20 +887,20 @@ struct TopBar<Menu: View>: View {
                     // (UncivSound.Paper, KeyboardBinding.TechnologyTree)
                     if viewing.isSpectator {
                         Button { controller.toggleFogOfWar() } label: {
-                            Text(L("Fog of War")).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                            Text(L("Fog of War")).font(Theme.font(.s, weight: .semibold)).lineLimit(1)
                                 .padding(.horizontal, 10).padding(.vertical, 5)
                                 .glassPill(highlighted: controller.fogOfWar)
-                        }.buttonSound(.paper)   // Unciv TechPolicyDiplomacyButtons.kt:65, 73: UncivSound.Paper
+                        }.clearOfCutout(in: GameView.worldSpace).buttonSound(.paper)   // Unciv TechPolicyDiplomacyButtons.kt:65, 73: UncivSound.Paper
                     }
                     if !s.rs.techs.isEmpty && !s.cities(of: viewing.id).isEmpty && (viewing.currentTech != nil || !s.researchableTechs(for: viewing).isEmpty || !viewing.techs.isEmpty) {
                     Button { controller.showTech = true } label: {
                         HStack(spacing: 5) {
-                            if let t = viewing.currentTech { ArtIcon(name: t, folder: "TechIcons", fallback: "book", size: 19) } else { Image(systemName: "book").font(.system(size: 14)) }
-                            Text(viewing.currentTech.map { "\(L($0))\(techTurns(s, viewing, s.scienceForNextTurn(viewing.id)))" } ?? (s.researchableTechs(for: viewing).isEmpty ? L("Technologies") : L("{Pick a tech}!"))).font(.system(size: 13, weight: .semibold)).lineLimit(1)   // Unciv updateTechButton: "{Pick a tech}!".tr()
+                            if let t = viewing.currentTech { ArtIcon(name: t, folder: "TechIcons", fallback: "book", size: 19) } else { PaintedSymbol(name: "book", size: 19) }
+                            Text(viewing.currentTech.map { "\(L($0))\(techTurns(s, viewing, s.scienceForNextTurn(viewing.id)))" } ?? (s.researchableTechs(for: viewing).isEmpty ? L("Technologies") : L("{Pick a tech}!"))).font(Theme.font(.m, weight: .semibold)).lineLimit(1)   // Unciv updateTechButton: "{Pick a tech}!".tr()
                         }
                         .padding(.leading, 5).padding(.trailing, 10).padding(.vertical, 4)
                         .glassPill()
-                    }.buttonSound(.paper)   // Unciv TechPolicyDiplomacyButtons.kt:65, 73: UncivSound.Paper
+                    }.clearOfCutout(in: GameView.worldSpace).buttonSound(.paper)   // Unciv TechPolicyDiplomacyButtons.kt:65, 73: UncivSound.Paper
                     }
                 HStack(spacing: Theme.stage(10)) {   // each cell `padRight(10f)`
                     // Unciv updatePolicyButton: only once the viewing civ has adopted policies or can adopt one; it opens
@@ -914,12 +921,13 @@ struct TopBar<Menu: View>: View {
                     // Unciv 4X's own (21 Oct): a round "no ads" button that opens the Remove Ads offer, gone once it is bought
                     NoAdsBadge()
                 }
+                .clearOfCutout(in: GameView.worldSpace)
                 .padding(.top, Theme.stage(10))   // the policy row's `padTop(10f)`, there whether or not a button stands above it
             }
             .opacity(controller.uiEnabled ? 1 : 0)   // Unciv toggleUI: `techPolicyAndDiplomacy.isVisible = uiEnabled` - the chatButton, an actor of its own, stays (WorldScreen.kt:328-340)
                 // Unciv ChatButton.updatePosition: under techPolicyAndDiplomacy (the multiplayer status button is one of the
                 // StatusButtons under the next-turn button)
-                if s.settings.isOnline { ChatButton(controller: controller) }
+                if s.settings.isOnline { ChatButton(controller: controller).clearOfCutout(in: GameView.worldSpace) }
             }
             .foregroundStyle(Theme.cream)
             .padding(.leading, Theme.stage(10)).padding(.top, Theme.stage(15))   // `setPosition(10f, worldScreen.topBar.y - height - 15f)`
@@ -942,13 +950,13 @@ struct TopBar<Menu: View>: View {
         HStack(spacing: 3) {
             // (20 Oct: larger - the bar's row had room and on a phone, at the HUD's 0.8, the numbers read at 8-9 points)
             ArtIcon(name: icon, folder: "StatIcons", fallback: "circle.fill", size: 17)
-            InlineIcons.text(text, size: 14).font(.system(size: 14, weight: .semibold)).foregroundStyle(color).lineLimit(1)
-            if let rate { InlineIcons.text(rate, size: 11.5).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.creamDim).lineLimit(1) }
+            InlineIcons.text(text, size: 14).font(Theme.font(.m, weight: .semibold)).foregroundStyle(color).lineLimit(1)
+            if let rate { InlineIcons.text(rate, size: 11.5).font(Theme.font(.s, weight: .medium)).foregroundStyle(Theme.creamDim).lineLimit(1) }
         }
     }
     /// Unciv 4X's own: a round glass button, gold when it calls for attention
     private func iconButton(_ name: String, highlighted: Bool) -> some View {
-        Image(systemName: name).font(.system(size: 15, weight: .semibold)).foregroundStyle(highlighted ? Theme.panelDark : Theme.cream.opacity(0.9))
+        PaintedSymbol(name: name, size: 24).foregroundStyle(highlighted ? Theme.panelDark : Theme.cream.opacity(0.9))
             .frame(width: 36, height: 36)
             .background(Circle().fill(highlighted ? AnyShapeStyle(Theme.gold) : AnyShapeStyle(Color.black.opacity(0.58))))
             .overlay(Circle().stroke(highlighted ? Theme.gold : Color.white.opacity(0.1), lineWidth: 0.5))
@@ -983,9 +991,9 @@ struct NextTurnButton: View {
                     if let name = icon(action) {
                         Image(systemName: name).font(.system(size: 13, weight: .semibold))
                     }
-                    Text(L(action.text)).font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize()
+                    Text(L(action.text)).font(Theme.font(.m, weight: .semibold)).lineLimit(1).fixedSize()
                 }
-                if let sub { Text(sub).font(.system(size: 10, weight: .medium)).opacity(0.75).lineLimit(1).fixedSize() }
+                if let sub { Text(sub).font(Theme.font(.xs, weight: .medium)).opacity(0.75).lineLimit(1).fixedSize() }
             }
             .padding(.horizontal, 12).padding(.vertical, sub == nil ? 7 : 4)
             .overlay(alignment: .bottom) {
@@ -1018,9 +1026,10 @@ struct NextTurnButton: View {
         // NextTurnMenuNextTurn 'n', NextTurnMenuMoveAutomatedUnits 'm' (their default keys; the Keys page has no rows for them)
         .guideTarget("nextTurn")   // FirstGameGuide
         .themedMenu(isPresented: $controller.showNextTurnMenu) {
-            let next = { controller.showNextTurnMenu = false; controller.endTurn() }
+            let hasTrade = controller.hasPendingTradeRequests   // 5.0.8: the waiting trade in place of "Next Turn"
+            let next = { controller.showNextTurnMenu = false; if hasTrade { controller.reviewTradeRequests() } else { controller.endTurn() } }
             let moveAutomated = { controller.showNextTurnMenu = false; controller.moveAutomatedUnits() }
-            MenuRow(title: L("Next Turn")) { next() }   // worldScreen.nextTurn() - "Pass a turn" is only confirmedNextTurn's (NextTurnMenu.kt:23-25)
+            MenuRow(title: L(hasTrade ? "Trade request" : "Next Turn")) { next() }   // worldScreen.nextTurn() - "Pass a turn" is only confirmedNextTurn's (NextTurnMenu.kt:23-25)
                 .modifier(ActivationKey(key: "n", action: next))
             if controller.canMoveAutomatedUnits { MenuRow(title: L("Move automated units")) { moveAutomated() }.modifier(ActivationKey(key: "m", action: moveAutomated)) }
         }
@@ -1037,6 +1046,7 @@ struct NextTurnButton: View {
         case .retryUpload, .waiting, .expandPantheon: return nil
         case .autoPlay: return "stop.fill"
         case .working: return "hourglass"
+        case .reviewTrade: return "arrow.left.arrow.right"
         case .pickGreatPerson: return "person.crop.circle.badge.plus"
         case .pickConstruction: return "hammer.fill"
         case .pickTech: return "book.fill"
@@ -1052,7 +1062,7 @@ struct NextTurnButton: View {
     private func color(_ a: GameController.NextTurnAction) -> Color {
         switch a {
         case .retryUpload: return Color(red: 0.8, green: 0.15, blue: 0.12)   // Unciv Color.RED
-        case .pickGreatPerson: return Color(red: 0.6, green: 0.5, blue: 0.15)   // Unciv Color.GOLD
+        case .reviewTrade, .pickGreatPerson: return Color(red: 0.6, green: 0.5, blue: 0.15)   // Unciv Color.GOLD
         case .pickConstruction: return Color(red: 0.6, green: 0.35, blue: 0.25)   // Unciv Color.CORAL
         case .pickTech: return Color(red: 0.25, green: 0.4, blue: 0.6)   // Unciv Color.SKY
         case .pickPolicy: return Color(red: 0.45, green: 0.3, blue: 0.6)   // Unciv Color.VIOLET
@@ -1080,15 +1090,15 @@ struct SpyPanel: View {
             IdleUnitArrow(controller: controller, previous: true)   // Unciv UnitTable: the idle buttons stay with the spy
             ArtIcon(name: "Spy_White", folder: "OtherIcons", fallback: "person.fill.viewfinder", size: 30)
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: L(spy.name)).font(Theme.heading(15)).foregroundStyle(Theme.gold)
+                Text(verbatim: L(spy.name)).font(Theme.heading(16)).foregroundStyle(Theme.gold)
                 HStack(spacing: 2) { ForEach(0..<max(0, rank), id: \.self) { _ in Image(systemName: "star.fill").font(.system(size: 14)).foregroundStyle(rankColor) } }
             }
             IdleUnitArrow(controller: controller, previous: false)
             Spacer(minLength: 0)
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panelDark.opacity(0.95)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: Theme.R.control).fill(Theme.panelDark.opacity(0.95)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.R.control).stroke(Theme.hairline, lineWidth: 1))
         // Unciv UnitTable: a tap on the table centres the map on the spy's city (SpyPresenter.position - none in the
         // hideout; setCenterPosition, selectUnit = false)
         .contentShape(Rectangle())
@@ -1110,11 +1120,11 @@ struct SummaryPanel: View {
         // Unciv 4X's own glass card (20 Oct)
         HStack(spacing: 6) {
             IdleUnitArrow(controller: controller, previous: true).scaleEffect(0.75)   // Unciv UnitTable: the idle buttons stay with the summary
-            Image(systemName: "person.3.fill").font(.system(size: 12)).foregroundStyle(Theme.cream.opacity(0.85))
+            PaintedSymbol(name: "person.3.fill", size: 20).foregroundStyle(Theme.cream.opacity(0.85))
             VStack(alignment: .leading, spacing: 1) {
-                Text(L("Units")).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.cream)
+                Text(L("Units")).font(Theme.font(.s, weight: .semibold)).foregroundStyle(Theme.cream)
                 let parts = [idle > 0 ? L("[\(idle)] idle") : nil, waiting > 0 ? L("[\(waiting)] skipping") : nil].compactMap { $0 }
-                if !parts.isEmpty { Text(parts.joined(separator: ", ")).font(.system(size: 9, weight: .medium)).foregroundStyle(Theme.creamDim) }
+                if !parts.isEmpty { Text(parts.joined(separator: ", ")).font(Theme.font(.xs, weight: .medium)).foregroundStyle(Theme.creamDim) }
             }
             // its own width: in a narrow window (a foldable's outer display) the corner squeezed "Units" into "Unit / s"
             .fixedSize(horizontal: true, vertical: false)
@@ -1150,8 +1160,8 @@ struct TutorialPopup: View {
                         .modifier(ActivationKey(key: carriesKeys ? .space : nil) { controller.dismissTip() })
                 }
                 .padding(16).frame(maxWidth: 420)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panel))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.gold, lineWidth: 1))
+                .background(RoundedRectangle(cornerRadius: Theme.R.control).fill(Theme.panel))
+                .overlay(RoundedRectangle(cornerRadius: Theme.R.control).stroke(Theme.gold, lineWidth: 1))
                 .padding(24)
             }
             .keyPopup(carriesKeys)

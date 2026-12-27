@@ -39,7 +39,7 @@ extension UniqueTypeInfo {
         UniqueTypeInfo("PercentProductionBuildingsInCapital", "[relativeAmount]% Production towards any buildings that already exist in the Capital", "[]% Production towards any buildings that already exist in the Capital", false, false, false, [.global, .followerBelief], [[.relativeNumber]]),
         UniqueTypeInfo("PercentYieldFromPillaging", "[relativeAmount]% Yield from pillaging tiles", "[]% Yield from pillaging tiles", false, false, false, [.global, .unit], [[.relativeNumber]]),
         UniqueTypeInfo("PercentHealthFromPillaging", "[relativeAmount]% Health from pillaging tiles", "[]% Health from pillaging tiles", false, false, false, [.global, .unit], [[.relativeNumber]]),
-        UniqueTypeInfo("CityStateMilitaryUnits", "Provides military units every ≈[positiveAmount] turns", "Provides military units every ≈[] turns", false, false, false, [.cityState], [[.positiveNumber]]),
+        UniqueTypeInfo("CityStateMilitaryUnits", "Provides [baseUnitFilter] units every ≈[positiveAmount] turns", "Provides [] units every ≈[] turns", false, false, false, [.cityState], [[.baseUnitFilter], [.positiveNumber]]),   // Unciv 5.0.5 (2831b215d), by hand
         UniqueTypeInfo("CityStateUniqueLuxury", "Provides a unique luxury", "Provides a unique luxury", false, false, false, [.cityState], []),
         UniqueTypeInfo("CityStateGiftedUnitsStartWithXp", "Military Units gifted from City-States start with [positiveAmount] XP", "Military Units gifted from City-States start with [] XP", false, false, false, [.global], [[.positiveNumber]]),
         UniqueTypeInfo("CityStateMoreGiftedUnits", "Militaristic City-States grant units [positiveAmount] times as fast when you are at war with a common nation", "Militaristic City-States grant units [] times as fast when you are at war with a common nation", false, false, false, [.global], [[.positiveNumber]]),
@@ -295,6 +295,7 @@ extension UniqueTypeInfo {
         UniqueTypeInfo("CanSeeInvisibleUnits", "Can see invisible [mapUnitFilter] units", "Can see invisible [] units", false, false, false, [.unit], [[.mapUnitFilter]]),
         UniqueTypeInfo("RuinsUpgrade", "May upgrade to [unit] through ruins-like effects", "May upgrade to [] through ruins-like effects", false, false, false, [.unit], [[.unitName]]),
         UniqueTypeInfo("CanUpgrade", "Can upgrade to [unit]", "Can upgrade to []", false, false, false, [.unit], [[.unitName]]),
+        UniqueTypeInfo("CannotUpgrade", "Cannot upgrade", "Cannot upgrade", false, false, false, [.unit], []),   // Unciv 5.0.4 (ad2ba56ff), by hand
         UniqueTypeInfo("DestroysImprovementUponAttack", "Destroys tile improvements when attacking", "Destroys tile improvements when attacking", false, false, false, [.unit], []),
         UniqueTypeInfo("CannotMove", "Cannot move", "Cannot move", false, false, false, [.unit], []),
         UniqueTypeInfo("DoubleMovementOnTerrain", "Double movement in [terrainFilter]", "Double movement in []", false, false, false, [.unit], [[.terrainFilter]]),
@@ -463,6 +464,8 @@ extension UniqueTypeInfo {
         UniqueTypeInfo("ConditionalBuildingNotBuiltByAnybody", "if [buildingFilter] is not constructed by anybody", "if [] is not constructed by anybody", false, true, false, [.conditional], [[.buildingFilter]]),
         UniqueTypeInfo("ConditionalWithResource", "with [resource]", "with []", false, true, false, [.conditional], [[.resource]]),
         UniqueTypeInfo("ConditionalWithoutResource", "without [resource]", "without []", false, true, false, [.conditional], [[.resource]]),
+        UniqueTypeInfo("ConditionalInternationalProjectPlurality", "if our contribution is the highest", "if our contribution is the highest", false, true, false, [.conditional], []),
+        UniqueTypeInfo("ConditionalInternationalProjectContributionAbove", "if contribution is above [countable]%", "if contribution is above []%", false, true, false, [.conditional], [[.countable]]),
         UniqueTypeInfo("ConditionalWhenAboveAmountStatResource", "when above [amount] [stat/resource]", "when above [] []", false, true, false, [.conditional], [[.number], [.statName, .resource]]),
         UniqueTypeInfo("ConditionalWhenBelowAmountStatResource", "when below [amount] [stat/resource]", "when below [] []", false, true, false, [.conditional], [[.number], [.statName, .resource]]),
         UniqueTypeInfo("ConditionalWhenBetweenStatResource", "when between [amount] and [amount] [stat/resource]", "when between [] and [] []", false, true, false, [.conditional], [[.number], [.number], [.statName, .resource]]),
@@ -655,5 +658,6 @@ extension UniqueTypeInfo {
         UniqueTypeInfo("ModMapPreselection", "Mod preselects map [comment]", "Mod preselects map []", true, false, false, [.modOptions], [[.comment]]),
         UniqueTypeInfo("ConditionalModEnabled", "if [modFilter] is enabled", "if [] is enabled", false, true, false, [.conditional], [[.modName]]),
         UniqueTypeInfo("ConditionalModNotEnabled", "if [modFilter] is not enabled", "if [] is not enabled", false, true, false, [.conditional], [[.modName]]),
+        UniqueTypeInfo("CityStateMilitaryUnitsOld", "Provides military units every ≈[positiveAmount] turns", "Provides military units every ≈[] turns", false, false, false, [.cityState], [[.positiveNumber]]),   // Unciv 5.0.5 (2831b215d): region 99 DEPRECATED, by hand
     ]
 }

@@ -56,10 +56,10 @@ extension GameState {
     func spendFaithOnReligion(_ civId: Int) {
         guard let civ = civ(civId), !cities(of: civId).isEmpty else { return }
         // Save for great prophet: religionState != EnhancedReligion && (remaining != 0 || religionState > Pantheon)
-        if !civ.religionEnhanced && (remainingFoundableReligions() != 0 || religionStateAbovePantheon(civ)) {
+        if !civ.religionEnhanced && (remainingFoundableReligions(civId) != 0 || religionStateAbovePantheon(civ)) {
             buyGreatProphetInAnyCity(civId); return
         }
-        if remainingFoundableReligions() == 0 {
+        if remainingFoundableReligions(civId) == 0 {
             buyGreatPersonWithFaith(civId); tryBuyAnyReligiousBuilding(civId); return
         }
         // Unciv `civInfo.religionManager.religion!!`: here the state is above Pantheon, so it is set
@@ -247,7 +247,7 @@ extension GameState {
         var score: Float = 0
         // Unciv: religion != null && religionState >= Religion - the civ founding right now is not counted yet
         let founded = foundedReligionsCount
-        let maxNumberOfReligions = founded + remainingFoundableReligions()
+        let maxNumberOfReligions = founded + remainingFoundableReligions(civId)
         var gameTimeScalingPercent = 100
         // Unciv: scaled only in the FoundingReligion / EnhancingReligion states
         if state == "founding" { gameTimeScalingPercent = 100 - (founded * 100) / max(1, maxNumberOfReligions) }
@@ -307,13 +307,10 @@ extension GameState {
             // Unciv ReligionAutomation.kt:441: `civInfo.state.stateBasedRandom("ReligionAutomation.foundReligion")` - both eliminations from the SAME generator (:444-445).
             var g = stateBasedRandom("ReligionAutomation.foundReligion", civId: civId)
             if let name = favored ?? g.pick(available.filter { !allFavored.contains($0) }) ?? g.pick(available) {
-                // Unciv: religionManager.foundReligion(name, name) FIRST - the holy city's pressure, adoption, resources
-                // and stats, and shouldChoosePantheonBelief = false - and only then the beliefs are rated
-                // (chooseBeliefs over getBeliefsToChooseAtFounding) and chosen. Ours rated them before founding.
-                if foundReligionNamed(civId: civId, name: name) {
-                    let chosen = chooseBeliefsAI(civId, beliefsToChoose(civId: civId, enhancing: false, shouldChoosePantheon: false), state: "founding")
-                    chooseFoundingBeliefs(civId: civId, beliefs: chosen)
-                }
+                // Unciv 5.0.9: the beliefs are rated BEFORE foundReligion (5.0.6: after it) - without the new holy city, and
+                // with shouldChoosePantheonBelief still set, so an AI that founds without a pantheon picks one too
+                let chosen = chooseBeliefsAI(civId, beliefsToChoose(civId: civId, enhancing: false), state: "founding")
+                if foundReligionNamed(civId: civId, name: name) { chooseFoundingBeliefs(civId: civId, beliefs: chosen) }
             }
         }
         // enhanceReligion: only in the EnhancingReligion state

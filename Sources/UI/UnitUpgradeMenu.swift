@@ -54,7 +54,7 @@ struct UnitUpgradeMenuView: View {
             // Unciv BaseUnitDescriptions.getUpgradeInfoTable: the title carries the target unit's icon.
             HStack(spacing: 6) {
                 ArtIcon(name: target.name, folder: "Units", fallback: "arrow.up.circle.fill", size: 30)
-                InlineIcons.text(title, size: 15).font(Theme.heading(15)).foregroundStyle(Theme.gold).fixedSize(horizontal: false, vertical: true)
+                InlineIcons.text(title, size: 15).font(Theme.heading(16)).foregroundStyle(Theme.gold).fixedSize(horizontal: false, vertical: true)
             }
             differences(s, target)
             // Unciv disables this button rather than hiding it, so the player can look before they can pay.
@@ -121,9 +121,10 @@ extension UnitUpgradeMenuView {
     }
 
     /// Unciv UnitActionsUpgrade: whether the upgrade action exists (`action != null`) - inside our borders, with
-    /// movement left, not embarked, resource requirements met, and the gold in the bank.
+    /// movement left, no "Cannot upgrade" unique (5.0.4, ad2ba56ff: an embarked unit may upgrade), resource requirements
+    /// met, and the gold in the bank.
     static func canPerform(_ s: GameState, _ unit: Unit, to target: UnitDef) -> Bool {
-        guard let tile = s.map[unit.coord], tile.ownerCivId == unit.civId, unit.hasMovement, !s.isEmbarked(unit),
+        guard let tile = s.map[unit.coord], tile.ownerCivId == unit.civId, unit.hasMovement, !s.unitHasUnique(unit, "Cannot upgrade"),
               s.unitCanUpgrade(unit, to: target) else { return false }
         return (s.civ(unit.civId)?.gold ?? 0) >= Double(s.upgradeCost(unit, to: target))
     }

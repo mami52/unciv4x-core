@@ -166,15 +166,15 @@ extension GameState {
             // By order of preference: 1. land tiles 2. aerial distance 3. not unfriendly city-states.
             // Unciv: `tilesToCheck.sortedWith(compareBy({!it.isLand}, {it.aerialDistanceTo(destination)},
             // ::isUnfriendlyCityState))` (no isLand key for a non-land unit). The third key asks the city-state's
-            // `isRelationshipLevelLT(Friend)`, i.e. relationshipLevel(), whose Neutral/Afraid split computes
-            // getTributeWillingness and with it every major's Force (cached for the turn) - only for the pairs Java's
-            // TimSort compares whose first keys tie, so the sort is the JVM's own (kotlinSortedWith).
+            // `isRelationshipLevelLT(Friend)` (until 5.0.1 its Neutral/Afraid split computed getTributeWillingness
+            // and with it every major's Force, cached for the turn, only for the pairs Java's TimSort compares whose first
+            // keys tie; 5.0.4 no longer asks it). The sort is the JVM's own (kotlinSortedWith).
             func isUnfriendlyCityState(_ c: HexCoord) -> Int {
                 // Unciv: `getDiplomacyManager(unit.civ)?.isRelationshipLevelLT(Friend) == true` - a city-state we
                 // have not met has no diplomacy manager with us and counts as NOT unfriendly
                 guard let o = self.map[c]?.ownerCivId, o != unit.civId, self.civ(o)?.isCityState == true, mover.metCivs.contains(o)
                 else { return 0 }
-                return self.relationshipLevel(o, unit.civId) < .friend ? 1 : 0
+                return self.isRelationshipLevelLT(o, unit.civId, .friend) ? 1 : 0
             }
             var keys: [(HexCoord) -> Int] = []
             if isLandUnit { keys.append { self.map[$0]?.isLand == true ? 0 : 1 } }
@@ -457,9 +457,13 @@ extension GameState {
         updateUnitUniquesCache(unitId)   // Unciv moveToTile ends in `unit.updateUniques()`
     }
 
-    /// Unciv MapUnit.isTransportTypeOf: only air units, and only those matching a "Can carry [n] [filter] units" filter
+    /// Unciv MapUnit.isTransportTypeOf: only air units, and only those matching a "Can carry [n] [filter] units" filter.
+    /// 5.0.4 (d30f3b1d1, "Don't take units a carrier can't carry along when it moves"): `if (cannotCarry(mapUnit)) return
+    /// false` here - "Cannot be carried by [filter] units" - so the payload a moving or swapping carrier takes along, the
+    /// units it lets stay on a tile it leaves and the flag's count leave such a unit out; it was canTransport's test.
     func isTransportTypeOf(_ carrier: Unit, _ p: Unit) -> Bool {
         guard p.def.isAir else { return false }
+        if unitMatchingUniques(p, "Cannot be carried by [] units").contains(where: { unitMatches(carrier, $0.param(0)) }) { return false }
         return unitMatchingUniques(carrier, "Can carry [] [] units").contains { unitMatches(p, $0.param(1)) }
     }
 
@@ -469,7 +473,6 @@ extension GameState {
     func canTransport(_ carrier: Unit, _ p: Unit) -> Bool {
         if carrier.civId != p.civId { return false }
         if !isTransportTypeOf(carrier, p) { return false }
-        if unitMatchingUniques(p, "Cannot be carried by [] units").contains(where: { unitMatches(carrier, $0.param(0)) }) { return false }
         let carried = units(at: carrier.coord).filter { $0.def.isAir && $0.isTransported }
         return carrierAvailableCapacity(carrier, for: p, carried: carried) > 0
     }
@@ -539,10 +542,20 @@ extension GameState {
         if other.civId != unit.civId || unitCannotMove(other) || !other.hasMovement || !canReachInCurrentTurn(other, unit.coord) { return false }
         if !canMoveTo(unit, tile, allowSwap: true) { return false }
         if !canMoveTo(other, unit.coord, allowSwap: true) { return false }
+        // 5.0.6 (fceff9ad7): "Reject swaps whose path relies on unexplored tiles (guessed passability/cost) or a stale cached
+        // path whose intermediate tiles are no longer passable" (our Paradrop action is the controller's, never a swap's)
+        if !hasValidExploredPathTo(unit, tile) || !hasValidExploredPathTo(other, unit.coord) { return false }
         guard let e = escorted else { return true }
         // Check whether the escorted unit can move OR swap too
         if canMoveTo(e, tile, allowSwap: false, includeEscort: false) { return true }
         return canUnitSwapToReachableTile(e, tile, checkEscorted: false)
+    }
+
+    /// Unciv UnitMovement.hasValidExploredPathTo
+    private func hasValidExploredPathTo(_ unit: Unit, _ destination: HexCoord) -> Bool {
+        let paths = turnPaths(unit)
+        guard paths.contains(destination), let owner = civ(unit.civId) else { return false }
+        return paths.path(to: destination).allSatisfy { owner.explored.contains($0) && canPassThrough(unit, $0) }
     }
 
     func canSwap(_ a: Unit, with b: Unit) -> Bool { a.id != b.id && a.civId == b.civId && canUnitSwapTo(a, b.coord) }
@@ -581,21 +594,34 @@ extension GameState {
         let theirPayload = units(at: theirOld).filter { $0.isTransported && isTransportTypeOf(other, $0) }.map { $0.id }
         let lifted = HexCoord(-100_000, -100_000)
         func place(_ ids: [Int], _ c: HexCoord) { for id in ids { if let i = unitIndex(id) { units[i].coord = c } } }
+        // Unciv removeFromTile leaves the unit's own viewableTiles as they were: while it is off the map the civ still sees
+        // what it saw. A view computed from the off-map place was empty, and as steps 4 and 6 store no civ view, the civ
+        // went on without the swapped unit's sight (t_45 t=87: Japan lost the Dromon two tiles from its escorting Trireme).
+        func lift(_ ids: [Int]) {
+            for id in ids where unit(id) != nil {
+                let u = unit(id)!
+                _ = unitViewableTiles(u, civSight: civUniques(u.civId).filter { $0.pattern == "[] Sight" })
+                unitViewFrozen.insert(id)
+            }
+            place(ids, lifted)
+        }
+        func drop(_ ids: [Int], _ c: HexCoord) { place(ids, c); for id in ids { unitViewFrozen.remove(id) } }
         // Unciv `payload.putInTile(tile); payload.isTransported = true` - putInTile ends in moveThroughTile
         func putPayloadsIn(_ ids: [Int], _ c: HexCoord) {
             for id in ids {
+                unitViewFrozen.remove(id)
                 putPayloadInTile(id, c, evFrom: nil)
                 if let i = unitIndex(id) { units[i].isTransported = true }   // restore the flag to not leave the payload in the city
             }
         }
-        place([other.id] + theirPayload, lifted)            // Step 1: release the destination tile
+        lift([other.id] + theirPayload)            // Step 1: release the destination tile
         moveToTile(unitId, destination)                     // Step 2: perform the movement - moveToTile carries our payload along
-        place([unitId] + ourPayload, lifted)                // Step 3: release the newly taken tile
-        place([other.id], theirOld)                         // Step 4: restore the initial position after step 1 -
+        lift([unitId] + ourPayload)                // Step 3: release the newly taken tile
+        drop([other.id], theirOld)                         // Step 4: restore the initial position after step 1 -
         moveThroughTile(other.id, theirOld)                 // putInTile → moveThroughTile (its entering triggers) → cache.updateUniques
         putPayloadsIn(theirPayload, theirOld)
         moveToTile(other.id, ourOld)                        // Step 5: perform the other movement, carrying its payload
-        place([unitId], theirOld)                           // Step 6: restore the position in the new tile after step 3 -
+        drop([unitId], theirOld)                           // Step 6: restore the position in the new tile after step 3 -
         moveThroughTile(unitId, theirOld)                   // putInTile → moveThroughTile → cache.updateUniques
         putPayloadsIn(ourPayload, theirOld)
         for id in [unitId, other.id] { if let i = unitIndex(id) { units[i].mostRecentMoveType = "UnitMoved" } }
@@ -670,6 +696,7 @@ extension GameState {
         moveThroughTile(unitId, destination)
         guard let k = unitIndex(unitId) else { return }
         if [UnitOrder.sleep, .sleepUntilHealed, .fortify, .fortifyUntilHealed, .guardPost].contains(units[k].order) { units[k].order = .none }
+        units[k].isSetUp = false   // 5.0.9: a siege setup too
         units[k].mostRecentMoveType = "UnitTeleported"
         // teleportTransportedUnitsTo(origin, allowedTile): each payload is put in the tile too, in origin.getUnits() order
         if carrierCapacity(u) > 0 {

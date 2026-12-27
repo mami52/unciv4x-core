@@ -82,10 +82,12 @@ extension GameState {
     /// Unciv CivConstructions.addFreeStatBuildings: the first `amount` cities of the civ's list each get the cheapest
     /// building related to the stat, once per game.
     func addFreeStatBuildings(_ civId: Int, stat: String, amount: Int) {
-        guard amount > 0 else { return }
-        for c in cities(of: civId).prefix(amount) {
+        // Unciv 5.0.8: `remaining = amount - granted.size` - a city served once uses up a grant for good, lost or not
+        let granted = civ(civId)?.freeStatBuildingsProvided[stat] ?? []
+        let remaining = amount - granted.count
+        guard remaining > 0 else { return }
+        for c in cities(of: civId).filter({ !granted.contains($0.id) }).prefix(remaining) {
             guard let cv = civIndex(civId), let ci = cityIndex(c.id), cities[ci].civId == civId else { continue }
-            if civs[cv].freeStatBuildingsProvided[stat]?.contains(c.id) == true { continue }
             guard let building = cheapestStatBuilding(cities[ci], stat: stat) else { continue }
             civs[cv].freeStatBuildingsProvided[stat, default: []].append(c.id)
             addFreeBuilding(civId: civId, cityIndex: ci, building)
@@ -161,11 +163,14 @@ extension GameState {
     /// Unciv CivConstructions.addFreeBuildings(building, amount): the first `amount` cities each get the building
     /// once, unless they already have it or its equivalent.
     func addFreeBuildings(_ civId: Int, building: String, amount: Int) {
-        guard amount > 0, rs.buildings[building] != nil else { return }
+        guard rs.buildings[building] != nil else { return }
         let equivalent = equivalentBuilding(civId, building)
-        for c in cities(of: civId).prefix(amount) {
+        let granted = civ(civId)?.freeSpecificBuildingsProvided[equivalent] ?? []
+        let remaining = amount - granted.count
+        guard remaining > 0 else { return }
+        for c in cities(of: civId).filter({ !granted.contains($0.id) }).prefix(remaining) {
             guard let cv = civIndex(civId), let ci = cityIndex(c.id), cities[ci].civId == civId else { continue }
-            if civs[cv].freeSpecificBuildingsProvided[equivalent]?.contains(c.id) == true || containsBuildingOrEquivalent(cities[ci], building) { continue }
+            if containsBuildingOrEquivalent(cities[ci], building) { continue }
             civs[cv].freeSpecificBuildingsProvided[equivalent, default: []].append(c.id)
             addFreeBuilding(civId: civId, cityIndex: ci, equivalent)
             completeConstruction(cityIndex: ci, building: equivalent)
@@ -263,7 +268,7 @@ extension GameState {
         // The dropped entries' work stays in inProgressConstructions (our didSet parks it), settled by
         // validateInProgressConstructions below - a wonder refunded, an obsolete unit's work carried - on definitive
         // rejections only.
-        let definitive: Set<String> = ["Obsoleted", "WonderAlreadyBuilt", "NationalWonderAlreadyBuilt", "CannotBeBuiltWith", "MaxNumberBuildable"]
+        let definitive: Set<String> = ["Obsoleted", "WonderAlreadyBuilt", "NationalWonderAlreadyBuilt", "InternationalProjectAlreadyBuilt", "CannotBeBuiltWith", "MaxNumberBuildable"]
         let snapshot = combinedQueue(city)
         if EvLog.on { EvLog.probing = true }
         defer { if EvLog.on { EvLog.probing = false }; constructionProbe = nil }
@@ -335,7 +340,7 @@ extension GameState {
     /// rejections count (RejectionReason.reasonsToDefinitivelyRemoveFromQueue) - a building we merely cannot
     /// start right now (missing prerequisite, missing resource) keeps its hammers.
     func validateInProgressConstructions(cityIndex ci: Int) {
-        let definitive: Set<String> = ["Obsoleted", "WonderAlreadyBuilt", "NationalWonderAlreadyBuilt", "CannotBeBuiltWith", "MaxNumberBuildable"]
+        let definitive: Set<String> = ["Obsoleted", "WonderAlreadyBuilt", "NationalWonderAlreadyBuilt", "InternationalProjectAlreadyBuilt", "CannotBeBuiltWith", "MaxNumberBuildable"]
         let queue = combinedQueue(cities[ci])   // Unciv 4.22.18: `val queue = constructionQueue // Once for the whole pass`
         let currentName = queue.first?.name   // `inProgressConstructions.keys.filter { it != currentName }`
         for (name, banked) in cities[ci].inProgressConstructions.sorted(by: { $0.key < $1.key }) where name != currentName {

@@ -43,7 +43,7 @@ extension GameState {
         for b in city.buildings {
             guard let def = rs.buildings[b] else { continue }
             let hit = def.uniqueObjects.filter { patterns.contains($0.pattern) && $0.isLocalEffect }
-            if !hit.isEmpty { local += hit.from(def.isAnyWonder ? .wonder : .building, b) }
+            if !hit.isEmpty { local += hit.from(def.uniqueTarget, b) }
         }
         local += religionUniques(for: city).filter { patterns.contains($0.pattern) }
         local += cityLocalResourceUniques(city).filter { patterns.contains($0.pattern) }   // Unciv 5.0.1 (1177ce5c7) City.forEachLocalMatchingUnique: the local resources' local uniques

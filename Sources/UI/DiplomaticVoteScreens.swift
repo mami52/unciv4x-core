@@ -29,12 +29,12 @@ struct DiplomaticVotePickerView: View {
                             ForEach(civs) { c in
                                 // Unciv addButton: a tap picks, a double tap votes at once
                                 HStack(spacing: 8) { NationBadge(nation: c.nationDef, size: 26); Text(verbatim: L(c.nation)).font(Theme.body); Spacer() }
-                                    .padding(8).background(RoundedRectangle(cornerRadius: 8).fill(picked && chosen == c.id ? Theme.panelLight : Theme.panelDark))
+                                    .padding(8).background(RoundedRectangle(cornerRadius: Theme.R.row).fill(picked && chosen == c.id ? Theme.panelLight : Theme.panelDark))
                                     .contentShape(Rectangle())
                                     .uncivTaps(onTap: { Audio.shared.playButton(.click); chosen = c.id; picked = true }, onDoubleTap: { controller.castDiplomaticVote(for: c.id) })
                             }
                             HStack(spacing: 8) { ArtIcon(name: "Stop", folder: "OtherIcons", fallback: "hand.raised.slash.fill", size: 26); Text(L("Abstain")).font(Theme.body); Spacer() }
-                                .padding(8).background(RoundedRectangle(cornerRadius: 8).fill(picked && chosen == nil ? Theme.panelLight : Theme.panelDark))
+                                .padding(8).background(RoundedRectangle(cornerRadius: Theme.R.row).fill(picked && chosen == nil ? Theme.panelLight : Theme.panelDark))
                                 .contentShape(Rectangle())
                                 .uncivTaps(onTap: { Audio.shared.playButton(.click); chosen = nil; picked = true }, onDoubleTap: { controller.castDiplomaticVote(for: nil) })
                         }

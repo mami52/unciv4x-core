@@ -136,10 +136,12 @@ extension GameState {
             }
             // Unciv CityConstructions.endTurn: rounded production plus the last completion's overflow
             if GameState.evlogOn { ev(civId, "PROD_ADD", EvLog.name(cities[idx].name), EvLog.f1(Double(Float(stats.total.production))), String(cities[idx].productionOverflow)) }
+            if contributeToInternationalProject(p, Stats.roundToInt(stats.total.production) + cities[idx].productionOverflow, civId: civId) { cities[idx].productionOverflow = 0 } else {
             if !cities[idx].inProgressOrder.contains(p.name) { cities[idx].inProgressOrder.append(p.name) }   // addProductionPoints: `if (!containsKey) [name] = 0`
             cities[idx].productionStored += (stats.total.production + 0.5).rounded(.down) + Double(cities[idx].productionOverflow)
             cities[idx].productionOverflow = 0
             cities[idx].workDoneOn = p.name
+            }
             // Unciv CityConstructions.endTurn stops here: what was paid for is finished at the start of the next turn (constructIfEnough)
         } else if !city.convertProductionTo.isEmpty, productionConversions(for: civId).contains(city.convertProductionTo) {
             // "Enables conversion of city production to [Gold]" – Wealth / Research processes at 25%.
@@ -262,6 +264,11 @@ extension GameState {
                 chooseNextConstructionIfAutomated(cityId: city.id)
             }
             guard let idx = cityIndex(city.id), let p = cities[idx].currentProduction else { continue }
+            // Unciv 5.0.7: a project whose total has been reached - by whoever contributed - is completed by the first city building it
+            if case .building(let name) = p, let project = internationalProject(name) {
+                if internationalProjectIsConstructed(project) { completeInternationalProject(name) }
+                continue
+            }
             // `inProgressConstructions.containsKey(constructionName) && ... >= productionCost`: a construction chosen just now
             // completes only on work banked under its name - a free (cost 0) one never worked on waits for its first
             // production (DeCiv's Hex Corporation)

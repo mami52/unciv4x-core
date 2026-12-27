@@ -243,7 +243,7 @@ struct CivilopediaScreen: View {
                 showHistoryMenu = false
                 CivilopediaHistory.navigateTo(index, entry) { _ = navigateToHistoryEntry($0) }
             } label: {
-                Text(verbatim: L(entry.category) + " - " + L(entry.entry)).font(Theme.font(13))
+                Text(verbatim: L(entry.category) + " - " + L(entry.entry)).font(Theme.font(14))
                     .foregroundStyle(isCurrent ? Theme.good : Theme.cream).lineLimit(2).multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10).padding(.vertical, 7)
@@ -295,7 +295,7 @@ struct CivilopediaScreen: View {
     private func subCategoryHeader(_ name: String) -> some View {
         HStack(spacing: 6) {
             Rectangle().fill(Theme.goldDim.opacity(0.7)).frame(minWidth: 6, maxWidth: .infinity).frame(height: 1)
-            Text(L(name)).font(Theme.heading(13)).foregroundStyle(Theme.gold).fixedSize()
+            Text(L(name)).font(Theme.heading(14)).foregroundStyle(Theme.gold).fixedSize()
             Rectangle().fill(Theme.goldDim.opacity(0.7)).frame(minWidth: 6, maxWidth: .infinity).frame(height: 1)
         }.padding(.top, 8).padding(.bottom, 2)
     }
@@ -329,7 +329,7 @@ struct CivilopediaScreen: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 10) {
                         entryIcon(e, size: 36)
-                        Text(verbatim: L(e.name)).font(Theme.heading(20)).foregroundStyle(Theme.gold).fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: L(e.name)).font(Theme.heading(22)).foregroundStyle(Theme.gold).fixedSize(horizontal: false, vertical: true)
                     }
                     Divider2().padding(.vertical, 4)
                     // Unciv BaseUnitDescriptions: "Size of Unitset art in Civilopedia" puts the unit's art on top, centred -
@@ -382,7 +382,7 @@ struct CivilopediaScreen: View {
 
     /// An icon from the bundled art, or nothing when the art does not exist (Unciv shows no image then).
     @ViewBuilder private func art(_ name: String, _ folder: String, _ size: CGFloat) -> some View {
-        if let img = Art.shared.image(name, folder: folder) {
+        if let img = (folder == "Tiles" ? MapPicture.terrain(name) : nil) ?? Art.shared.image(name, folder: folder) {
             Image(uiImage: img).resizable().interpolation(.medium).frame(width: size, height: size)
         }
     }
@@ -399,7 +399,13 @@ struct CivilopediaScreen: View {
     @ViewBuilder private func policyIcon(_ name: String, size: CGFloat) -> some View {
         let complete = name.hasSuffix(" Complete")
         let policyName = complete ? name.replacingOccurrences(of: " Complete", with: "") : name
-        if let img = Art.shared.image(policyName, folder: "PolicyBranchIcons") {
+        if let img = Art.shared.image(policyName, folder: "PolicyBranchIcons"), Art.shared.isPainted(policyName, folder: "PolicyBranchIcons") {
+            // our painted branch emblem, as drawn (a completion entry shown faded, as Unciv's brown one reads paler)
+            Image(uiImage: img).resizable().interpolation(.medium).scaledToFit()
+                .frame(width: size * 0.8, height: size * 0.8).opacity(complete ? 0.75 : 1)
+                .frame(width: size, height: size)
+                .background(Circle().fill(Theme.panelDark))
+        } else if let img = Art.shared.image(policyName, folder: "PolicyBranchIcons") {
             Image(uiImage: img).renderingMode(.template).resizable().interpolation(.medium)
                 .foregroundStyle(complete ? Color(red: 0x8b / 255, green: 0x45 / 255, blue: 0x13 / 255) : Color(red: 0x11 / 255, green: 0x11 / 255, blue: 0x11 / 255))   // libGDX Color.BROWN, ImageGetter.CHARCOAL
                 .frame(width: size * 0.75, height: size * 0.75)
@@ -855,7 +861,7 @@ struct CivilopediaScreen: View {
                         HStack(spacing: 8) {
                             Text(L("Search text:")).font(Theme.heading(14)).foregroundStyle(Theme.gold)
                             TextField("", text: $searchText).textFieldStyle(.plain).foregroundStyle(.black).padding(8)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white)).autocorrectionDisabled()
+                                .background(RoundedRectangle(cornerRadius: Theme.R.chip).fill(Color.white)).autocorrectionDisabled()
                                 .textInputAutocapitalization(.never)
                                 .focused($searchFocused)
                                 .onAppear { searchFocused = true; if let t = StoreShots.pediaSearch, searchResults == nil { searchText = t; searchMod = StoreShots.pediaSearchMod; runSearch() } }   // Unciv showListeners: keyboardFocus = searchText
@@ -876,14 +882,14 @@ struct CivilopediaScreen: View {
                                     Image(systemName: "chevron.up.chevron.down").foregroundStyle(Theme.gold)
                                 }
                                 .font(Theme.body).padding(8)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.fill))
-                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.hairline, lineWidth: 1))
+                                .background(RoundedRectangle(cornerRadius: Theme.R.chip).fill(Theme.fill))
+                                .overlay(RoundedRectangle(cornerRadius: Theme.R.chip).stroke(Theme.hairline, lineWidth: 1))
                             }
                         }
                         if let results = searchResults {
                             // Unciv ExpanderTab("Results")
                             Button { withAnimation { resultsExpanded.toggle() } } label: {
-                                HStack { Text(L("Results")).font(Theme.heading(13)).foregroundStyle(Theme.gold); Spacer(); Image(systemName: resultsExpanded ? "chevron.up" : "chevron.down").foregroundStyle(Theme.creamDim) }
+                                HStack { Text(L("Results")).font(Theme.heading(14)).foregroundStyle(Theme.gold); Spacer(); Image(systemName: resultsExpanded ? "chevron.up" : "chevron.down").foregroundStyle(Theme.creamDim) }
                             }.buttonStyle(.uncivPlain)
                             if resultsExpanded {
                                 if results.isEmpty {
@@ -1003,7 +1009,7 @@ struct CivilopediaScreen: View {
         let nations = rs.nationOrder.compactMap { rs.nations[$0] }.filter { $0.personality == p.name }.map { O.fl(L("See also: [\($0.name)]"), link: "Nation/\($0.name)") }
         if !nations.isEmpty { out += nations + [O.blank] }
         if !p.preferredVictoryType.isEmpty && p.preferredVictoryType != "Neutral" { out += [O.fl(L("Preferred victory type: [\(p.preferredVictoryType)]")), O.blank] }
-        let biases: [(String, Double)] = [("Productive", p.production), ("Prolific", p.food), ("Greedy", p.gold), ("Scientific", p.science),
+        let biases: [(String, Double)] = [("Productive", p.production), ("Prolific", p.food), ("Greedy", p.gold), ("Rational", p.science),
                                           ("Cultured", p.culture), ("Hedonistic", p.happiness), ("Religious", p.faith), ("Militaristic", p.military),
                                           ("Pushy", p.aggressive), ("Warmonger", p.declareWar), ("Trader", p.commerce),
                                           ("Negotiator", p.diplomacy), ("Stalwart", p.loyal), ("Expansionistic", p.expansion),
@@ -1158,47 +1164,63 @@ struct CivilopediaScreen: View {
                 L("Golden age length modifier: [\(pct(sp.goldenAgeLengthModifier))]%⌣"),
                 L("Adjacent city religious pressure: [\(Int(sp.religiousPressureAdjacentCity))]☮"),
                 L("Peace deal duration: [\(sp.peaceDealDuration)] turns⏳"),
-                L("Start year: [\(L("[\(year)] " + (sp.startYear < 0 ? "BC" : "AD")))]")]
+                // `"Start year: [" + ("{[${abs(startYear).toInt()}] BC}]").tr()`: the year a bracketed number, so grouped ("4,000 BC")
+                L("Start year: [\(L("[\(Translations.shared.numberTr(year))] " + (sp.startYear < 0 ? "BC" : "AD")))]")]
     }
     /// Unciv Era.getCivilopediaTextLines: embark strength, buy/research-agreement costs, the era's techs, uniques, then "See also" policy branches.
     /// The techs in ruleset.technologies order, each linked; the uniques after an empty line; the era's policy branches.
     private func eraLines(_ e: EraDef, _ rs: Ruleset) -> [PediaLine] {
         var out = [L("Embarked strength: [\(e.embarkDefense)]†"), L("Base unit buy cost: [\(e.baseUnitBuyCost)]¤"), L("Research agreement cost: [\(e.researchAgreementCost)]¤"), ""].map { ObjectDescriptions.fl($0) }
-        out += rs.techOrder.compactMap { rs.techs[$0] }.filter { $0.era == e.name }.map { ObjectDescriptions.fl(L($0.name), link: "Technology/\($0.name)") }
+        // `addObjects(ruleset.technologies.values.filter { it.era() == name })`: name and link at indent 1 (5.0.4, 76d0bd31e)
+        out += rs.techOrder.compactMap { rs.techs[$0] }.filter { $0.era == e.name }.map { ObjectDescriptions.fl(L($0.name), link: "Technology/\($0.name)", indent: 1) }
         out += ObjectDescriptions.uniqueFLines(e.uniques, rs: rs, s: state)
         let branches = rs.policyBranches.filter { $0.era == e.name }
-        if !branches.isEmpty { out += [ObjectDescriptions.blank, ObjectDescriptions.fl(L("See also") + ":")] + branches.map { ObjectDescriptions.fl(L($0.name), link: "Policy/\($0.name)") } }
+        if !branches.isEmpty { out += [ObjectDescriptions.blank, ObjectDescriptions.fl(L("See also") + ":")] + branches.map { ObjectDescriptions.fl(L($0.name), link: "Policy/\($0.name)", indent: 1) } }   // addSeeAlso: indent 1
         return out
     }
-    /// Unciv Promotion.getCivilopediaTextLines: its uniques, the promotions it needs, the units and unit types it is
-    /// available for, the units that get it free, and the buildings and terrains that grant it
+    /// Unciv Promotion.getCivilopediaTextLines: its uniques, the promotions it needs, the ones it leads to, the units and
+    /// unit types it is available for, the units that get it free, and the buildings and terrains that grant it.
+    /// 5.0.4 (76d0bd31e, "Formatted line list builder 3"): the lists are `addObjects` - name and link at indent 1 -, a
+    /// "Leads to" section is new, and "Available for" names the units, then the unit types, then whatever is neither
+    /// (unlinked, "so a modder can see mistakes here too"), each name once.
     private func promotionLines(_ p: PromotionDef) -> [PediaLine] {
         typealias O = ObjectDescriptions
-        // uniquesToCivilopediaTextLines(leadingSeparator = null)
+        // addUniques(SeparatorType.None)
         var out = O.uniqueFLines(p.uniques, rs: rs, s: state, leading: false)
         // only prerequisites the ruleset has
         let pre = p.prerequisites.filter { rs.promotions[$0] != nil }
         if !pre.isEmpty {
             out.append(O.blank)
             if pre.count == 1 { out.append(O.fl(L("Requires [\(pre[0])]"), link: "Promotion/\(pre[0])")) }
-            else { out.append(O.fl(L("Requires at least one of the following:"))); out += pre.map { O.fl(L($0), link: "Promotion/\($0)") } }
+            else { out.append(O.fl(L("Requires at least one of the following:"))); out += pre.map { O.fl(L($0), link: "Promotion/\($0)", indent: 1) } }
+        }
+        // `ruleset.unitPromotions.values.filter { name in it.prerequisites }`, in ruleset order
+        let enables = rs.promotionOrder.filter { $0.prerequisites.contains(p.name) }.map(\.name)
+        if !enables.isEmpty {
+            out.append(O.blank)
+            if enables.count == 1 { out.append(O.fl(L("Leads to [\(enables[0])]"), link: "Promotion/\(enables[0])")) }
+            else { out.append(O.fl(L("Leads to:"))); out += enables.map { O.fl(L($0), link: "Promotion/\($0)", indent: 1) } }
         }
         if !p.unitTypes.isEmpty {
             out.append(O.blank)
-            // unitTypes.partition { it in ruleset.units }: a unit name links to the unit, anything else to a unit type
-            func link(_ t: String) -> String { rs.units[t] != nil ? "Unit/\(t)" : "UnitType/\(t)" }
-            if p.unitTypes.count == 1 { out.append(O.fl(L("Available for [\(p.unitTypes[0])]"), link: link(p.unitTypes[0]))) }
+            // `(unitTypes.mapNotNull { ruleset.units[it] } + unitTypes.mapNotNull { ruleset.unitTypes[it] } + unitTypes.map {
+            // UnlinkedName(it) }).distinctBy { it.name }`: a unit's link, else a unit type's, else none
+            var seen = Set<String>()
+            let availableFor: [(String, String?)] = (p.unitTypes.filter { rs.units[$0] != nil }.map { ($0, Optional("Unit/\($0)")) }
+                + p.unitTypes.filter { rs.unitTypes[$0] != nil }.map { ($0, Optional("UnitType/\($0)")) }
+                + p.unitTypes.map { ($0, nil) }).filter { seen.insert($0.0).inserted }
+            if availableFor.count == 1 { out.append(O.fl(L("Available for [\(availableFor[0].0)]"), link: availableFor[0].1)) }
             else {
                 out.append(O.fl(L("Available for:")))
-                out += (p.unitTypes.filter { rs.units[$0] != nil } + p.unitTypes.filter { rs.units[$0] == nil }).map { O.fl(L($0), link: link($0), indent: 1) }
+                out += availableFor.map { O.fl(L($0.0), link: $0.1, indent: 1) }
             }
         }
-        // ruleset.units.filter { promotions.contains(name) }, in ruleset order
+        // ruleset.units.values.filter { promotions.contains(name) }, in ruleset order
         let freeFor = rs.unitOrder.filter { rs.units[$0]?.promotions.contains(p.name) == true }
         if !freeFor.isEmpty {
             out.append(O.blank)
             if freeFor.count == 1 { out.append(O.fl(L("Free for [\(freeFor[0])]"), link: "Unit/\(freeFor[0])")) }
-            else { out.append(O.fl(L("Free for:"))); out += freeFor.map { O.fl(L($0), link: "Unit/\($0)") } }
+            else { out.append(O.fl(L("Free for:"))); out += freeFor.map { O.fl(L($0), link: "Unit/\($0)", indent: 1) } }
         }
         // the buildings whose UnitStartingPromotions grants it, then the terrains whose TerrainGrantsPromotion does
         let grantors = rs.buildingOrder.compactMap { rs.buildings[$0] }.filter { b in

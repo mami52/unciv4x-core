@@ -304,7 +304,7 @@ extension GameState {
         func wsay(_ branch: String) { if wtrace, let u = self.unit(unitId) { let p = uncivPosition(u.coord); print("WRKB t=\(turn) \(u.name) branch=\(branch) now=\(p.x),\(p.y)") } }
         // Support Alpha Frontier-Style Workers that _also_ have the "May create improvements on water resources" unique
         if unit.def.createsWaterImprovements && automateWorkBoats(unitId) { wsay("workBoats"); return }
-        if AI.timedBool("w.undeveloped", { tryHeadTowardsUndevelopedCity(unitId, current) }) { wsay("undevelopedCity"); if wdbg { print("WDBGE   undeveloped") }; return }
+        if AI.timedBool("w.undeveloped", { tryHeadTowardsUndevelopedCity(unitId, current, dangerousTiles) }) { wsay("undevelopedCity"); if wdbg { print("WDBGE   undeveloped") }; return }
         if wdbg { print("WDBGE   tryConnect") }
         // Nothing to do, try again to connect cities
         if AI.timedBool("w.connect", { tryConnectingCities(unitId, citiesToConnect) }) { wsay("connectCities"); return }
@@ -322,32 +322,85 @@ extension GameState {
         if !wa.workersPerCity.isEmpty { return }
         for u in units(of: wa.civId) where hasUniqueToBuildImprovements(u) { wa.addWorkers(closestCity(u), 1) }
     }
-    /// Unciv WorkerAutomation.tryHeadTowardsUndevelopedCity
-    private func tryHeadTowardsUndevelopedCity(_ unitId: Int, _ current: HexCoord) -> Bool {
+    /// Unciv 5.0.7 WorkerAutomation.tileNeedsWorkerInCity
+    private func tileNeedsWorkerInCity(_ c: HexCoord, _ unit: Unit, current: HexCoord, _ dangerousTiles: Set<HexCoord>) -> Bool {
+        guard let t = map[c], t.isLand, c != current, isAutomationWorkableTile(c, tilesToAvoid: dangerousTiles, current: current, unit: unit),
+              !units(at: c).contains(where: { hasUniqueToBuildImprovements($0) && unitIsVisibleTo($0, unit.civId) }) else { return false }
+        return t.pillaged || t.roadPillaged || tileHasWorkToDo(c, unit)
+    }
+    /// Unciv WorkerAutomation.tryHeadTowardsUndevelopedCity (rewritten in 5.0.7): a distant tile of the city we stand in
+    /// first, then the cities with the fewest workers, then the closest, that still have about two tiles of work per worker.
+    /// The tiles asked are ranked and cached for the whole civ, so each city's HashSet walk (uncivTileWalk) matters.
+    private func tryHeadTowardsUndevelopedCity(_ unitId: Int, _ current: HexCoord, _ dangerousTiles: Set<HexCoord>) -> Bool {
         guard let unit = unit(unitId), !cities(of: unit.civId).isEmpty else { return false }
+        let maxWorkersPerUndevelopedCity = 4
+        func continent(_ c: HexCoord) -> Int { map[c]?.continent ?? -1 }
+        /// "re-trigger automation if we've arrived close": only a worker with movement left that moved decides again
+        func head(_ target: HexCoord) {
+            _ = headTowards(unitId, target)
+            if let now = self.unit(unitId), now.hasMovement, now.coord != unit.coord { doActionAfterMove(unitId) }
+        }
+        let currentContinent = continent(current)
+        var unreachable: Set<Int> = []
+        // First the worker's own city: a reachable unimproved tile beyond findTileToWork's 3-tile radius
+        let owning = owningCity(current)
+        if let own = owning {
+            for c in uncivTileWalk(own) where c.distance(to: current) > 3 {
+                let k = continent(c)
+                if unreachable.contains(k) || !tileNeedsWorkerInCity(c, unit, current: current, dangerousTiles) { continue }
+                if !canReach(unit, c) {
+                    if k != currentContinent { unreachable.insert(k) }
+                    continue
+                }
+                head(c)
+                return true
+            }
+        }
         let wa = getWorkerAutomation(unit.civId)
         fillWorkersPerCity(wa)
-        let owning = owningCity(current)?.id
-        // Note, however, that the closest city to a tile isn't necessarily the owning city
-        // Only move to cities with fewer workers nearby. `sortedBy` is stable: ties keep the civ's city order.
-        let target = cities(of: unit.civId).enumerated().sorted { ($0.element.coord.distance(to: current), $0.offset) < ($1.element.coord.distance(to: current), $1.offset) }.map { $0.element }.first { city in
-            city.id != owning && wa.workers(city.id) < wa.workers(closestCity(unit))
-                // Unciv `it.getTiles().any { ... }` walks the city's HashSet and stops at the first hit; the tiles it
-                // asks tileHasWorkToDo about are ranked and cached for the whole civ, so the walk order matters.
-                && uncivTileWalk(city).contains { t in
-                    // Unciv 4.22.15: `tile.getVisibleUnits().none { it.hasUnique(BuildImprovements) }`
-                    guard let tile = map[t], tile.isLand, !units(at: t).contains(where: { hasUniqueToBuildImprovements($0) && unitIsVisibleTo($0, unit.civId) }) else { return false }
-                    return tile.pillaged || tile.roadPillaged || tileHasWorkToDo(t, unit)
+        let closest = closestCity(unit)
+        let candidates = cities(of: unit.civId).filter { $0.id != owning?.id }.enumerated().sorted {
+            (wa.workers($0.element.id), $0.element.coord.distance(to: current), $0.offset) < (wa.workers($1.element.id), $1.element.coord.distance(to: current), $1.offset)
+        }.map { $0.element }
+        if wdbgCiv != nil && wdbgCiv == civ(unit.civId)?.nation { print("WDBGE   wpc=" + cities(of: unit.civId).map { "\($0.name):\(wa.workers($0.id))" }.joined(separator: " ")) }
+        var canLeaveCurrentContinent: Bool? = nil
+        for city in candidates {
+            let workers = wa.workers(city.id)
+            if workers >= maxWorkersPerUndevelopedCity { continue }
+            let cityContinent = continent(city.coord)
+            if unreachable.contains(cityContinent) { continue }
+            if cityContinent != currentContinent && currentContinent != -1 {
+                if canLeaveCurrentContinent == nil {
+                    // half the cities of this continent, rounded up, keep a worker
+                    let reserve = max(1, (cities(of: unit.civId).filter { continent($0.coord) == currentContinent }.count + 1) / 2)
+                    let byCity = wa.workersPerCity.reduce(0) { $0 + (self.city($1.key).map { continent($0.coord) == currentContinent } == true ? $1.value : 0) }
+                    let onLand = units(of: unit.civId).filter { hasUniqueToBuildImprovements($0) && continent($0.coord) == currentContinent }.count
+                    canLeaveCurrentContinent = min(byCity, onLand) > reserve
                 }
-                && canReach(unit, city.coord)
+                if canLeaveCurrentContinent == false { continue }
+            }
+            let needed = workers * 2 + 1
+            var found = 0
+            var target: HexCoord? = nil, targetDistance = Int.max
+            for c in uncivTileWalk(city) where tileNeedsWorkerInCity(c, unit, current: current, dangerousTiles) {
+                found += 1
+                let d = c.distance(to: current)
+                if d < targetDistance { target = c; targetDistance = d }
+                if found >= needed { break }
+            }
+            guard found >= needed, let goal = target else { continue }
+            let k = continent(goal)
+            if unreachable.contains(k) { continue }
+            if !canReach(unit, goal) {
+                if k != currentContinent { unreachable.insert(k) }
+                continue
+            }
+            wa.addWorkers(closest, -1)
+            wa.addWorkers(city.id, +1)
+            head(goal)
+            return true
         }
-        if wdbgCiv != nil && wdbgCiv == civ(unit.civId)?.nation { print("WDBGE   wpc=" + cities(of: unit.civId).map { "\($0.name):\(wa.workers($0.id))" }.joined(separator: " ") + " closest=\(closestCity(unit).flatMap { id in cities.first { $0.id == id }?.name } ?? "-") -> \(target?.name ?? "null")") }
-        guard let city = target else { return false }
-        wa.addWorkers(closestCity(unit), -1)
-        wa.addWorkers(city.id, +1)
-        let reached = headTowards(unitId, city.coord) ?? current
-        if reached != current { doActionAfterMove(unitId) }   // since we've moved, maybe we can do something here - automate
-        return true
+        return false
     }
     /// Unciv WorkerAutomation.startWorkOnCurrentTile
     private func startWorkOnCurrentTile(_ unitId: Int) {
@@ -566,9 +619,11 @@ extension GameState {
             print("CHOOSEE t=\(turn) \(potentialNames.map { "\($0)=\(Float(improvementRanking(t, at: c, unit, $0, currentTileStats: currentStats, ignore: ignoreNext, hypothetical: hypothetical)))" }.joined(separator: " ")) cur=\(currentStats)")
             for n in potentialNames { print("CHOOSEB \(n) " + tileStatsBreakdown(tileWithImprovement(t, n), civId: unit.civId, city: owningCity(c)).map { "\($0.0)=\($0.1)" }.joined(separator: " | ")) }
         }
-        if t.improvement != nil && civ.isPlayer && !UserSettings.automatedWorkersReplaceImprovements && !autoPlayingFullAI { bestBuildable = nil; if GameState.evlogOn { hbr("S2.noReplace", civ.id) } }   // WorkerAutomation.kt:413-414
         // Unciv Tile.lastTerrain: the last feature, else the natural wonder, else the base terrain
         let lastTerrain = t.features.last.flatMap { rs.terrains[$0] } ?? t.naturalWonder.flatMap { rs.terrains[$0] } ?? rs.terrains[t.baseTerrain]
+        // Unciv 5.0.7: "Removing fallout restores the tile without replacing its improvement"
+        let removeNullifyYields: String? = lastTerrain.flatMap { $0.uniques.contains(nullifyYields) && potential.contains("Remove \($0.name)") ? "Remove \($0.name)" : nil }
+        if t.improvement != nil && civ.isPlayer && !UserSettings.automatedWorkersReplaceImprovements && !autoPlayingFullAI { bestBuildable = removeNullifyYields; if GameState.evlogOn { hbr("S2.noReplace", civ.id) } }   // WorkerAutomation.kt:413-414
         func isRemovable(_ name: String) -> Bool { potential.contains("Remove \(name)") }
         let resource = t.resource.flatMap { rs.resources[$0] }
         let canSee = canSeeResource(t.resource, civId: unit.civId)
@@ -588,9 +643,9 @@ extension GameState {
         // After gathering all the data, we conduct the hierarchy in one place
         if let b = bestBuildable, isRoad(b) { return b }
         // For bonus resources we just want the highest-yield improvement, not necessarily the resource-yielding improvement
-        if let ifr = improvementForResource, let r = resource, r.resourceType != "Bonus" { return ifr == t.improvement ? nil : ifr }
+        if let ifr = improvementForResource, let r = resource, r.resourceType != "Bonus" { return ifr == t.improvement ? removeNullifyYields : ifr }
         // If this is a resource that HAS an improvement that we can see, but this unit can't build it, don't waste your time
-        if canSee, let r = resource, r.resourceType != "Bonus", !resourceImps.isEmpty { return nil }
+        if canSee, let r = resource, r.resourceType != "Bonus", !resourceImps.isEmpty { return removeNullifyYields }
         guard let best = bestBuildable else { return nil }
         // What we have is better, even if it's pillaged we should repair it
         if let cur = t.improvement, rs.improvements[cur] != nil, improvementRanking(t, at: c, unit, cur, ignore: ignoreNext, hypothetical: hypothetical) > improvementRanking(t, at: c, unit, best, ignore: ignoreNext, hypothetical: hypothetical) { return nil }

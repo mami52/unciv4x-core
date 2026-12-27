@@ -40,7 +40,7 @@ extension GameState {
     /// Unciv City.getStatReserve / Civilization.getStatReserve.
     func statReserve(_ stat: String, city: City?, civId: Int) -> Int {
         if let city {
-            if stat == "Production" { return city.currentProduction == nil ? 0 : Int(city.productionStored) }   // workDone of the current construction
+            if stat == "Production" { return city.currentProduction.map { workDone($0, in: city) } ?? 0 }   // workDone of the current construction
             if stat == "Food" { return Int(city.foodStored) }
         }
         guard let civ = civ(civId) else { return 0 }
@@ -125,6 +125,13 @@ extension GameState {
         case "for [] Civilizations": return civOrNil.map { civMatches($0, c.param(0), viewer: $0.id) } ?? false
         case "when at war": return civOrNil.map { civIsAtWar($0) } ?? false
         case "when not at war": return civOrNil.map { !civIsAtWar($0) } ?? false
+        // Unciv 5.0.7: both ask the project the unique came from (`unique?.sourceObjectName`)
+        case "if our contribution is the highest":
+            guard let civ = civOrNil, let project = internationalProject(unique?.sourceObjectName), let ours = project.contributions[civ.id] else { return false }
+            return ours == project.contributions.values.max()
+        case "if contribution is above []%":
+            guard let civ = civOrNil, let project = internationalProject(unique?.sourceObjectName), let percentage = countable(c.param(0), ctx), let ours = project.contributions[civ.id] else { return false }
+            return ours > internationalProjectCost(project.name) * percentage / 100
         case "with []": return contextResourceAmount(c.param(0), ctx) > 0      // ConditionalWithResource
         case "without []": return contextResourceAmount(c.param(0), ctx) <= 0  // ConditionalWithoutResource
 

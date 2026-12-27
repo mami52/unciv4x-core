@@ -136,7 +136,12 @@ struct VictoryScreen: View {
 
     private var tabButtons: some View {
         HStack(spacing: 6) { ForEach(tabs, id: \.self) { t in
-            Button { tab = t } label: { Label(L(t), systemImage: VictoryScreen.tabIcon(t)) }.buttonStyle(ThemedButtonStyle(filled: tab == t, compact: true))
+            Button { tab = t } label: {
+                // our painted HudIcons for the tabs (VictoryScreen.tabArt), the SF Symbol where one is missing
+                if let img = Art.shared.image(VictoryScreen.tabArt(t), folder: "HudIcons") {
+                    HStack(spacing: 6) { Image(uiImage: img).resizable().interpolation(.medium).scaledToFit().frame(width: 20, height: 20); Text(L(t)) }
+                } else { Label(L(t), systemImage: VictoryScreen.tabIcon(t)) }
+            }.buttonStyle(ThemedButtonStyle(filled: tab == t, compact: true))
         } }
     }
     private func difficultyLabel(_ s: GameState) -> some View {
@@ -150,6 +155,18 @@ struct VictoryScreen: View {
         .fixedSize()
     }
 
+    /// Our painted stand-ins for Unciv's VictoryScreenIcons/<VictoryTabs.name> (HudIcons)
+    static func tabArt(_ tab: String) -> String {
+        switch tab {
+        case "Our status": return "OurStatus"
+        case "Global status": return "GlobalStatus"
+        case "Demographics": return "Demographics"
+        case "Rankings": return "Rankings"
+        case "Charts": return "Charts"
+        case "Illustration": return "Illustration"
+        default: return "Replay"
+        }
+    }
     /// Unciv VictoryScreenIcons/<VictoryTabs.name>: we ship none of those images, so the nearest SF Symbol stands in
     static func tabIcon(_ tab: String) -> String {
         switch tab {
@@ -177,7 +194,7 @@ struct VictoryScreen: View {
             // `defaults().pad(10f)`: 10 around every cell, 20 between columns (VictoryScreenOurVictory.kt:27-40,
             // VictoryScreenGlobalVictory.kt:27-40), Theme.stage
             Grid(alignment: .top, horizontalSpacing: Theme.stage(20), verticalSpacing: Theme.stage(10)) {
-                GridRow { ForEach(vs) { v in Text(L("[\(v.name)] Victory")).font(Theme.heading(15)).foregroundStyle(Theme.gold).fixedSize().padding(Theme.stage(10)) } }   // .pad(10f)
+                GridRow { ForEach(vs) { v in Text(L("[\(v.name)] Victory")).font(Theme.heading(16)).foregroundStyle(Theme.gold).fixedSize().padding(Theme.stage(10)) } }   // .pad(10f)
                 Divider2()   // header.addSeparator(Color.GRAY)
                 GridRow {
                     ForEach(vs) { v in
@@ -188,8 +205,8 @@ struct VictoryScreen: View {
                             ForEach(Array(MilestoneProgress.column(s, v, for: me).enumerated()), id: \.offset) { _, row in
                                 Text(row.text).font(Theme.caption).foregroundStyle(row.done ? Theme.cream : Theme.creamDim).multilineTextAlignment(.center)
                                     .padding(.horizontal, 10).padding(.vertical, 6)
-                                    .background(RoundedRectangle(cornerRadius: 6).fill(row.done ? Theme.good.opacity(0.25) : Theme.fill))
-                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.hairline, lineWidth: 1))
+                                    .background(RoundedRectangle(cornerRadius: Theme.R.chip).fill(row.done ? Theme.good.opacity(0.25) : Theme.fill))
+                                    .overlay(RoundedRectangle(cornerRadius: Theme.R.chip).stroke(Theme.hairline, lineWidth: 1))
                             }
                         }
                     }
@@ -226,7 +243,7 @@ struct VictoryScreen: View {
             // `defaults().pad(10f)`: 10 around every cell, 20 between columns (VictoryScreenOurVictory.kt:27-40,
             // VictoryScreenGlobalVictory.kt:27-40), Theme.stage
             Grid(alignment: .top, horizontalSpacing: Theme.stage(20), verticalSpacing: Theme.stage(10)) {
-                GridRow { ForEach(vs) { v in Text(L("[\(v.name)] Victory")).font(Theme.heading(15)).foregroundStyle(Theme.gold).fixedSize().padding(Theme.stage(10)) } }   // .pad(10f)
+                GridRow { ForEach(vs) { v in Text(L("[\(v.name)] Victory")).font(Theme.heading(16)).foregroundStyle(Theme.gold).fixedSize().padding(Theme.stage(10)) } }   // .pad(10f)
                 Divider2()   // header.addSeparator(Color.GRAY)
                 GridRow {
                     ForEach(vs) { v in
@@ -426,7 +443,7 @@ struct VictoryScreen: View {
                 } label: {
                     HStack(spacing: 6) { Text(L(chartType)).font(Theme.body); Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)) }
                         .foregroundStyle(Theme.cream).padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.panelLight))
+                        .background(RoundedRectangle(cornerRadius: Theme.R.chip).fill(Theme.panelLight))
                 }
                 ScrollView(.vertical, showsIndicators: false) {
                     Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 20) {

@@ -21,11 +21,20 @@ struct ReligionPortrait: View {
     var size: CGFloat = 40
     var body: some View {
         let rs = Ruleset.shared
-        let icon = Art.shared.image(name, folder: "ReligionIcons") ?? rs.beliefs[name].flatMap { Art.shared.image($0.type, folder: "ReligionIcons") }
+        let iconName = Art.shared.image(name, folder: "ReligionIcons") != nil ? name : rs.beliefs[name]?.type
+        let icon = iconName.flatMap { Art.shared.image($0, folder: "ReligionIcons") }
+        let painted = iconName.map { Art.shared.isPainted($0, folder: "ReligionIcons") } ?? false
         ZStack {
-            Circle().fill(Color.black)
-            Circle().fill(Color.white).padding(size * 0.05)
-            if let icon { Image(uiImage: icon).renderingMode(.template).resizable().interpolation(.medium).foregroundStyle(Color(white: 0.2)).padding(size * 0.2) }
+            if painted {
+                // our painted symbol on the theme's dark disc in a gilt ring, drawn as it is
+                Circle().fill(Theme.goldDim)
+                Circle().fill(Theme.panelDark).padding(size * 0.05)
+                if let icon { Image(uiImage: icon).resizable().interpolation(.medium).scaledToFit().padding(size * 0.14) }
+            } else {
+                Circle().fill(Color.black)
+                Circle().fill(Color.white).padding(size * 0.05)
+                if let icon { Image(uiImage: icon).renderingMode(.template).resizable().interpolation(.medium).foregroundStyle(Color(white: 0.2)).padding(size * 0.2) }
+            }
         }.frame(width: size, height: size)
     }
 }
@@ -47,7 +56,7 @@ struct BeliefButtonLabel: View {
         VStack(alignment: .center, spacing: 3) {
             if let b = belief {
                 if withTypeLabel { Text(L(b.type)).font(Theme.small).foregroundStyle(beliefTypeColor(b.type)) }
-                Text(L(b.name)).font(Theme.heading(15)).multilineTextAlignment(.center)
+                Text(L(b.name)).font(Theme.heading(16)).multilineTextAlignment(.center)
                 InlineIcons.text(FontRulesetIcons.showing { b.uniques.filter(isPlayerFacing).map { L($0) }.joined(separator: "\n") }, size: 10).font(Theme.small).multilineTextAlignment(.center)
             } else if slotType == "Any" {
                 Text(L("Choose any belief!")).font(Theme.caption)
@@ -70,8 +79,8 @@ struct BeliefButton: View {
         let tint: Color = state == .green ? Theme.good : state == .red ? Theme.danger : Theme.cream
         Button(action: action) {
             label.foregroundStyle(state == .normal ? Theme.cream : tint)
-                .background(RoundedRectangle(cornerRadius: 10).fill(state == .selected ? Theme.gold.opacity(0.18) : Theme.fill))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(state == .selected ? Theme.gold : state == .normal ? Theme.hairline : tint.opacity(0.6), lineWidth: state == .selected ? 1.5 : 1))
+                .background(RoundedRectangle(cornerRadius: Theme.R.control).fill(state == .selected ? Theme.gold.opacity(0.18) : Theme.fill))
+                .overlay(RoundedRectangle(cornerRadius: Theme.R.control).stroke(state == .selected ? Theme.gold : state == .normal ? Theme.hairline : tint.opacity(0.6), lineWidth: state == .selected ? 1.5 : 1))
                 .opacity(state == .green || state == .red ? 0.75 : 1)
         }
         .buttonStyle(.uncivPlain)
@@ -88,7 +97,7 @@ struct BeliefDescription: View {
     var body: some View {
         VStack(alignment: .center, spacing: 6) {
             Button { onOpenCivilopedia?(); controller.civilopediaEntry = "Belief/\(belief.name)"; controller.showCivilopedia = true } label: {
-                Text(L(belief.name)).font(Theme.heading(17)).foregroundStyle(Theme.gold)
+                Text(L(belief.name)).font(Theme.heading(18)).foregroundStyle(Theme.gold)
             }.buttonStyle(.uncivPlain)
             Text("\(L("Type")): \(L(belief.type))").font(Theme.caption).foregroundStyle(beliefTypeColor(belief.type))
             VStack(alignment: .leading, spacing: 3) {
@@ -372,7 +381,7 @@ struct EspionageList: View {
         Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
             GridRow {
                 Text(L("Spy")); Text(L("Spy rank")); Color.clear.frame(width: 1, height: 1); Text(L("Location")); Text(L("Action")); Color.clear.frame(width: 1, height: 1)
-            }.font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.creamDim)
+            }.font(Theme.font(.xs, weight: .semibold)).foregroundStyle(Theme.creamDim)
             ForEach(civ.spies) { spy in
                 let rank = s.effectiveSpyRank(spy, action: GameState.spyActionDisplay[spy.action] ?? spy.action)
                 let display = L(GameState.spyActionDisplay[spy.action] ?? spy.action)
@@ -391,7 +400,7 @@ struct EspionageList: View {
                     ZStack {
                         Text(L("Move")).hidden(); Text(L("Cancel")).hidden()
                         Text(selectedSpyId == spy.id ? L("Cancel") : L("Move"))
-                    }.font(.system(size: 12, weight: .semibold))
+                    }.font(Theme.font(.s, weight: .semibold))
                         .padding(.horizontal, 10).padding(.vertical, 5)
                         .glassPill()
                         .opacity(canMove(spy) ? 1 : 0.4)
@@ -437,7 +446,7 @@ struct EspionageList: View {
         Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
             GridRow {
                 Color.clear.frame(width: 1, height: 1); Text(L("City")); Text(L("Spy present")); Color.clear.frame(width: 1, height: 1)
-            }.font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.creamDim)
+            }.font(Theme.font(.xs, weight: .semibold)).foregroundStyle(Theme.creamDim)
             locationRow(s, civ, nil)
             ForEach(sortedLocations()) { c in locationRow(s, civ, c) }
         }
@@ -462,7 +471,7 @@ struct EspionageList: View {
             locationIcon(s, c)
             if let c {
                 // Unciv: tapping a city's name closes the screen and centres the map on it (setCenterPosition, selectUnit)
-                Button(L(c.name)) { onMove?(); controller.setCenterPosition(c.coord); controller.refresh(full: false) }.font(Theme.caption).buttonStyle(.uncivPlain)
+                Button { onMove?(); controller.setCenterPosition(c.coord); controller.refresh(full: false) } label: { InlineIcons.text(L(c.name), size: 12).font(Theme.caption) }.buttonStyle(.uncivPlain)
             } else {
                 Text(L("Spy Hideout")).font(Theme.caption)
             }

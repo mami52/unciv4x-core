@@ -42,7 +42,14 @@ enum ObjectDescriptions {
     static func uniqueLink(_ u: Unique, s: GameState?) -> String {
         if let l = u.conditionals.first(where: { $0.pattern == "Civilopedia link []" }) { return l.param(0) }
         let map = namesCategoryMap(s?.rs ?? vanillaRuleset)
-        for p in u.params + u.conditionals.flatMap({ $0.params }) { if let c = map[p] { return c + "/" + p } }
+        // `CivilopediaCategories.Tutorial to ruleSet.tutorials` comes first in initNamesCategoryMap (be05a1391, 4.22.11) - any
+        // other category wins a shared name - without the ones `isHiddenFromCivilopedia`: a unique naming "Gold", "Science",
+        // "Food", "Production", "Specialists", "City-States"... links to that tutorial, "Faith" only where religion is on
+        // (its "Only available <when religion is enabled>"; hidden without a game)
+        for p in u.params + u.conditionals.flatMap({ $0.params }) {
+            if let c = map[p] { return c + "/" + p }
+            if let t = Ruleset.tutorials.first(where: { $0.name == p }), !hiddenFromCivilopedia(t.uniques.map(Unique.init), s: s, rs: s?.rs ?? vanillaRuleset) { return "Tutorial/" + p }
+        }
         return ""
     }
     nonisolated(unsafe) private static var vanillaCache: Ruleset? = nil
@@ -111,8 +118,7 @@ enum ObjectDescriptions {
         var lines: [String] = []
         let isFree = s.hasFreeBuilding(city, b.name)   // Unciv `city.civ.civConstructions.hasFreeBuilding(city, this)`
         if let u = b.uniqueTo { lines.append(b.replaces == nil ? L("Unique to [\(u)]") : L("Unique to [\(u)], replaces [\(b.replaces!)]")) }
-        if b.isWonder { lines.append(L("Wonder")) }
-        if b.isNationalWonder { lines.append(L("National Wonder")) }
+        if b.isAnyWonder { lines.append(L(b.type.rawValue)) }
         if !isFree {
             let ctx = GameState.UniqueContext(civId: city.civId, city: city)
             for (res, amount) in s.orderedResourceRequirements(requiredResource: b.requiredResource, uniques: b.uniqueObjects, ctx: ctx) {
@@ -411,7 +417,7 @@ enum ObjectDescriptions {
     // MARK: buildings (BuildingDescriptions.getCivilopediaTextLines)
     static func building(_ b: BuildingDef, rs: Ruleset, s: GameState?) -> [PediaLine] {
         var out: [PediaLine] = []
-        if b.isAnyWonder { out.append(fl(L(b.isWonder ? "Wonder" : "National Wonder"))) }
+        if b.isAnyWonder { out.append(fl(L(b.type.rawValue))) }
         if let u = b.uniqueTo {
             out.append(blank)
             out.append(fl(L("Unique to [\(u)]"), link: "Nation/\(u)"))
@@ -526,8 +532,10 @@ enum ObjectDescriptions {
                 out.append(fl(head + L(p) + tail, link: "Promotions/\(p)", indent: i == 0 ? 0 : 1))
             }
         }
-        // ruleset.units in order: the units replacing this one
-        let seeAlso = rs.unitOrder.compactMap { rs.units[$0] }.filter { $0.replaces == u.name }.map { fl(L($0.name), link: "Unit/\($0.name)", indent: 1) }
+        // `ruleset.units.values.filter { unit.replaces == name || unit.hasUniquesMentioning(name) }`, in ruleset order: the
+        // units replacing this one and those with a unique that names it in a parameter (the Scout's ruins upgrade on the
+        // Archer's page, the Stealth Bomber's "Cannot be carried by [Carrier] units" on the Carrier's)
+        let seeAlso = rs.unitOrder.compactMap { rs.units[$0] }.filter { o in o.replaces == u.name || o.uniqueObjects.contains { $0.params.contains(u.name) } }.map { fl(L($0.name), link: "Unit/\($0.name)", indent: 1) }
         if !seeAlso.isEmpty { out.append(blank); out.append(fl(L("See also") + ":")); out += seeAlso }
         return out
     }
@@ -744,7 +752,9 @@ enum ObjectDescriptions {
         if !leadsTo.isEmpty {
             out.append(blank)
             if leadsTo.count == 1 { out.append(fl(L("Leads to [\(leadsTo[0])]"), link: "Technology/\(leadsTo[0])")) }
-            else { out.append(fl(L("Leads to:"))); out += leadsTo.map { fl(L($0), link: "Technology/\($0)") } }
+            // Unciv 5.0.4 (76d0bd31e, "Formatted line list builder 3"): `addObjects(leadsTo)` - name and link at indent 1,
+            // as the tile improvements and "See also" lists below (5.0.1 listed all three unindented)
+            else { out.append(fl(L("Leads to:"))); out += leadsTo.map { fl(L($0), link: "Technology/\($0)", indent: 1) } }
         }
         out += uniqueFLines(t.uniques, rs: rs, s: s)
         let affected = affectedImprovements(t.name, rs: rs)
@@ -781,7 +791,7 @@ enum ObjectDescriptions {
         if !revealed.isEmpty { out.append(blank); out += revealed.map { fl(L("Reveals [\($0.name)] on the map"), link: "Resource/\($0.name)") } }
         // ruleset.tileImprovements.values.filter { techRequired == name }: every one, nation-unique ones too
         let imps = rs.improvementOrder.compactMap { rs.improvements[$0] }.filter { $0.techRequired == t.name }
-        if !imps.isEmpty { out.append(blank); out.append(fl(L("Tile improvements enabled") + ":")); out += imps.map { fl(L($0.name), link: "Improvement/\($0.name)") } }
+        if !imps.isEmpty { out.append(blank); out.append(fl(L("Tile improvements enabled") + ":")); out += imps.map { fl(L($0.name), link: "Improvement/\($0.name)", indent: 1) } }
         // getSeeAlsoObjects: every ruleset object with a unique that this tech switches on or off, except the
         // improvement stats getAffectedImprovements already listed
         let seeAlso = allRulesetObjects(rs).filter { o in
@@ -790,7 +800,7 @@ enum ObjectDescriptions {
                     && !isImprovementStatsEnabledByTech(u, t.name)
             }
         }
-        if !seeAlso.isEmpty { out.append(blank); out.append(fl(L("See also") + ":")); out += seeAlso.map { fl(L($0.name), link: $0.link) } }
+        if !seeAlso.isEmpty { out.append(blank); out.append(fl(L("See also") + ":")); out += seeAlso.map { fl(L($0.name), link: $0.link, indent: 1) } }
         return out
     }
     /// Unciv TechnologyDescriptions.isImprovementStatsEnabledByTech: a Stats "[stats]" or ImprovementStatsOnTile

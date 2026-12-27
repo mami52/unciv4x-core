@@ -143,6 +143,8 @@ enum UserSettings {
     static var visualMods: [String] { get { d.stringArray(forKey: "epochs.visualMods") ?? [] } set { SettingsStore.set(newValue, forKey: "epochs.visualMods") } }
     static var consoleCommandHistory: [String] { get { d.stringArray(forKey: "epochs.consoleHistory") ?? [] } set { SettingsStore.set(Array(newValue.suffix(42)), forKey: "epochs.consoleHistory") } }
     static var notificationsByCategory: Bool { get { d.object(forKey: "epochs.notificationsByCategory") as? Bool ?? false } set { set("notificationsByCategory", newValue) } }
+    /// Epochs' own: the natural wonders' names written on the map
+    static var showPlaceNames: Bool { get { bool("showPlaceNames", false) } set { set("showPlaceNames", newValue) } }
     static var showTileYields: Bool { get { bool("showTileYields", false) } set { set("showTileYields", newValue) } }
     static var showAutosaves: Bool { get { bool("showAutosaves", false) } set { set("showAutosaves", newValue) } }
     static var maxAutosavesStored: Int { get { d.object(forKey: "epochs.maxAutosavesStored") as? Int ?? 10 } set { set("maxAutosavesStored", newValue) } }

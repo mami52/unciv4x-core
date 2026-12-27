@@ -58,12 +58,14 @@ extension GameState {
         return Int(n &* Int32(truncatingIfNeeded: roundTo))
     }
 
-    /// Upgrade is offered inside our own borders; the unit must still have movement and not be embarked.
+    /// Upgrade is offered inside our own borders; the unit must still have movement and no "Cannot upgrade" unique.
     /// Resources the old unit already consumes are credited toward the new unit's requirement.
-    /// Unciv upgrade action availability (except gold): movement left, our tile, not embarked, canUpgrade
+    /// Unciv UnitUpgradeManager.canPerformUpgrade (except gold): movement left, our tile, `!unit.hasUnique(UniqueType.
+    /// CannotUpgrade)`, canUpgrade. 5.0.4 (ad2ba56ff): "Embarked units can upgrade in their own territory, as in Civ V" -
+    /// the `!unit.isEmbarked()` test became the new "Cannot upgrade" unit unique.
     /// Unciv UnitUpgradeMenu: every upgrade this unit may take where it stands, each with its own cost.
     func upgradeChoices(_ unit: Unit) -> [(target: UnitDef, cost: Int, missingResource: String?)] {
-        guard let tile = map[unit.coord], tile.ownerCivId == unit.civId, unit.hasMovement, !isEmbarked(unit) else { return [] }
+        guard let tile = map[unit.coord], tile.ownerCivId == unit.civId, unit.hasMovement, !unitHasUnique(unit, "Cannot upgrade") else { return [] }
         // Unciv UnitUpgradeMenu lists with ignoreResources and disables the button instead, so the player can see
         // what the upgrade would need.
         return upgradeOptions(unit).filter { unitCanUpgrade(unit, to: $0, ignoreResources: true) }.map { target in
@@ -73,7 +75,7 @@ extension GameState {
     }
 
     func canUpgrade(_ unit: Unit) -> (UnitDef, Int)? {
-        guard let tile = map[unit.coord], tile.ownerCivId == unit.civId, unit.hasMovement, !isEmbarked(unit),
+        guard let tile = map[unit.coord], tile.ownerCivId == unit.civId, unit.hasMovement, !unitHasUnique(unit, "Cannot upgrade"),
               let target = upgradeTarget(unit) else { return nil }
         return (target, upgradeCost(unit, to: target))
     }
@@ -99,7 +101,7 @@ extension GameState {
         guard let target = chosen ?? upgradeTarget(units[i], free: free) else { return false }
         var cost = 0
         if !free {
-            guard let tile = map[units[i].coord], tile.ownerCivId == units[i].civId, units[i].hasMovement, !isEmbarked(units[i]), unitCanUpgrade(units[i], to: target) else { return false }
+            guard let tile = map[units[i].coord], tile.ownerCivId == units[i].civId, units[i].hasMovement, !unitHasUnique(units[i], "Cannot upgrade"), unitCanUpgrade(units[i], to: target) else { return false }
             cost = upgradeCost(units[i], to: target)
             guard civs[ci].gold >= Double(cost) else { return false }
         }

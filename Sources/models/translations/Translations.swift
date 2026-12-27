@@ -77,8 +77,9 @@ final class Translations {
         // ("Comment [comment] = [comment]", the Water* unit types …) apply in English as well.
         guard let url = Bundle.main.url(forResource: language, withExtension: "properties", subdirectory: Translations.directory),
               let text = try? String(contentsOf: url, encoding: .utf8) else { return }
-        for (k, v) in Translations.parseProperties(text) where !v.trimmingCharacters(in: .whitespaces).isEmpty {
-            // Unciv's generated files keep untranslated keys with an empty value; those fall back to English.
+        for (k, v) in Translations.readTranslationEntries(text) where v.isEmpty || !v.trimmingCharacters(in: .whitespaces).isEmpty {
+            // Unciv's generated files keep untranslated keys with an empty value; those fall back to English
+            // (readTranslationEntries; a `""` value is an empty translation on purpose, 5.0.3)
             entries[Translations.hashKey(k)] = Entry(original: k, value: v)
         }
         // Unciv 4.22.13 TranslationFileReader.read (9b9f4b00b): "TFW avoids offering the template for UniqueType.Comment, so
@@ -111,7 +112,7 @@ final class Translations {
             guard let data = try? Data(contentsOf: url) else { continue }
             let text = String(decoding: data, as: UTF8.self)
             var modDict: [String: Entry] = [:]
-            for (k, v) in Translations.parseProperties(text) where !v.isEmpty {
+            for (k, v) in Translations.readTranslationEntries(text) {
                 modDict[Translations.hashKey(k)] = Entry(original: k, value: v)
             }
             if !modDict.isEmpty { out[mod] = modDict }
@@ -272,11 +273,24 @@ final class Translations {
             .map { "<" + tr($0.1, hideIcons: o.hideIcons, hideStats: o.hideStats) + ">" }
             .map { String($0.dropFirst().dropLast()) }
         let base = tr(Translations.removeConditionals(text), hideIcons: o.hideIcons, hideStats: o.hideStats)
-        var parts: [String] = []
-        if conditionalsAfterUnique { parts.append(base); parts += conds }
-        else { parts += conds; parts.append(shouldCapitalize ? base.prefix(1).lowercased() + base.dropFirst() : base) }
-        var full = parts.joined(separator: spaceEquivalent)
-        if shouldCapitalize, let f = full.first { full = f.uppercased() + full.dropFirst() }
+        // Unciv 5.0 TranslationExtensions (appendChangingFirstChar): the first character changes case in the LANGUAGE's
+        // locale - `text.first().uppercase(locale)` / `.lowercase(locale)` - so a Turkish base "İmparatorluk ..." put after
+        // its conditional reads "imparatorluk", not "i̇mparatorluk" (the root locale's i + combining dot), and a leading
+        // "i" becomes "İ". The base first when the language puts conditionals after it, else the conditionals (the first
+        // one capitalised) and the base in lower case last.
+        let locale = (LocaleCode.find(language) ?? .English).locale
+        func changingFirst(_ text: String, upper: Bool) -> String {
+            guard shouldCapitalize, let f = text.first else { return text }
+            return (upper ? String(f).uppercased(with: locale) : String(f).lowercased(with: locale)) + text.dropFirst()
+        }
+        var full = ""
+        if conditionalsAfterUnique { full = changingFirst(base, upper: true) }
+        var capitalizeOnce = !conditionalsAfterUnique
+        for c in conds {
+            if capitalizeOnce { full += changingFirst(c, upper: true); capitalizeOnce = false }
+            else { full += spaceEquivalent + c }
+        }
+        if !conditionalsAfterUnique { full += spaceEquivalent + changingFirst(base, upper: false) }
         return full
     }
 
@@ -329,21 +343,55 @@ final class Translations {
         }.joined(separator: ", ")
     }
 
-    /// Unciv translateIndividualWord: `.replace(digitsRegex) { it.value.toLong().tr(language) }` - every run of ASCII digits
-    /// (`\d+`, Java's default classes) in the translated word is written again by the language's NumberFormat, short runs
-    /// and leading zeros included ("007" reads "7", "1500" reads "1,500" / "1.500" / "১,৫০০"). A run too long for a Long,
-    /// which stops Unciv (NumberFormatException), is left as it is.
+    /// Unciv translateIndividualWord: `.replace(numberRegex) { reformat(it.value) ?: it.value }` (4.22.11, c98d4934d, "fix
+    /// locale-dependent number formatting messing up some numbers"; TranslationCache.getNumberRegex): a number is ASCII
+    /// digits or the language's own, with the language's grouping separator between groups of three ("1,500" as well as
+    /// "1500"), an optional negative prefix in front, and no ASCII letter, digit or underscore on either side; it is
+    /// parsed and written again by the language's NumberFormat ("007" reads "7", "1500" reads "1,500" / "1.500" /
+    /// "১,৫০০", "4,000" stays "4,000"). Before that every run of digits was formatted on its own, and an already
+    /// grouped "4,000" came out as "4,0". A number too long for a Long is left as it is.
     static func formatDigitRuns(_ s: String, language: String) -> String {
-        guard s.utf8.contains(where: { $0 >= 0x30 && $0 <= 0x39 }) else { return s }
-        var out = "", run = ""
-        func flush() {
-            guard !run.isEmpty else { return }
-            out += Int64(run).map { LocaleCode.format($0, language: language) } ?? run
-            run = ""
+        guard s.unicodeScalars.contains(where: { $0.properties.numericType != nil }) else { return s }
+        let sy = (LocaleCode.find(language) ?? LocaleCode.systemLocaleCode ?? .English).javaNumberSymbols
+        let u = Array(s.unicodeScalars)
+        let zero = sy.zero, group = String(sy.group).unicodeScalars.first!, neg = Array(sy.negativePrefix.unicodeScalars)
+        func digitValue(_ c: Unicode.Scalar) -> UInt32? {
+            if c.value >= 0x30 && c.value <= 0x39 { return c.value - 0x30 }
+            if zero != 0x30 && c.value >= zero && c.value <= zero + 9 { return c.value - zero }
+            return nil
         }
-        for ch in s { if ch.isASCII, ch.isNumber { run.append(ch) } else { flush(); out.append(ch) } }
-        flush()
-        return out
+        func isWord(_ c: Unicode.Scalar) -> Bool { c.isASCII && (c == "_" || (c.value >= 0x30 && c.value <= 0x39) || (c.value >= 0x41 && c.value <= 0x5A) || (c.value >= 0x61 && c.value <= 0x7A)) }
+        var out = String.UnicodeScalarView()
+        var i = 0
+        while i < u.count {
+            // (?<![A-Za-z0-9_]) negativePrefix? digit+ (?:group digit{3})* (?![A-Za-z0-9_])
+            var j = i, negative = false
+            if (i == 0 || !isWord(u[i - 1])) {
+                if !neg.isEmpty, i + neg.count <= u.count, Array(u[i..<i + neg.count]) == neg, i + neg.count < u.count, digitValue(u[i + neg.count]) != nil { negative = true; j = i + neg.count }
+                var digits: [UInt32] = []
+                while j < u.count, let d = digitValue(u[j]) { digits.append(d); j += 1 }
+                if !digits.isEmpty {
+                    // the groups, greedily; given back one by one while what follows is a letter, digit or underscore
+                    var ends = [(j, digits.count)]
+                    var k = j, all = digits
+                    while k + 3 < u.count, u[k] == group, let d1 = digitValue(u[k + 1]), let d2 = digitValue(u[k + 2]), let d3 = digitValue(u[k + 3]) {
+                        all += [d1, d2, d3]; k += 4; ends.append((k, all.count))
+                    }
+                    var matched: (Int, Int)? = nil
+                    for e in ends.reversed() where e.0 >= u.count || !isWord(u[e.0]) { matched = e; break }
+                    if let (end, count) = matched {
+                        let plain = all.prefix(count).map { String($0) }.joined()
+                        if let v = Int64(plain) {
+                            out.append(contentsOf: LocaleCode.format(negative ? -v : v, language: language).unicodeScalars)
+                        } else { out.append(contentsOf: u[i..<end]) }
+                        i = end
+                        continue
+                    }
+                }
+            }
+            out.append(u[i]); i += 1
+        }
+        return String(out)
     }
 }
 

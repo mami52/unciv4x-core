@@ -30,10 +30,10 @@ struct MusicPopup: View {
             let mods = Dictionary(grouping: tracks, by: { $0.mod })
             // Unciv addMusicMods: the mods sorted by the locale's collator, each mod's tracks too
             ForEach(mods.keys.sorted { LocaleCode.compare($0, $1) == .orderedAscending }, id: \.self) { mod in
-                trackList(mod.isEmpty ? "—Default—" : mod, (mods[mod] ?? []).sorted { LocaleCode.compare($0.track, $1.track) == .orderedAscending })
+                trackList(mod.isEmpty ? L("—Default—") : mod, (mods[mod] ?? []).sorted { LocaleCode.compare($0.track, $1.track) == .orderedAscending })
             }
             // Unciv addHistory: always there, musicController.getHistory() - the order the tracks were played in
-            trackList("—History—", music.history)
+            trackList(L("—History—"), music.history)
         } footer: {
             // Unciv MusicControls.addMusicControls: music volume, pause between tracks, currently playing, player controls
             // (Unciv's stage units on our screen, Theme.stage: padTop 20, space 25, the cells' pad 5 on either side)

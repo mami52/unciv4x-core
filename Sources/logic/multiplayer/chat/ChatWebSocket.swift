@@ -324,17 +324,16 @@ final class ChatStore: ObservableObject {
         // Unciv ChatStore.relayChatMessage: a message whose gameId is not a UUID is discarded (ChatStore.kt:86-91)
         // (Java's UUID.fromString, which takes more than Foundation's UUID(uuidString:) does, and is not case-sensitive)
         guard let key = Self.javaUUID(gameId) else { return }
-        // `val chat = chatPopup?.chat ?: getChatByGameId(gameId)`: while a chat popup is open, every game's message goes
-        // into the popup's chat - shown only when it is that game's, but kept there, and the message's own game gets none
-        // (no chat is made for it). Ours put each message in its own game's chat
-        let c = openChatGameId.map { chat(for: $0) } ?? chat(for: key)
+        // Unciv 5.0.7: "The open popup may show the chat of a different game than the one this message is for"
+        let popupIsThisGame = openChatGameId.flatMap(Self.javaUUID) == key   // UUID.equals
+        let c = popupIsThisGame ? chat(for: openChatGameId!) : chat(for: key)
         // Unciv 4X's own (App Store Guideline 1.2): offensive words are masked as they arrive (ChatFilter)
         let m = Message(civName: civName, message: ChatFilter.mask(message), original: message)
         c.messages.append(m)
         // Unciv 4X's own (App Store Guideline 1.2): a blocked player's message is kept but neither shown nor counted
         if Moderation.isBlocked(gameId: key, civName: civName) { objectWillChange.send(); return }
-        if openChatGameId.flatMap(Self.javaUUID) == key { chatPopupAddMessage?(m, nil) }   // UUID.equals
-        if openChatGameId == nil && civName != "System" {   // `chatPopup == null && ...`
+        if popupIsThisGame { chatPopupAddMessage?(m, nil) }
+        if !popupIsThisGame && civName != "System" {   // `popupForThisGame == null && ...`
             if currentGameId.flatMap(Self.javaUUID) != key { c.unreadCount += 1 }   // `gameInfo.gameId.toUUIDOrNull()`
             else if currentPlayerCiv != civName { c.unreadCount += 1; indications += 1 }
         }

@@ -56,7 +56,7 @@ extension GameState {
         modifiers.append(("Their concurrent wars", Float(civsAtWarWith(targetCiv).filter { $0.isMajor }.count) * 3))
         modifiers.append(("Their allies", getDefensivePactAlliesScore(targetCiv, civId, baseForce, ourCombatStrength)))
 
-        if !neighboringCivilizations(civId).contains(where: { $0 != targetCiv && (self.civ($0)?.isMajor ?? false) && relationshipLevel(civId, $0) < .friend }) {
+        if !neighboringCivilizations(civId).contains(where: { $0 != targetCiv && (self.civ($0)?.isMajor ?? false) && isRelationshipLevelLT(civId, $0, .friend) }) {
             modifiers.append(("No other threats", 10))
         }
 
@@ -182,7 +182,7 @@ extension GameState {
     private func getAlliedWarMotivation(_ civId: Int, _ otherCiv: Int) -> Float {
         var alliedWarMotivation: Float = 0
         for third in commonKnownCivIds(civId, otherCiv) {
-            if relationshipLevel(civId, third) < .friend { continue }
+            if isRelationshipLevelLT(civId, third, .friend) { continue }
             if hasFlag(third, otherCiv, "Denunciation") { alliedWarMotivation += 2 }
             if civ(third)?.isAtWar(with: otherCiv) == true {
                 alliedWarMotivation += hasFlag(civId, third, "DefensivePact") ? 15 : hasFlag(civId, third, "DeclarationOfFriendship") ? 5 : 2

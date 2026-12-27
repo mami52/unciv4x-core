@@ -10,6 +10,14 @@ extension Translations {
     /// Unciv TranslationFileReader.read: `forEachLine` - BufferedReader.readLine ends a line at "\n", "\r" or "\r\n".
     /// (Split on the Character "\n" alone, a file with Windows line ends was one line - "\r\n" is a single Character in
     /// Swift - so a mod's Turkish.properties written on Windows translated its first key to the whole rest of the file.)
+    /// Unciv TranslationFileReader.read as 5.0.3 / 5.0.4 read a language file: a leading UTF-8 byte order mark is skipped
+    /// (e1ed294b8, #16087 - "Notepad can write one"; with it the first key never matched), an entry with an empty value
+    /// "wasn't translated yet" and is left out, and a value of exactly `""` is the translation that is "intentionally the
+    /// empty string" (c1d2008d4, #16074).
+    static func readTranslationEntries(_ text: String) -> [(String, String)] {
+        let body = text.hasPrefix("\u{FEFF}") ? String(text.unicodeScalars.dropFirst()) : text
+        return parseProperties(body).compactMap { k, v in v.isEmpty ? nil : (k, v == "\"\"" ? "" : v) }
+    }
     static func parseProperties(_ text: String) -> [(String, String)] {
         var out: [(String, String)] = []
         for raw in text.split(omittingEmptySubsequences: true, whereSeparator: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }) {

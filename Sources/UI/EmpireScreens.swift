@@ -142,7 +142,7 @@ struct PolicyScreen: View {
                                 Spacer(minLength: 0)
                             }
                             .padding(8)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.panelLight))
+                            .background(RoundedRectangle(cornerRadius: Theme.R.chip).fill(Theme.panelLight))
                         }.buttonStyle(.uncivPlain)
                         if describedBranches.contains(branch.name) {
                             VStack(alignment: .leading, spacing: 4) {
@@ -171,8 +171,8 @@ struct PolicyScreen: View {
                                 .overlay(alignment: .trailing) { if !branchPickable && !open { Image(systemName: "lock.fill").font(.system(size: 11)).foregroundStyle(Theme.cream).padding(.trailing, 6) } }
                                 .foregroundStyle(open ? Theme.gold : branchPickable ? Theme.cream : Theme.creamDim)
                                 .background(GeometryReader { g in ZStack(alignment: .leading) {
-                                    RoundedRectangle(cornerRadius: 6).fill(branchPickable ? Theme.panelLight : Theme.panelDark.opacity(0.8))
-                                    if open && amountToDo > 0 { RoundedRectangle(cornerRadius: 6).fill(Theme.goldDim.opacity(0.6)).frame(width: g.size.width * CGFloat(amountDone) / CGFloat(amountToDo)) }
+                                    RoundedRectangle(cornerRadius: Theme.R.chip).fill(branchPickable ? Theme.panelLight : Theme.panelDark.opacity(0.8))
+                                    if open && amountToDo > 0 { RoundedRectangle(cornerRadius: Theme.R.chip).fill(Theme.goldDim.opacity(0.6)).frame(width: g.size.width * CGFloat(amountDone) / CGFloat(amountToDo)) }
                                 } })
                             }
                             .buttonStyle(.uncivPlain)

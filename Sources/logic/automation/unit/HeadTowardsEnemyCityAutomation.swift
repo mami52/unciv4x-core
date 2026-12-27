@@ -54,7 +54,11 @@ extension GameState {
         var bestDest: HexCoord? = nil
         var bestAerial = Int.max
         // `if (aerial < bestAerial)`: the first station of the smallest distance stays - cities before units, each in its order
+        // Unciv 5.0.5 (351b74e36): "Every station is within this distance of its target", so "no station of this target
+        // can be closer than the best one found" - its path searches are skipped; the choice is the same
+        let stationRange = unit.def.isMelee ? 1 : max(attackRange(unit), 1)
         func considerTarget(_ targetTile: HexCoord) {
+            if targetTile.distance(to: unit.coord) - stationRange >= bestAerial { return }
             guard let station = findReachableNavalAttackStation(unit, targetTile) else { return }
             let aerial = station.distance(to: unit.coord)
             if aerial < bestAerial { bestAerial = aerial; bestDest = station }

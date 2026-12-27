@@ -38,7 +38,7 @@ struct ConstructionRejection: Equatable {
         "RequiresBuildingInThisCity": "Requires a specific building in this city!", "RequiresBuildingInAllCities": "Requires a specific building in all cities!",
         "RequiresBuildingInSomeCities": "Requires a specific building in more cities!", "RequiresBuildingInSomeCity": "Requires a specific building anywhere in your empire!",
         "NoSuchImprovement": "No such improvement exists in the ruleset", "NoTileCanContainImprovement": "No tile can contain this improvement",
-        "WonderAlreadyBuilt": "Wonder already built", "NationalWonderAlreadyBuilt": "National Wonder already built", "WonderBeingBuiltElsewhere": "Wonder is being built elsewhere",
+        "WonderAlreadyBuilt": "Wonder already built", "NationalWonderAlreadyBuilt": "National Wonder already built", "InternationalProjectAlreadyBuilt": "International Project already built", "WonderBeingBuiltElsewhere": "Wonder is being built elsewhere",
         "CityStateWonder": "No Wonders for city-states", "PuppetWonder": "No Wonders for Puppets", "WonderDisabledEra": "This Wonder is disabled when starting in this era",
         "ConsumesResources": "Consumes resources which you are lacking", "PopulationRequirement": "Requires more population",
         "NoSettlerForOneCityPlayers": "No settlers for city-states or one-city challengers", "NoPlaceToPutUnit": "No space to place this unit",
@@ -47,14 +47,14 @@ struct ConstructionRejection: Equatable {
     static let shownTypes: Set<String> = ["CanOnlyBePurchased", "RequiresBuildingInThisCity", "RequiresBuildingInAllCities", "RequiresBuildingInSomeCities",
                                           "RequiresBuildingInSomeCity", "WonderBeingBuiltElsewhere", "ConsumesResources", "PopulationRequirement", "NoPlaceToPutUnit"]
     /// RejectionReason.neverVisible
-    static let neverVisibleTypes: Set<String> = ["AlreadyBuilt", "WonderAlreadyBuilt", "NationalWonderAlreadyBuilt", "DisabledBySetting", "UniqueToOtherNation",
+    static let neverVisibleTypes: Set<String> = ["AlreadyBuilt", "WonderAlreadyBuilt", "NationalWonderAlreadyBuilt", "InternationalProjectAlreadyBuilt", "DisabledBySetting", "UniqueToOtherNation",
                                                  "ReplacedByOurUnique", "Obsoleted", "WonderBeingBuiltElsewhere", "RequiresTech", "NoSettlerForOneCityPlayers", "WaterUnitsInCoastalCities"]
     /// RejectionReason.orderedImportantRejectionTypes
     static let orderedImportantTypes = ["ShouldNotBeDisplayed", "WonderBeingBuiltElsewhere", "RequiresBuildingInAllCities", "RequiresBuildingInThisCity",
                                         "RequiresBuildingInSomeCity", "RequiresBuildingInSomeCities", "CanOnlyBeBuiltInSpecificCities", "PopulationRequirement",
                                         "ConsumesResources", "CanOnlyBePurchased", "MaxNumberBuildable", "NoPlaceToPutUnit"]
     /// RejectionReason.reasonsToDefinitivelyRemoveFromQueue
-    static let reasonsToDefinitivelyRemoveFromQueue: Set<String> = ["Obsoleted", "WonderAlreadyBuilt", "NationalWonderAlreadyBuilt", "CannotBeBuiltWith", "MaxNumberBuildable"]
+    static let reasonsToDefinitivelyRemoveFromQueue: Set<String> = ["Obsoleted", "WonderAlreadyBuilt", "NationalWonderAlreadyBuilt", "InternationalProjectAlreadyBuilt", "CannotBeBuiltWith", "MaxNumberBuildable"]
     /// RejectionReason.techPolicyEraWonderRequirements
     static let techPolicyEraWonderRequirementTypes: Set<String> = ["Obsoleted", "RequiresTech", "RequiresPolicy", "MorePolicyBranches", "RequiresBuildingInSomeCity"]
     /// RejectionReason.constructionRejectionReasonType: the reasons that only bar *building* the thing (spawned / upgraded units pass)
@@ -170,6 +170,7 @@ extension GameState {
     /// Unciv CityConstructions.getWorkDone(name): the production banked under that name. The current construction's
     /// is held in productionStored here; the rest sit in inProgressConstructions, as in Unciv.
     func getWorkDone(_ name: String, in city: City) -> Int {
+        if let project = internationalProject(name) { return project.totalContributions }
         if city.currentProduction?.name == name { return Int(city.productionStored) }
         return city.inProgressConstructions[name] ?? 0
     }
@@ -340,6 +341,9 @@ extension GameState {
 
         // National Wonders
         if b.isNationalWonder && cities(of: city.civId).contains(where: { $0.buildings.contains(b.name) }) { out.append(rejection("NationalWonderAlreadyBuilt")) }
+
+        // International Projects: only once completed
+        if b.isInternationalProject, let project = internationalProject(b.name), project.isClaimed, internationalProjectIsConstructed(project) { out.append(rejection("InternationalProjectAlreadyBuilt")) }
 
         if let req = b.requiredBuilding, !containsBuildingOrEquivalent(city, req) {
             out.append(rejection("RequiresBuildingInThisCity", "Requires a [\(equivalentBuilding(city.civId, req))] in this city"))

@@ -199,6 +199,15 @@ enum SaveManager {
         let modNames: [String]
         var errorDescription: String? { L(text) }
     }
+    /// Unciv 5.0.4 (06a995e77) GameInfo.setGlobalTransients, an UncivShowableException: an online game whose speed the
+    /// local ruleset does not have is refused instead of being played at another speed - "Save-file speed is untrusted;
+    /// keep the shown name bounded" (`gameParameters.speed.take(64)`).
+    struct MissingSpeed: LocalizedError {
+        let speed: String
+        var errorDescription: String? {
+            L("Game speed [\(String(speed.prefix(64)))] is missing from your local ruleset. Please check your ruleset or mod version before retrying.")
+        }
+    }
     /// Unciv UncivFiles.saveZipped (UncivFiles.kt:397, false): the Debug page's "Save games compressed" - whether
     /// gameInfoToString without forceZip, so "Save to custom location", writes the game zipped. Not saved, as Unciv's static.
     nonisolated(unsafe) static var saveZipped = false
@@ -257,7 +266,7 @@ enum SaveManager {
     /// the flag says whether the player can fix it (a missing mod, a denied permission) or the file itself is bad.
     /// Unciv `is UncivShowableException`: the errors the game words for the player itself
     static func isShowable(_ error: Error) -> Bool {
-        error is MissingMods || error is MissingNation || error is UncivSave.IncompatibleVersion || error is ModDownloader.ShowableError
+        error is MissingMods || error is MissingNation || error is MissingSpeed || error is UncivSave.IncompatibleVersion || error is ModDownloader.ShowableError
             || error is Multiplayer.NotAllowedToSpectate || showableMultiplayerError(error) != nil
     }
     /// The multiplayer failures Unciv throws as UncivShowableException - MultiplayerAuthException, MultiplayerFileNotFoundException
@@ -275,6 +284,7 @@ enum SaveManager {
         switch error {
         case let e as MissingMods: return (head + (e.errorDescription ?? ""), true)            // UncivShowableException
         case let e as MissingNation: return (head + (e.errorDescription ?? ""), true)
+        case let e as MissingSpeed: return (head + (e.errorDescription ?? ""), true)
         case let e as ModDownloader.ShowableError: return (head + e.message, true)
         case let e as UncivSave.IncompatibleVersion: return (head + (e.errorDescription ?? ""), true)
         case let e as Multiplayer.NotAllowedToSpectate: return (head + (e.errorDescription ?? ""), true)

@@ -69,7 +69,7 @@ extension GameState {
             }
             // Unciv getRemainingWork: cost - getWorkDone(name); the coerceAtLeast(1) is applied by the ranking
             let cost = productionCost(p, for: city.civId)
-            choices.append(ConstructionChoice(choice: p, modifier: m, remainingWork: cost - (city.currentProduction?.name == p.name ? Int(city.productionStored) : (city.inProgressConstructions[p.name] ?? 0))))
+            choices.append(ConstructionChoice(choice: p, modifier: m, remainingWork: cost - workDone(p, in: city)))
         }
 
         // addBuildingChoices
@@ -89,8 +89,8 @@ extension GameState {
         if civ.isPlayer && GameState.evlogOn && !city.disabledConstructions.isEmpty { hbr("C2.disabledFiltered", civ.id) }
         let totalPop = cities(of: city.civId).reduce(0) { $0 + $1.population }
         for b in buildingsBuildable where !shouldAvoid(b.name) {
-            if b.isWonder && city.isPuppet { continue }
-            if b.isWonder && (!overAverage || totalPop < 12) { continue }
+            if b.isAnyWonder && city.isPuppet { continue }
+            if b.isAnyWonder && (!overAverage || totalPop < 12) { continue }
             addChoice(.building(b.name), Float(valueOfBuilding(b, city: city, baseline: baseline, overAverage: overAverage, atWar: atWar, personality: personality, empire: empireStats)))
         }
         if !city.isPuppet {
@@ -254,14 +254,12 @@ extension GameState {
         // scores 3.6, and Osaka started the wonder instead of Barracks (settled, turn 90).
         let uctx = UniqueContext(civId: -1)
         let has: (String) -> Bool = { p in b.uniqueObjects.contains { $0.pattern == p && self.conditionalsHold($0, uctx) } }
-        if b.isWonder {
-            if !b.isNationalWonder {
-                // Unciv `getAliveMajorCivs().sortedByDescending { getStatForRanking(Technologies) }` - stable,
-                // and civs tie on tech count all game, so an unstable sort moves us up and down the ranking
-                // for free and the wonder's penalty moves with it.
-                let ranked = majorCivs.filter { $0.isAlive }.enumerated().sorted { (-self.researchedTechnologiesSize($0.element), $0.offset) < (-self.researchedTechnologiesSize($1.element), $1.offset) }.map { $0.element }
-                value = Stats.f32(value - Double(ranked.firstIndex { $0.id == city.civId } ?? 0))
-            }
+        if b.isAnyWonder {   // Unciv 5.0.7: every type but Building - national wonders too, for the ranking as well
+            // Unciv `getAliveMajorCivs().sortedByDescending { getStatForRanking(Technologies) }` - stable,
+            // and civs tie on tech count all game, so an unstable sort moves us up and down the ranking
+            // for free and the wonder's penalty moves with it.
+            let ranked = majorCivs.filter { $0.isAlive }.enumerated().sorted { (-self.researchedTechnologiesSize($0.element), $0.offset) < (-self.researchedTechnologiesSize($1.element), $1.offset) }.map { $0.element }
+            value = Stats.f32(value - Double(ranked.firstIndex { $0.id == city.civId } ?? 0))
             if has("Free Social Policy") || has("[] Free Social Policies") { value = Stats.f32(value + personality.culture) }
             else if has("Free Technology") || has("[] Free Technologies") { value = Stats.f32(value + personality.science) }
             else if has("[] free [] units appear") || has("Free [] appears") { value = Stats.f32(value + personality.production) }

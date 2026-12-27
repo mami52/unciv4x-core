@@ -117,7 +117,7 @@ extension GameState {
             }
         }
         // Unciv CityStats.updateCityHappiness: −3 per city (−5 with extra annex unhappiness) × modifier × (1 + Σ cities%),
-        // population + Σ (x% of a population filter) doubled when annexed, never negative, × modifier, and "Occupied City" −2
+        // population + Σ (x% of a population filter) × 1.34 when annexed (5.0.6, 64493a146), never negative, × modifier
         var citiesPercent = 0.0
         for u in civUniques(civId) where u.pattern == "[]% unhappiness from the number of cities" && conditionalsHold(u, ctx) { citiesPercent += u.double(0) }
         var cityUnhappy = 0.0, pop = 0.0
@@ -130,7 +130,7 @@ extension GameState {
             for u in cityUniques(c) where u.pattern == "[]% Unhappiness from [] []" && cityMatchesFilter(u.param(2), city: c, viewer: civId) && conditionalsHold(u, cityCtx) {
                 citizens += u.double(0) / 100 * Double(populationFilterAmount(c, u.param(1)))
             }
-            if extraAnnex { citizens *= 2; cityUnhappy += 2 }
+            if extraAnnex { citizens *= Double(Float(1.34)) }
             pop += max(0, citizens) * unhappyMod
         }
         h.add("Cities", -cityUnhappy)

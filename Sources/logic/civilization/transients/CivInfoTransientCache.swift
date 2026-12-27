@@ -138,7 +138,7 @@ extension GameState {
         // city.forEachMatchingUnique(type, includeCivUniques): the civ's and the local ones, or - without the
         // civ - every built building's uniques and the religion's; timed triggerables never.
         let pool: [Unique] = includeCivUniques ? cityUniques(city)
-            : city.buildings.flatMap { b in (rs.buildings[b]?.uniqueObjects ?? []).from(rs.buildings[b]?.isAnyWonder == true ? .wonder : .building, b) } + religionUniques(for: city)
+            : city.buildings.flatMap { b in (rs.buildings[b]?.uniqueObjects ?? []).from(rs.buildings[b]?.uniqueTarget ?? .building, b) } + religionUniques(for: city)
         for u in pool where u.pattern == "Provides [] []" && u.timedTurns == nil && rs.resources[u.param(1)] != nil && conditionalsHold(u, cityCtx) {
             buildingResources.add(u.param(1), u.sourceNameForUser, u.int(0))
         }

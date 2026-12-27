@@ -205,17 +205,32 @@ extension GameState {
         return Int(pressure)
     }
 
+    /// Unciv CityReligionManager.getMajorityReligionName. 5.0.6 (62b2de921): the religion with the most followers, at least
+    /// half of the population (5.0.5 halved an odd population down); as many citizens without a religion, or another religion
+    /// with as many followers, is decided by the pressures, and by nothing where those are equal too.
     func majorityReligion(of city: City) -> String? {
-        let f = followers(of: city)
-        var top: (name: String, count: Int)? = nil
-        // Unciv `followers.maxByOrNull { it.value }`: the Counter's insertion order, the first maximum kept
-        let order = religionFollowersOrderCache[city.id] ?? f.keys.sorted()
-        for k in order + f.keys.filter({ !order.contains($0) }).sorted() {
-            let v = f[k] ?? 0
-            if top == nil || v > top!.count { top = (k, v) }
+        // `followers` omits noReligionName; atheists are the remaining population
+        let f = followers(of: city).filter { $0.key != noReligionName }
+        if f.isEmpty { return nil }
+        var maxFollowers = 0, religious = 0
+        for n in f.values { religious += n; if n > maxFollowers { maxFollowers = n } }
+        if maxFollowers * 2 < city.population { return nil }
+        let atheists = city.population - religious
+        if atheists > maxFollowers { return nil }
+        func pressure(_ r: String) -> Int { city.religionPressure[r].map { Int($0) } ?? (r == noReligionName ? 100 : 0) }
+        // who wins does not depend on the walk: the highest pressure alone, or nobody
+        var winner: String? = nil, winnerPressure = -1, tied = false
+        for (r, n) in f where n == maxFollowers {
+            let p = pressure(r)
+            if winner == nil || p > winnerPressure { winner = r; winnerPressure = p; tied = false }
+            else if p == winnerPressure { tied = true }
         }
-        guard let best = top, best.count >= city.population / 2 else { return nil }   // Unciv getMajorityReligionName
-        return best.name
+        if atheists == maxFollowers {
+            let p = pressure(noReligionName)
+            if p > winnerPressure { return nil }
+            if p == winnerPressure { tied = true }
+        }
+        return tied ? nil : winner
     }
 
     func religionIsMajor(_ name: String?) -> Bool { name != nil && religionOwner(name!) != nil }
@@ -316,10 +331,10 @@ extension GameState {
         guard let cj = cityIndex(cityId) else { return }
         // Unciv UnitActionsReligion: the city owner learns who converted their city.
         let newMajority = majorityReligion(of: cities[cj])
-        if previousMajority != newMajority, let n = newMajority, cities[cj].civId != spreaderCiv { notify(cities[cj].civId, "[\(civ(spreaderCiv)?.nation ?? "?")]'s [\(unitName)] has converted [\(cities[cj].name)] to [\(n)]!", category: .Religion) }   // Unciv: no icon, no location
+        if previousMajority != newMajority, let n = newMajority, cities[cj].civId != spreaderCiv { notify(cities[cj].civId, "[\(civ(spreaderCiv)?.nation ?? "?")]'s [\(unitName)] has converted [\(cities[cj].name)] to [\(religionDisplayName(n))]!", category: .Religion, icons: ["Faith"], coord: cities[cj].coord) }   // Unciv 5.0.4 (0d2032e43): `newReligion.getReligionDisplayName()`, city.location and NotificationIcon.Faith (5.0.1: the name, no icon, no location)
         spreadReligionSideEffects(unitId: unitId)
         // Unciv: after activateSideEffects, and only when the city owner doesn't want our religion, i.e. it can still get its own
-        if let ck = cityIndex(cityId), cities[ck].civId != spreaderCiv, remainingFoundableReligions() != 0 || civ(cities[ck].civId)?.religionName != nil { setFlag(cities[ck].civId, spreaderCiv, "SpreadReligionInOurCities", Int((30 * speed.modifier).rounded())) }
+        if let ck = cityIndex(cityId), cities[ck].civId != spreaderCiv, remainingFoundableReligions(cities[ck].civId) != 0 || civ(cities[ck].civId)?.religionName != nil { setFlag(cities[ck].civId, spreaderCiv, "SpreadReligionInOurCities", Int((30 * speed.modifier).rounded())) }
         invalidateHappiness()
     }
 

@@ -83,29 +83,18 @@ extension GameState {
         // derived from workedTiles, never loses them (human sweep g9: Salzburg set to Manual left 4_0 nobody's, and
         // Vienna's Reset citizens took it)
         claimWorkedTiles(cityId)
-        // Unciv autoAssignPopulation opens with `city.cityStats.update()`, and that call carries
-        // updateCivStats = true: the empire's statsForNextTurn is recomputed here, against a city whose
-        // citizens have just been taken off their tiles. rankStatsForCityWork reads that sum ("we have a
-        // global problem" doubles gold), so refreshing it only after the assignment let every citizen be
-        // ranked against the gold the city was earning before it was emptied.
-        // Unciv autoAssignPopulation's opening `city.cityStats.update()`, with updateCivStats = true: THE
-        // city's stats are stored here, against a city whose citizens have just been taken off their tiles,
-        // and every ranking below reads them from there.
-        updateCityStats(city.id, reason: "assign.open")
-        // That update's updateTileStats stops working a blockaded tile (stopWorkingTile, shouldReassignPopulation),
-        // and Unciv counts `getFreePopulation()` only AFTER it: the citizen taken off the tile is free and is placed
-        // below. Measured on `settled` EV t=228: Carthage's border grew onto 0,9 at the end of the turn, the opening
-        // update dropped the blockaded -4,5, and Unciv put that citizen on an Engineer slot; ours counted free = 0
-        // from the copy taken before the update, placed nobody, and wrote the stale copy (still working -4,5) back.
+        // Unciv 5.0.9 autoAssignPopulation: `val freePopulation = getFreePopulation()` is counted FIRST; with nobody to
+        // place the city is updated once, `city.cityStats.update()`, and that is all. Otherwise the opening update is
+        // `update(updateCivStats = false)` - "civ stats updated at end" - so the ranking below reads the gold the empire
+        // had before this city was emptied (5.0.6 opened with the full update).
+        let freeBeforeUpdate = free
+        if freeBeforeUpdate <= 0 { updateCityStats(city.id, reason: "assign.open"); return }
+        updateCityStats(city.id, updateCivStats: false, reason: "assign.open")
+        // That update's updateTileStats may stop working a blockaded tile (stopWorkingTile, shouldReassignPopulation).
+        // Unciv 5.0.9 counted the free citizens BEFORE it (`repeat(freePopulation)`), so that citizen waits for the next
+        // reassignment; the city is read back all the same, or the stale copy would work the tile again.
         city = cities[ci]
-        free = city.population - city.workedTiles.count - city.specialists.values.reduce(0, +)
-        // Unciv autoAssignPopulation: `val freePopulation = getFreePopulation(); if (freePopulation <= 0) return`
-        // - a city with nobody to place is updated ONCE, by the opening call, and the closing one never runs.
-        // Ours had a `defer` doing the closing update on top of the explicit one at the end, so an ordinary
-        // reassignment updated three times where the reference updates twice, and a city with no free citizen
-        // updated three times where the reference updates once. Counted on `settled`: 32 of our 41.3 city
-        // updates a turn came from here.
-        if free <= 0 { return }
+        free = freeBeforeUpdate
         var current = currentCityStats(city.id)   // Unciv updates only the running food total while assigning
         // Unciv: `city.currentGPPBonus = city.getGreatPersonPercentageBonus()  // pre-calculate for use in Automation.rankSpecialist`
         // - GreatPersonPointsBreakdown.getPercentagesApplyingToAllGP, Int. Written on the copy the loop ranks with,
@@ -113,6 +102,7 @@ extension GameState {
         let assigning = city
         let gppBonus = Int(civPercent(assigning.civId, pattern: "[]% Great Person generation []", city: assigning, filterParamIndex: 1, filterMatches: { self.cityMatchesFilter($0, city: assigning, viewer: assigning.civId) })) + Int(friendshipGreatPersonBoost(assigning.civId))
         city.currentGPPBonus = gppBonus
+        let ranking = cityWorkRankingContext(city)   // Unciv 5.0.7 Automation.CityWorkRankingContext: one per pass
         let specialistFoodBonus = 2.0 - cityUniquesCivFirst(city).filter { $0.pattern == "[]% Food consumption by specialists []" && scopeIncludes($0, city: city) }.reduce(2.0) { $0 * (1 + $1.double(0) / 100) }
         // Unciv compareBy(value, longitude, latitude) and takes the maximum, so a tie goes to the largest of those.
         let uncivFrame = UncivSave.Frame.forMap(map)
@@ -127,18 +117,18 @@ extension GameState {
                     .map { c -> (String, Double) in
                         let t = map[c]!
                         let up = uncivFrame.unciv(col: c.offsetCol, row: c.offsetRow)
-                        return ("(\(up.x),\(up.y))\(t.baseTerrain)/\(t.resource ?? "-")\(t.riverAdjacent ? "+river" : "")<\(t.improvement ?? "-")>[\(tileStats[c]!.food)f\(tileStats[c]!.gold)g\(tileStats[c]!.production)p]", rankStatsForCityWork(tileStats[c]!, city: city, current: current, specialist: false))
+                        return ("(\(up.x),\(up.y))\(t.baseTerrain)/\(t.resource ?? "-")\(t.riverAdjacent ? "+river" : "")<\(t.improvement ?? "-")>[\(tileStats[c]!.food)f\(tileStats[c]!.gold)g\(tileStats[c]!.production)p]", rankStatsForCityWork(tileStats[c]!, city: city, current: current, specialist: false, ranking: ranking))
                     }.sorted { $0.1 > $1.1 }.prefix(8)
-                let bestJobDbg = slotOrder.filter { !manualSpec && (city.specialists[$0] ?? 0) < (slots[$0] ?? 0) }.map { ($0, rankSpecialist($0, city: city, current: current)) }.max { $0.1 < $1.1 }
+                let bestJobDbg = slotOrder.filter { !manualSpec && (city.specialists[$0] ?? 0) < (slots[$0] ?? 0) }.map { ($0, rankSpecialist($0, city: city, current: current, ranking: ranking)) }.max { $0.1 < $1.1 }
                 print("RANKE t=\(turn) surplus=\(current.foodSurplus) pop=\(city.population) free=\(free) happy=\(happiness(of: city.civId)) hb=\({ let h = happinessBreakdown(city.civId); return h.rows.map { "\($0.0):\($0.1)" }.sorted().joined(separator: ",") + ",total:\(h.total)" }()) growthPct=\(current.growthPercent) constr=\(city.currentProduction?.name ?? "-") netGold=\(netGoldPerTurn(city.civId)) goldRows=[\(statMapForNextTurn(city.civId).filter { $0.1.gold != 0 }.map { "\($0.0):\($0.1.gold)" }.joined(separator: ","))] goldFloat=\(statMapForNextTurn(city.civId).reduce(Float(0)) { $0 + Float($1.1.gold) }) cityGold=[\(cities(of: city.civId).map { "\($0.name):\(currentCityStats($0.id).total.gold)" }.joined(separator: ","))] job=\(bestJobDbg.map { "\($0.0)=\($0.1)" } ?? "-") | " + scored.map { "\($0.0)=\($0.1)" }.joined(separator: " "))
             }
             for c in candidates where !city.workedTiles.contains(c) {
-                let v = rankStatsForCityWork(tileStats[c]!, city: city, current: current, specialist: false)
+                let v = rankStatsForCityWork(tileStats[c]!, city: city, current: current, specialist: false, ranking: ranking)
                 if bestTile == nil || v > bestTileValue || (v == bestTileValue && uncivKey(c) > uncivKey(bestTile!)) { bestTile = c; bestTileValue = v }
             }
             var bestJob: String? = nil; var bestJobValue = 0.0
             for name in slotOrder where !manualSpec && (city.specialists[name] ?? 0) < (slots[name] ?? 0) {
-                let v = rankSpecialist(name, city: city, current: current)
+                let v = rankSpecialist(name, city: city, current: current, ranking: ranking)
                 if bestJob == nil || v > bestJobValue { bestJob = name; bestJobValue = v }
             }
             if ProcEnv["WT_CITY"] == city.name {
@@ -216,11 +206,13 @@ extension GameState {
         // Automation.rankTileForCityWork / rankSpecialist read the STORED city stats (city.cityStats.currentCityStats)
         // and the tile's stats for THIS city (tile.stats.getTileStats(city, civ)).
         let current = currentCityStats(city.id)
-        func tileValue(_ t: HexCoord) -> Double { map[t].map { rankStatsForCityWork(tileStats($0, civId: city.civId, city: city), city: city, current: current, specialist: false) } ?? 0 }
+        var ranking = cityWorkRankingContext(city)   // Unciv makes one per call here: again each round, as the city changes
+        func tileValue(_ t: HexCoord) -> Double { map[t].map { rankStatsForCityWork(tileStats($0, civId: city.civId, city: city), city: city, current: current, specialist: false, ranking: ranking) } ?? 0 }
         if ProcEnv["UNASSQ"] == city.name, city.workedTiles.count + city.specialists.values.reduce(0, +) > city.population {
             print("UNASSE t=\(uncivTurns) \(city.name) pop=\(city.population) " + workedTilesWalk(city).map { t in let p = uncivPosition(t); return "\(p.x),\(p.y)=\(Float(tileValue(t)))" }.joined(separator: " ") + " spec=\(city.specialists)")
         }
         while city.workedTiles.count + city.specialists.values.reduce(0, +) > city.population {
+            ranking = cityWorkRankingContext(city)
             // Unciv `city.getWorkedTiles().minByOrNull` walks the workedTiles HashSet<Vector2>: of two tiles worth the same,
             // the one first in hash order goes (a razed Breda kept its Aluminum hill, ours its Stone) - over the table the
             // set sits in: the previous round's withoutItem copy keeps the table of the size before it.
@@ -228,13 +220,13 @@ extension GameState {
             let valueWorstTile = worstTile.map(tileValue) ?? 0
             // Unciv `specialistAllocations.keys.minByOrNull`: the Counter's order, the first minimum kept
             let jobs = city.orderedSpecialistKeys.filter { (city.specialists[$0] ?? 0) > 0 }
-            let worstJob = city.manualSpecialists ? nil : jobs.min { rankSpecialist($0, city: city, current: current) < rankSpecialist($1, city: city, current: current) }
-            let valueWorstJob = worstJob.map { rankSpecialist($0, city: city, current: current) } ?? 0
+            let worstJob = city.manualSpecialists ? nil : jobs.min { rankSpecialist($0, city: city, current: current, ranking: ranking) < rankSpecialist($1, city: city, current: current, ranking: ranking) }
+            let valueWorstJob = worstJob.map { rankSpecialist($0, city: city, current: current, ranking: ranking) } ?? 0
             if let job = worstJob, let tile = worstTile {
                 if valueWorstTile < valueWorstJob { city.lockedTiles.remove(tile); city.workedTilesWithoutItem(tile, walk: workedTilesWalk(city)); if map[tile]?.workingCityId == cityId { map[tile]?.workingCityId = nil } } else { city.specialists[job, default: 0] -= 1 }
             } else if let job = worstJob { city.specialists[job, default: 0] -= 1 }
             else if let tile = worstTile { city.lockedTiles.remove(tile); city.workedTilesWithoutItem(tile, walk: workedTilesWalk(city)); if map[tile]?.workingCityId == cityId { map[tile]?.workingCityId = nil } }
-            else if let job = jobs.min(by: { rankSpecialist($0, city: city, current: current) < rankSpecialist($1, city: city, current: current) }) { city.specialists[job, default: 0] -= 1 }
+            else if let job = jobs.min(by: { rankSpecialist($0, city: city, current: current, ranking: ranking) < rankSpecialist($1, city: city, current: current, ranking: ranking) }) { city.specialists[job, default: 0] -= 1 }
             else { break }
         }
         city.specialists = city.specialists.filter { $0.value > 0 }
@@ -266,16 +258,39 @@ extension GameState {
         return 1
     }
 
-    /// Unciv Automation.rankStatsForCityWork
-    func rankStatsForCityWork(_ stats: Stats, city: City, current: CityStats, specialist: Bool) -> Double {
-        var y = stats
+    /// Unciv 5.0.7 Automation.CityWorkRankingContext: what one population pass asks once instead of per tile. The growth
+    /// bonuses are now summed over ONE food (`getGrowthBonus(1f)`, + 0.25f on We Love The King Day) and multiplied in,
+    /// all in Float - not summed over the tile's own growth food, which rounded differently.
+    struct CityWorkRankingContext {
+        var happiness: Int
+        var civGoldNegative: Bool
+        var allTechsResearched: Bool
+        var growthMultiplier: Double
+        var specialistHappinessBonus: Double
+    }
+    func cityWorkRankingContext(_ city: City) -> CityWorkRankingContext {
+        let happy = happiness(of: city.civId)
+        var bonus = 1.0
+        if let gb = Epochs.CityStats(city: city, state: self, only: Epochs.CityStats.growthBonusPatterns) {
+            for st in gb.getGrowthBonus(1).values { bonus = Stats.f32(bonus + st.food) }
+        }
+        if city.isCelebrating && happy >= 0 { bonus = Stats.f32(bonus + 0.25) }
         let ctx = UniqueContext(civId: city.civId, city: city)
+        var specialistHappiness = 0.0
+        for u in cityUniquesCivFirst(city) where u.pattern == "[]% Unhappiness from [] []" && u.param(1) == "Specialists" && scopeIncludes(u, city: city) && conditionalsHold(u, ctx) { specialistHappiness = Stats.f32(specialistHappiness - Stats.f32(u.double(0) / 100)) }
+        return CityWorkRankingContext(happiness: happy, civGoldNegative: netGoldPerTurn(city.civId) < 0, allTechsResearched: allTechsResearched(city.civId),
+                                      growthMultiplier: bonus, specialistHappinessBonus: specialistHappiness)
+    }
+
+    /// Unciv Automation.rankStatsForCityWork
+    func rankStatsForCityWork(_ stats: Stats, city: City, current: CityStats, specialist: Bool, ranking: CityWorkRankingContext) -> Double {
+        var y = stats
         if specialist {
             // Unciv 4.22.15 Automation.rankStatsForCityWork no longer asks FoodConsumptionBySpecialists here (4.22.1 took
             // `(params[0] / 100) * 2` food off a specialist for it); calcFoodEaten alone counts specialist food now.
             // Unciv computes all of this in Float, and this is the number that decides which tile a citizen
             // works - so a tie broken the wrong way here shows up directly in the dumped `worked[...]` list.
-            for u in cityUniquesCivFirst(city) where u.pattern == "[]% Unhappiness from [] []" && u.param(1) == "Specialists" && scopeIncludes(u, city: city) && conditionalsHold(u, ctx) { y.happiness = Stats.f32(y.happiness - Stats.f32(u.double(0) / 100)) }
+            y.happiness = Stats.f32(y.happiness + ranking.specialistHappinessBonus)
             if y.science == 3 || y.science >= 5 { y.science = Stats.f32(y.science * Stats.f32(1.3)) }
         }
         let surplusFood = current.foodSurplus
@@ -302,21 +317,13 @@ extension GameState {
         let foodBaseWeight = y.food
         y.food = Stats.f32(feedFood * Stats.f32(foodBaseWeight * 8))
         if !current.nullifiesGrowth {
-            // Unciv builds a fresh `CityStats(city)` here and sums `getGrowthBonus(growthFood)` source by
-            // source - each one `(amount / 100f) * totalFood` in Float. Reading the stored total percentage
-            // and multiplying once is the same number only until the rounding, which is the whole point.
-            var newGrowth = growthFood
-            if let gb = Epochs.CityStats(city: city, state: self, only: Epochs.CityStats.growthBonusPatterns) {
-                for st in gb.getGrowthBonus(growthFood).values { newGrowth = Stats.f32(newGrowth + st.food) }
-            }
-            if city.isCelebrating && happiness(of: city.civId) >= 0 { newGrowth = Stats.f32(newGrowth + Stats.f32(growthFood / 4)) }
-            newGrowth = max(0, newGrowth)
+            let newGrowth = max(0, Stats.f32(growthFood * ranking.growthMultiplier))
             y.food = Stats.f32(y.food + Stats.f32(Stats.f32(newGrowth * foodBaseWeight) * foodModWeight(city, surplusFood: surplusFood)))
         }
         if city.population < 10 { y.science = Stats.f32(y.science / 2) }
-        if netGoldPerTurn(city.civId) < 0 { y.gold = Stats.f32(y.gold * 2) }
-        if happiness(of: city.civId) < 5 { y.happiness = Stats.f32(y.happiness * 2) }   // Unciv 4.22.7: `getHappiness() < 5` (was < 0)
-        if y.science != 0, allTechsResearched(city.civId) { y.science = 0 }   // (asked only where the answer changes something)
+        if ranking.civGoldNegative { y.gold = Stats.f32(y.gold * 2) }
+        if ranking.happiness < 5 { y.happiness = Stats.f32(y.happiness * 2) }   // Unciv 4.22.7: `getHappiness() < 5` (was < 0)
+        if ranking.allTechsResearched { y.science = 0 }
         if city.currentProduction == nil { y.production = Stats.f32(y.production / 6) }   // Unciv PerpetualConstruction (Idle included)
         if specialist, ProcEnv["WT_CITY"] == city.name { print("RANKSE allTechs=\(allTechsResearched(city.civId)) pop=\(city.population) goldNext=\(civ(city.civId)?.statsForNextTurn?.gold ?? -999) happy=\(happiness(of: city.civId)) perpetual=\(city.currentProduction == nil) y=\(y)") }
         // Apply City focus (Unciv CityFocus.getStatMultiplier): `currentStat * statMultiplier` is Float * Float; both are
@@ -334,14 +341,14 @@ extension GameState {
     }
 
     /// Unciv Automation.rankSpecialist
-    func rankSpecialist(_ name: String, city: City, current: CityStats) -> Double {
+    func rankSpecialist(_ name: String, city: City, current: CityStats, ranking: CityWorkRankingContext) -> Double {
         guard let sp = rs.specialists[name] else { return 0 }
         // Unciv CityStats.getStatsOfSpecialist: base stats plus "[stats] from every specialist [cityFilter]" bonuses.
         var stats = sp.stats
         let pool = cityUniques(city, only: ["[] from every specialist []", "[] from every specialist", "[] from every []"])   // (one gathering for the two walks)
         for u in pool where (u.pattern == "[] from every specialist []" || u.pattern == "[] from every specialist") && scopeIncludes(u, city: city) { if let st = u.stats { stats += st } }
         for u in pool where u.pattern == "[] from every []" && u.param(1) == name && scopeIncludes(u, city: city) { if let st = u.stats { stats += st } }   // Unciv StatsFromObject
-        var rank = rankStatsForCityWork(stats, city: city, current: current, specialist: true)
+        var rank = rankStatsForCityWork(stats, city: city, current: current, specialist: true, ranking: ranking)
         if ProcEnv["WT_CITY"] == city.name { print("SPECE \(name) stats=\(stats) rankStats=\(Float(rank))") }
         // Unciv: `gpp = gpp * (100 + city.currentGPPBonus) / 100` then `rank += gpp` - Float at every step. The bonus is
         // the STORED field autoAssignPopulation last wrote; ours recomputed it live on every call, so the unassignment

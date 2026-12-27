@@ -117,7 +117,7 @@ struct AuthPopupView: View {
                 .onTapGesture { guard !UserSettings.neverCloseByTapOutside else { return }; onResult(false) }
             Panel(highlighted: true) {
                 VStack(spacing: 12) {
-                    Text(L(header)).font(Theme.heading(15)).foregroundStyle(Theme.cream).multilineTextAlignment(.center)
+                    Text(L(header)).font(Theme.heading(16)).foregroundStyle(Theme.cream).multilineTextAlignment(.center)
                     SecureField(L("Password"), text: $password).textFieldStyle(.roundedBorder).font(Theme.body)
                     HStack(spacing: 16) {
                         Button(L("Close")) { onResult(false) }.buttonStyle(ThemedButtonStyle(destructive: true, compact: true))

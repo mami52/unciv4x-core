@@ -218,34 +218,45 @@ extension GameState {
         }
     }
 
-    /// Unciv CityScreenTileTable.TileBuyMenu: the explored tiles within `ring` of the centre, nearest first - the rings
-    /// are cumulative
-    private func exploredTilesInRing(_ city: City, _ ring: Int) -> [HexCoord] {
-        let seen = civ(city.civId)?.explored ?? []
-        return map.tilesWithin(city.coord, radius: ring)
-            .filter { seen.contains($0) }
-            .sorted { ($0.distance(to: city.coord), $0.q, $0.r) < ($1.distance(to: city.coord), $1.q, $1.r) }
-    }
-    /// Unciv 4.22.15 TileBuyMenu.getRing (0b0f47789): the explored tiles within `ring` this city can buy now
-    /// (`cityView.canBuyTile`: unowned, in its work range and next to one of its tiles) - 4.22.1 took every unowned one
+    /// Unciv 5.0.4 TileBuyMenu.getBuyableTiles (d7d85b73f, #16123 "fix TileBuyMenu to fulfill original intent by using a
+    /// floodfill approach"): "unowned explored tiles within [ring] that this city can buy, in a valid buying order: those
+    /// buyable now first, then those reachable only through tiles earlier in the list" - the candidates are
+    /// `getExploredTilesInDistance(ring).filter { it.getOwner() == null }`, the start `candidates.filter { canBuyTile }`
+    /// (a LinkedHashSet, in that walk's order), then a queue adds each one's neighbours that are candidates. The rings
+    /// are cumulative. (4.22.15 - 5.0.3 counted and priced only the tiles buyable now, yet the purchase went further.)
     func purchasableTiles(_ city: City, inRing ring: Int) -> [HexCoord] {
+        let seen = civ(city.civId)?.explored ?? []
+        let candidates = map.tilesInDistanceUncivOrder(city.coord, radius: ring).filter { seen.contains($0) && map[$0]?.ownerCivId == nil }
+        let candidateSet = Set(candidates)
         let buyable = Set(purchasableTiles(city))
-        return exploredTilesInRing(city, ring).filter { buyable.contains($0) }
+        var result = candidates.filter { buyable.contains($0) }
+        var inResult = Set(result)
+        var i = 0
+        while i < result.count {
+            let tile = result[i]; i += 1
+            for n in map.neighbors(of: tile) where candidateSet.contains(n) && inResult.insert(n).inserted { result.append(n) }
+        }
+        return result
     }
 
-    /// Unciv getRingCost: each further tile in the batch is priced as though the ones before it were already claimed.
+    /// Unciv 5.0.4 TileBuyMenu.getCost: each tile priced as though the ones before it were already claimed -
+    /// `getGoldCostOfTile(tile, extra)`, `extra` counting only the tiles beyond the first ring ("ring-1 purchases don't
+    /// raise tilesClaimed()"; getRingCost counted every tile before it).
     func ringPurchaseCost(_ city: City, ring: Int) -> Int {
-        purchasableTiles(city, inRing: ring).enumerated().reduce(0) { $0 + tilePurchaseCost(city, tile: $1.element, extraTiles: $1.offset) }
+        var extra = 0, total = 0
+        for tile in purchasableTiles(city, inRing: ring) {
+            total += tilePurchaseCost(city, tile: tile, extraTiles: extra)
+            if city.coord.distance(to: tile) > 1 { extra += 1 }
+        }
+        return total
     }
 
-    /// Unciv 4.22.15 TileBuyMenu.buyRing: `for (tileView in getRing(ring)) if (!tryBuyTile(tileView)) break` - getRing is a
-    /// lazy Sequence, so each tile's canBuyTile is asked when the loop reaches it, after the purchases before it: a tile
-    /// that a bought one made adjacent is bought too. The first refusal (here: gold short, where Unciv's buyTile throws)
-    /// ends the batch.
+    /// Unciv 5.0.4 TileBuyMenu.buyRing: `val tiles = getBuyableTiles(ring); for (tileView in tiles) if (!tryBuyTile(tileView))
+    /// break` - the list made once, in its buying order; a NotEnoughGoldToBuyTileException ends the batch (logged, not
+    /// shown). The first refusal here ends it the same way.
     func buyTilesInRing(cityId: Int, ring: Int) {
         guard let city = self.city(cityId) else { return }
-        for c in exploredTilesInRing(city, ring) {
-            guard let now = self.city(cityId), purchasableTiles(now).contains(c) else { continue }
+        for c in purchasableTiles(city, inRing: ring) {
             guard buyTile(cityId: cityId, c) else { break }
         }
     }

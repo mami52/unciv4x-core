@@ -35,7 +35,8 @@ struct PersonalityDef: Decodable, Identifiable {
     var shortDescriptionParts: [String] {
         var parts: [String] = []
         if !preferredVictoryType.isEmpty && preferredVictoryType != "Neutral" { parts.append(preferredVictoryType) }
-        let focuses: [(Double, String)] = [(production, "Productive"), (food, "Prolific"), (gold, "Greedy"), (science, "Scientific"), (culture, "Cultured"),
+        let focuses: [(Double, String)] = [(production, "Productive"), (food, "Prolific"), (gold, "Greedy"), (science, "Rational"), (culture, "Cultured"),   // Unciv 4.22.13 (1b5aad52f, #15841): PersonalityValue.Science reads "Rational", "to distinguish from victory type"
+                                          
                                            (happiness, "Hedonistic"), (faith, "Religious"), (military, "Militaristic"), (aggressive, "Pushy"), (declareWar, "Warmonger"),
                                            (commerce, "Trader"), (diplomacy, "Negotiator"), (loyal, "Stalwart"), (expansion, "Expansionistic"), (denounceWillingness, "Denouncer")]
         let maxFocus = focuses.map(\.0).max()

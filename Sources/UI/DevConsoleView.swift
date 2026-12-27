@@ -55,7 +55,7 @@ struct DevConsoleView: View {
                             Image(systemName: "chevron.down").frame(width: 44, height: 22).contentShape(Rectangle())
                                 .onTapGesture { navigate(1) }.onLongPressGesture { showHistory() }
                         }
-                        .font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                        .font(Theme.font(.l, weight: .bold)).foregroundStyle(.white)
                         .background(Circle().fill(Color(white: 0.25))) }
                     }
                     if let r = response, !(r.kind == .ok && r.message.isEmpty) {

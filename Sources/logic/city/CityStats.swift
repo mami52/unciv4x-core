@@ -427,7 +427,10 @@ final class CityStats {
         if hasExtraAnnexUnhappiness() { unhappinessFromCity -= 2 }
 
         var uniqueUnhappinessModifier = 0.0
-        for unique in state.civUniques(city.civId) where unique.pattern == "[]% unhappiness from the number of cities" {
+        // `civInfo.getMatchingUniques(UnhappinessFromCitiesPercentage)`: the conditionals in the civ's state - 5.0.4's
+        // GlobalUniques carry two of these for big maps (<when number of [[Terrain] Tiles] is ...>, 92e37ba55)
+        let cityCountCtx = GameState.UniqueContext(civId: city.civId)
+        for unique in state.civUniques(city.civId) where unique.pattern == "[]% unhappiness from the number of cities" && state.conditionalsHold(unique, cityCountCtx) {
             uniqueUnhappinessModifier += unique.double(0)
         }
         // Unciv: `unhappinessFromCity * unhappinessModifier * uniqueUnhappinessModifier.toPercent()`, Float.
@@ -441,11 +444,11 @@ final class CityStats {
         for unique in matching("[]% Unhappiness from [] []") where matchesFilter(unique.param(2)) {
             unhappinessFromCitizens = Stats.f32(unhappinessFromCitizens + Stats.f32(Stats.f32(unique.double(0) / 100) * Double(state.populationFilterAmount(city, unique.param(1)))))
         }
-        if hasExtraAnnexUnhappiness() { unhappinessFromCitizens = Stats.f32(unhappinessFromCitizens * 2) }
+        if hasExtraAnnexUnhappiness() { unhappinessFromCitizens = Stats.f32(unhappinessFromCitizens * Double(Float(1.34))) }   // Unciv 5.0.6 (64493a146): `*= 1.34f` ("Civ V GlobalDefines: UNHAPPINESS_PER_OCCUPIED_POPULATION"), 5.0.5 doubled it
         if unhappinessFromCitizens < 0 { unhappinessFromCitizens = 0 }
         set("Population", Stats.f32(-unhappinessFromCitizens * unhappinessModifier))
 
-        if hasExtraAnnexUnhappiness() { set("Occupied City", -2) }
+        // (5.0.6, 64493a146: no "Occupied City" entry - it counted the -2 of "Cities" above a second time)
 
         let happinessFromSpecialists = statsFromSpecialists.happiness.rounded(.towardZero)
         if happinessFromSpecialists > 0 { set("Specialists", happinessFromSpecialists) }
@@ -576,7 +579,7 @@ final class CityStats {
     private func ownStatsUniques(_ def: BuildingDef) -> Stats {
         var out = Stats()
         guard def.uniqueObjects.contains(where: { $0.pattern == "[]" }) else { return out }
-        let own = def.uniqueObjects.filter { $0.pattern == "[]" && $0.params.count == 1 }.from(def.isAnyWonder ? .wonder : .building, def.name)
+        let own = def.uniqueObjects.filter { $0.pattern == "[]" && $0.params.count == 1 }.from(def.uniqueTarget, def.name)
             .filter { state.conditionalsHold($0, ctx) }
         for u in state.multiplied(own, ctx) { if let st = u.stats { out += st } }
         return out
@@ -863,13 +866,13 @@ extension GameState {
             for b in city.builtBuildingObjects {
                 guard let def = rs.buildings[b] else { continue }
                 let hit = def.uniqueObjects.filter { only.contains($0.pattern) && $0.isLocalEffect }
-                if !hit.isEmpty { out += hit.from(def.isAnyWonder ? .wonder : .building, b) }
+                if !hit.isEmpty { out += hit.from(def.uniqueTarget, b) }
             }
             out += religionUniques(for: city).filter { only.contains($0.pattern) }
             out += cityLocalResourceUniques(city).filter { only.contains($0.pattern) }
             return multiplied(out, UniqueContext(civId: city.civId, city: city))
         }
-        for b in city.builtBuildingObjects { out += (rs.buildings[b]?.uniqueObjects ?? []).filter { $0.isLocalEffect }.from(rs.buildings[b]?.isAnyWonder == true ? .wonder : .building, b) }
+        for b in city.builtBuildingObjects { out += (rs.buildings[b]?.uniqueObjects ?? []).filter { $0.isLocalEffect }.from(rs.buildings[b]?.uniqueTarget ?? .building, b) }
         out += religionUniques(for: city)
         out += cityLocalResourceUniques(city)   // Unciv 5.0.1 (1177ce5c7): `getLocalResources().flatMap { it.uniqueMap.getUniques(uniqueType) }.filter { it.isLocalEffect }`
         return multiplied(out, UniqueContext(civId: city.civId, city: city))

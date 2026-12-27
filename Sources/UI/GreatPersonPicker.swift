@@ -29,12 +29,12 @@ struct GreatPersonPickerScreen: View {
                         let enabled = options.contains(gp.name)
                         HStack(spacing: 10) {
                             ArtIcon(name: gp.name, folder: "UnitIcons", fallback: "person.fill", size: 36)
-                            Text(verbatim: L(gp.name)).font(Theme.heading(15))
+                            Text(verbatim: L(gp.name)).font(Theme.heading(16))
                             Spacer(minLength: 0)
                         }
                         .padding(10).frame(maxWidth: 360)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(chosen == gp.name ? Theme.gold.opacity(0.18) : Theme.fill))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(chosen == gp.name ? Theme.gold : Theme.hairline, lineWidth: chosen == gp.name ? 1.5 : 1))
+                        .background(RoundedRectangle(cornerRadius: Theme.R.control).fill(chosen == gp.name ? Theme.gold.opacity(0.18) : Theme.fill))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.R.control).stroke(chosen == gp.name ? Theme.gold : Theme.hairline, lineWidth: chosen == gp.name ? 1.5 : 1))
                         .opacity(enabled ? 1 : 0.4)
                         .contentShape(Rectangle())
                         .uncivTaps(onTap: { if enabled { pick(gp) } }, onDoubleTap: { if enabled { pick(gp); confirm() } })
@@ -130,8 +130,12 @@ struct MayaCalendarPopup: View {
         } footer: {
             // Unciv: addCloseButton() - the Popup's bottomTable, under the scrolling body (Scrollability.WithoutButtons)
             // (addCloseButton binds KeyCharAndCode.BACK: ESC closes it)
-            Button(L("Close")) { controller.showMayaCalendar = false }.buttonStyle(ThemedButtonStyle(compact: true)).frame(maxWidth: .infinity)
-                .modifier(ActivationKey(key: .escape) { controller.showMayaCalendar = false })
+            // 5.0.9: "The turn label normally opens the Victory screen, so keep a way there from the popup"
+            HStack(spacing: 10) {
+                Button(L("Close")) { controller.showMayaCalendar = false }.buttonStyle(ThemedButtonStyle(compact: true)).frame(maxWidth: .infinity)
+                    .modifier(ActivationKey(key: .escape) { controller.showMayaCalendar = false })
+                Button(L("Victory status")) { controller.showMayaCalendar = false; controller.showVictory = true }.buttonStyle(ThemedButtonStyle(compact: true)).frame(maxWidth: .infinity)
+            }
         }
     }
 }

@@ -172,7 +172,7 @@ extension GameState {
                 resource = rng.pick(rs.resourcesInOrder.filter { $0.uniqueObjects.contains { $0.pattern == "Can only be created by Mercantile City-States" } }.map { $0.name })   // ruleset.tileResources.values (CityStateFunctions.kt:32): TileResources.json order
             }
             // Unciv CityStateFunctions.initCityState: militaristic city-states pick a unique land military unit of a major civ that is not in the game (and not from the starting era or before).
-            if let t = nation.cityStateType, let type = rs.cityStateTypes[t], (type.friendBonusUniques + type.allyBonusUniques).contains(where: { Unique($0).pattern == "Provides military units every ≈[] turns" }) {
+            if let t = nation.cityStateType, let type = rs.cityStateTypes[t], (type.friendBonusUniques + type.allyBonusUniques).contains(where: { GameState.isCityStateMilitaryUnitsUnique($0) }) {
                 let inGame = Set(nations)   // usedMajorCivs: the majors in the game (the loop read them off state.civs)
                 let candidates = rs.unitOrder.compactMap { rs.units[$0] }.filter { u in   // `for (unit in ruleset.units.values)` (CityStateFunctions.kt:51): Units.json order
                     guard let owner = u.uniqueTo, let n = rs.nations[owner], n.isMajor, !inGame.contains(owner) else { return false }

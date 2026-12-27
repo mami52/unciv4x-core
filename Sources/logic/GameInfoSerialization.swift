@@ -13,8 +13,8 @@ import zlib
 struct UncivVersionStamp: Codable, Equatable {
     var text: String
     var number: Int
-    /// UncivGame.VERSION - the 5.0.1 this port mirrors
-    static let current = UncivVersionStamp(text: "5.0.1", number: 1286)
+    /// UncivGame.VERSION - the 5.0.9 this port mirrors
+    static let current = UncivVersionStamp(text: "5.0.9", number: 1294)
 }
 
 enum UncivSave {
@@ -26,9 +26,9 @@ enum UncivSave {
         var errorDescription: String? { switch self { case .notUnciv: return "Not an Unciv save."; case .badData(let m): return "Unciv save: \(m)" } }
     }
     static let compatibilityNumber = 4
-    /// Unciv CompatibilityVersion.CURRENT_COMPATIBILITY_VERSION: number 4, createdWith UncivGame.VERSION - the 5.0.1 this port
-    /// mirrors (Version("5.0.1", 1286), UncivGame.kt), which UncivFiles.gameInfoToString stamps on every game it writes.
-    static let createdWith = ["text": "5.0.1", "number": 1286] as [String: Any]
+    /// Unciv CompatibilityVersion.CURRENT_COMPATIBILITY_VERSION: number 4, createdWith UncivGame.VERSION - the 5.0.9 this port
+    /// mirrors (Version("5.0.9", 1294), UncivGame.kt), which UncivFiles.gameInfoToString stamps on every game it writes.
+    static let createdWith = ["text": "5.0.9", "number": 1294] as [String: Any]
 
     /// Unciv IncompatibleGameInfoVersionException (UncivFiles.kt:577-584), an UncivShowableException: the save's
     /// CompatibilityVersion is above CURRENT_COMPATIBILITY_NUMBER (UncivFiles.kt:441-444) - a newer Unciv wrote it.
@@ -658,6 +658,9 @@ enum UncivSave {
         // ...then the diplomacy managers and religions it walks, and the Counters the load reads by key: a null entry or a
         // nameless one is a NullPointerException (UncivTypeCheck.firstNullPointer)
         if UncivTypeCheck.firstNullPointer(root) != nil { throw NullPointerException() }
+        // Unciv 5.0.4 (06a995e77) GameInfo.setGlobalTransients, after the nations: "Reject online saves whose game speed is
+        // missing locally" - a single-player game falls back to the speed closest to modifier 1 (Ruleset.speed)
+        if s.isOnline && !rs.speeds.contains(where: { $0.name == s.speed }) { throw SaveManager.MissingSpeed(speed: s.speed) }
         // Civilizations
         var civIdByKey: [String: Int] = [:]
         var pendingSpyCoords: [Int: HexCoord] = [:]
@@ -1405,6 +1408,13 @@ enum UncivSave {
         for (receiverKey, names) in pendingFreeBuildings {
             guard let cityId = cityIdByKey[receiverKey], let idx = state.cities.firstIndex(where: { $0.id == cityId }) else { continue }
             for n in names where !state.cities[idx].freeBuildingsProvidedFromThisCity.contains(n) { state.cities[idx].freeBuildingsProvidedFromThisCity.append(n) }
+        }
+        for (name, v) in (root["internationalProjects"] as? [String: Any]) ?? [:] {
+            guard let d = v as? [String: Any] else { continue }
+            var p = InternationalProject(name: name)
+            for (key, n) in (d["contributions"] as? [String: Any]) ?? [:] { if let id = civIdByKey[key], let n = (n as? NSNumber)?.intValue { p.contributions[id] = n } }
+            p.isClaimed = (d["isClaimed"] as? Bool) ?? false
+            if !p.contributions.isEmpty || p.isClaimed { state.internationalProjects[name] = p }
         }
         // ReligionManager.foundingCityId: the holy city foundReligion picks (`civInfo.cities.first { it.id == foundingCityId }`)
         for (civId, k) in pendingFoundingCityKeys { if let ci = state.civIndex(civId), let cityId = cityIdByKey[k] { state.civs[ci].foundingCityId = cityId } }
@@ -2816,6 +2826,18 @@ private static func tradeSideJSON(_ side: TradeSide, tail: [String], state: Game
         // GameInfo.religions (a HashMap, GameInfo.kt:109) in the order its names went in: foundPantheon's `religions[beliefName]`
         // and foundReligion's `religions[name]` (ReligionManager.kt:148, 483) - GameState.religionsOrder. Ours wrote them sorted.
         keyOrders["religions"] = javaInsertionKeys(state.religionsOrder, religions.keys)
+        // Unciv 5.0.7 GameInfo.internationalProjects: one entry per such building of the ruleset (initializeInternationalProjects)
+        var projects: [String: Any] = [:]
+        for b in state.rs.buildings.values where b.isInternationalProject {
+            guard let p = state.internationalProject(b.name) else { continue }
+            var d: [String: Any] = ["name": p.name]
+            var given: [String: Any] = [:]
+            for (id, n) in p.contributions { if let nation = state.civ(id)?.nation { given[nation] = n } }
+            if !given.isEmpty { d["contributions"] = given }
+            if p.isClaimed { d["isClaimed"] = true }
+            projects[b.name] = d
+        }
+        if !projects.isEmpty { root["internationalProjects"] = projects }
         var peaks: [String: Int] = [:]
         for civ in state.civs where civ.lastSeenImprovementPeak > civ.lastSeenImprovement.count { peaks["civ:\(civ.nation)/lastSeenImprovement"] = civ.lastSeenImprovementPeak }
         for city in state.cities where city.inProgressPeak > 0 {

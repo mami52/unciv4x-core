@@ -66,6 +66,10 @@ extension GameState {
 
     /// Unciv CityStateFunctions.cityStateDestroyed
     func cityStateDestroyed(_ cs: Int, by attacker: Int) {
+        // Unciv 5.0.4 (e85ef29e7, #16058): "If this City-State is later liberated, it should remember. We hates it forever" -
+        // `if (attackerDiplomacy != null && attackerDiplomacy.influence > -120f) setInfluenceWithoutSideEffects(-120f)`:
+        // the stored influence itself (below MINIMUM_INFLUENCE, no ally update), before the protectors react
+        if let ci = civIndex(cs), civs[ci].metCivs.contains(attacker), (civs[ci].influence[attacker] ?? 0) > -120 { civs[ci].influence[attacker] = -120 }
         for p in cityStateProtectorCivs(cs) where p.metCivs.contains(attacker) && p.id != attacker {   // Unciv getProtectorCivs(): the city-state's diplomacy order
             if hasModifier(p.id, attacker, .DestroyedProtectedMinor) { addModifier(p.id, attacker, .DestroyedProtectedMinor, -10, limit: -100) }
             else { addModifier(p.id, attacker, .DestroyedProtectedMinor, -40, limit: -100) }
@@ -134,9 +138,30 @@ extension GameState {
 
     /// Unciv DiplomacyManager.setInfluence: `influence = max(amount, MINIMUM_INFLUENCE)`, then updateAllyCivForCityState.
     func setInfluence(cityState: Int, major: Int, _ amount: Double) {
-        guard let ci = civIndex(cityState) else { return }
-        civs[ci].influence[major] = max(amount, -60)
-        updateAllyCivForCityState(cityState)
+        guard civIndex(cityState) != nil else { return }
+        withCityStateBonusCacheUpdate(cityState, major) {
+            if let ci = civIndex(cityState) { civs[ci].influence[major] = max(amount, -60) }
+            updateAllyCivForCityState(cityState)
+        }
+    }
+
+    /// Unciv 5.0.7 DiplomacyManager.withCityStateBonusCacheUpdate, on `x`'s manager with `y`: a city-state whose friendship
+    /// with `y` starts or ends while its ally stays the same refreshes `y`'s resources (a new ally refreshes them itself)
+    func withCityStateBonusCacheUpdate(_ x: Int, _ y: Int, _ action: () -> Void) {
+        let cityState = civ(x)?.isCityState == true
+        let wasFriend = cityState && influence(of: y, with: x) >= 30
+        let oldAlly = ally(of: x)
+        action()
+        guard cityState, wasFriend != (influence(of: y, with: x) >= 30), oldAlly == ally(of: x) else { return }
+        invalidateHappiness(y)
+        updateCivResources(y)
+    }
+
+    /// Unciv DiplomacyManager.reduceInfluence: nothing at 0 or below, else setInfluence, floored at 0 (5.0.7: through the setter)
+    func reduceInfluence(cityState: Int, major: Int, _ amount: Float) {
+        let current = Float(civ(cityState)?.influence[major] ?? 0)
+        if current <= 0 { return }
+        setInfluence(cityState: cityState, major: major, Double(max(0, current - amount)))
     }
 
     /// Unciv DiplomacyManager.addInfluence: setInfluence(influence + amount), in Float.
@@ -184,6 +209,13 @@ extension GameState {
             for u in civUniques(a) where u.pattern.hasPrefix("Can spend Gold to annex or puppet a City-State that has been your") {
                 setFlag(a, csId, "MarriageCooldown", u.int(0))
             }
+            // Unciv 5.0.7: "End any leftover war with another city-state allied to the same patron"
+            for fellow in civs where fellow.id != csId && fellow.isCityState && !isDefeated(fellow) {
+                if ally(of: fellow.id) == a && !areAtWar(fellow.id, a) && areAtWar(csId, fellow.id) && civ(csId)?.metCivs.contains(fellow.id) == true {
+                    makePeace(csId, fellow.id)
+                    if GameState.evlogOn { evPeaceTreatyStart(csId, fellow.id) }
+                }
+            }
             // Join the wars of our new ally - loop through all civs they are at war with
             for enemy in civs where areAtWar(enemy.id, a) && !isDefeated(enemy) {
                 if areAtWar(csId, enemy.id) { continue }
@@ -194,7 +226,9 @@ extension GameState {
         if let o = oldAlly, civ(csId).map({ !isDefeated($0) }) == true {
             if let a = newAlly {
                 notify(o, "We have lost our alliance with [\(csName)] to [\(civ(a)?.nation ?? "?")].", category: .Diplomacy, icons: [csName, "Diplomacy"], actions: actions)
-                if civ(o)?.metCivs.contains(a) == true { addModifier(o, a, .StoleOurAlly, -10) }
+                // Unciv 5.0.4 (6e0ff74bd): `addModifier(StoleOurAlly, -10f, limit = -100f)` - "match the -100f floor used by
+                // other city-state grievance modifiers"
+                if civ(o)?.metCivs.contains(a) == true { addModifier(o, a, .StoleOurAlly, -10, limit: -100) }
             } else {
                 notify(o, "We have lost our alliance with [\(csName)].", category: .Diplomacy, icons: [csName, "Diplomacy"], actions: actions)
             }
@@ -294,10 +328,18 @@ extension GameState {
         guard let csCiv = civ(cs), let csCap = capital(of: cs), let p = civ(patron) else { return }
         guard let city = cities(of: patron).min(by: { $0.coord.distance(to: csCap.coord) < $1.coord.distance(to: csCap.coord) }) else { return }
         var pick: UnitDef? = nil
-        if let name = csCiv.cityStateUniqueUnit, let u = rs.units[name], u.requiredTech.map({ p.techs.contains($0) }) ?? true, !(u.obsoleteTech.map { p.techs.contains($0) } ?? false) { pick = u }
+        // Unciv 5.0.7: "As in Civ V (CvMinorCivAI::DoSpawnUnit), only the ally gets the unique unit; friends get an ordinary one"
+        if ally(of: cs) == patron, let name = csCiv.cityStateUniqueUnit, let u = rs.units[name], u.requiredTech.map({ p.techs.contains($0) }) ?? true, !(u.obsoleteTech.map { p.techs.contains($0) } ?? false) { pick = u }
         if pick == nil {
             let counts = resourceCounts(patron)
-            let options = buildableUnits(for: city).filter { $0.isLand && !$0.isCivilian && $0.uniqueTo == nil && resourceRequirementsPerTurn(requiredResource: $0.requiredResource, uniques: $0.uniqueObjects, ctx: UniqueContext(civId: patron)).allSatisfy { (counts[$0.key] ?? 0) >= $0.value } }   // Unciv: no resource quota exceeded
+            // Unciv 5.0.5 (2831b215d, "City-states no longer gift recon units, as in Civ V"): the gift unique names its
+            // units - `unitFilters.any { unit.matchesFilter(it, receivingCiv.state) }` over the bonuses of the city-state's
+            // own relationship level (`civInfo.getDiplomacyManager(receivingCiv).relationshipIgnoreAfraid()`) whose
+            // conditionals hold for the receiver; it was `!isCivilian && isLandUnit`. The base rulesets say
+            // "[{non-[Scout]} {Military} {Land}]".
+            let state = UniqueContext(civId: patron)
+            let unitFilters = militaryUnitBonuses(csCiv, level: relationshipIgnoreAfraid(cs, patron)).filter { conditionalsHold($0, state) }.map { GameState.giftedUnitFilter($0) }
+            let options = buildableUnits(for: city).filter { def in def.uniqueTo == nil && unitFilters.contains { baseUnitMatchesFilter(def, $0, state) } }.filter { $0.uniqueTo == nil && resourceRequirementsPerTurn(requiredResource: $0.requiredResource, uniques: $0.uniqueObjects, ctx: UniqueContext(civId: patron)).allSatisfy { (counts[$0.key] ?? 0) >= $0.value } }   // Unciv: no resource quota exceeded
             // Unciv CityStateFunctions.kt:145 - the caller string is "giveGreatPersonToPatron" in Unciv too (a copy-paste slip, kept as it is).
             var g = stateBasedRandom("CityStateFunctions.giveGreatPersonToPatron", civId: cs, otherCivId: patron)
             pick = g.pick(options)
@@ -312,14 +354,26 @@ extension GameState {
         notify(patron, "[\(csCiv.nation)] gave us a [\(def.name)] as gift near [\(city.name)]!", category: .Units, icons: [csCiv.nation, def.name], actions: [.unit(gifted.coord, gifted.id), .location(city.coord)], coord: city.coord)   // MapUnitAction(placedUnit): where it was placed
     }
 
-    /// Turns between military gifts from a militaristic city-state ("Provides military units every ≈[20] turns").
-    func militaryGiftInterval(_ major: Int, from cs: Civilization) -> Int? {
-        guard let typeName = cs.cityStateType, let type = rs.cityStateTypes[typeName] else { return nil }
-        // Unciv: the major's own relationship level - influence for a human, opinion for an AI - decides and selects the list
-        let level = relationshipLevel(major, cs.id)
-        let list = level >= .ally ? type.allyBonusUniques : level >= .friend ? type.friendBonusUniques : []
-        return list.map(Unique.init).first { $0.pattern == "Provides military units every ≈[] turns" }?.int(0)
+    /// Unciv UniqueType.CityStateMilitaryUnits since 5.0.5 (2831b215d) and the deprecated CityStateMilitaryUnitsOld
+    static let cityStateMilitaryUnitsPattern = "Provides [] units every ≈[] turns"
+    static let cityStateMilitaryUnitsOldPattern = "Provides military units every ≈[] turns"
+    /// `uniqueTypes.contains(CityStateMilitaryUnits) || uniqueTypes.contains(CityStateMilitaryUnitsOld)` (initCityState)
+    static func isCityStateMilitaryUnitsUnique(_ text: String) -> Bool {
+        let p = Unique(text).pattern
+        return p == cityStateMilitaryUnitsPattern || p == cityStateMilitaryUnitsOldPattern
     }
+    /// Unciv CityStateFunctions.getMilitaryUnitBonuses: the unit gifts a city-state of that type provides at the
+    /// relationship level - `getCityStateBonuses(.., CityStateMilitaryUnits) + getCityStateBonuses(.., CityStateMilitaryUnitsOld)`,
+    /// the new unique's first. getCityStateBonuses: the ally list for Ally, the friend list for Friend, nothing otherwise.
+    func militaryUnitBonuses(_ cs: Civilization, level: RelationshipLevel) -> [Unique] {
+        guard let typeName = cs.cityStateType, let type = rs.cityStateTypes[typeName] else { return [] }
+        let list = (level == .ally ? type.allyBonusUniques : level == .friend ? type.friendBonusUniques : []).map(Unique.init)
+        return list.filter { $0.pattern == GameState.cityStateMilitaryUnitsPattern } + list.filter { $0.pattern == GameState.cityStateMilitaryUnitsOldPattern }
+    }
+    /// Unciv CityStateFunctions.giftedUnitFilter: the deprecated unique gifts "{Military} {Land}"
+    static func giftedUnitFilter(_ u: Unique) -> String { u.pattern == cityStateMilitaryUnitsOldPattern ? "{Military} {Land}" : u.param(0) }
+    /// Unciv CityStateFunctions.giftedUnitTurns: `unique.params.last().toInt()`
+    static func giftedUnitTurns(_ u: Unique) -> Int { u.int(u.params.count - 1) }
 
     /// Unciv influenceGainedByGift: gift^1.01 / 9.8, fading by two thirds over the first 400 turns, rounded down to fives, minimum 5.
     func influenceGainedByGift(from major: Int, amount: Double, cityState: Int? = nil) -> Double {
@@ -433,7 +487,8 @@ extension GameState {
             var potentialDreadFromMilitary: Float = 0
             if let rank = m.first(where: { $0.0 == "Military Rank" }) { potentialDreadFromMilitary += Float(rank.1) }
             if let near = m.first(where: { $0.0 == "Military near City-State" }) { potentialDreadFromMilitary += Float(near.1) }
-            m.append(("From Uniques", kotlinToInt(potentialDreadFromMilitary * dreadfulMilitaryModifier)))
+            // Unciv 5.0.4 (16cd8a3be, #16067): the row is "Intimidation bonus", a translated key (it was "From Uniques")
+            m.append(("Intimidation bonus", kotlinToInt(potentialDreadFromMilitary * dreadfulMilitaryModifier)))
         }
         return m
     }
@@ -531,7 +586,7 @@ extension GameState {
         // allyCiv), the major's MarriageCooldown flag - set when the alliance began, counted in the major's own
         // turns - gone, the unique, and the gold. Ours counted rounds since the alliance instead of the flag.
         guard marriageTurnsRequired(major) != nil, let cs = civ(cityState), cs.isAlive, cs.isCityState, !cities(of: cityState).isEmpty,
-              relationshipLevel(cityState, major) == .ally, !hasFlag(major, cityState, "MarriageCooldown"),
+              isRelationshipLevelEQ(cityState, major, .ally), !hasFlag(major, cityState, "MarriageCooldown"),
               let m = civ(major), m.gold >= marriageCost(major, cityState: cityState) else { return false }
         return true
     }
@@ -646,13 +701,22 @@ extension GameState {
 
     /// Unciv giveGreatPersonToPatron: a random non-prophet great person appears at the patron's city nearest to the city-state's capital.
     func giveGreatPersonToPatron(cityState cs: Int, patron: Int) {
-        // Unciv: `ruleset.units.values.filter { it.isGreatPerson && !it.hasUnique(MayFoundReligion) }` - ruleset order and the
-        // literal unit, so another nation's unique great person (Khan) can be gifted. Ours sorted the names alphabetically.
-        let giftable = rs.unitOrder.compactMap { rs.units[$0] }.filter { $0.isGreatPerson && !$0.canFoundReligion }.map { $0.name }
+        // Unciv: `ruleset.units.values.filter { it.isGreatPerson && !it.hasUnique(MayFoundReligion, GameContext.IgnoreConditionals) }`
+        // - ruleset order and the literal unit, so another nation's unique great person (Khan) can be gifted; 5.0.4
+        // (bfbb67c19): conditionals ignored, "avoid city states gifting great units that are sometimes prophets"
+        // (canFoundReligion reads the unique whatever its conditionals).
+        // 5.0.7: a water great person (Great Admiral) only to a civ with a naval city, and placed at the nearest of those
+        guard let csCap = capital(of: cs) else { return }
+        let navalCities = cities(of: patron).filter { isNavalCity($0) }
+        let giftable = rs.unitOrder.compactMap { rs.units[$0] }.filter { $0.isGreatPerson && !$0.canFoundReligion && (!$0.isWater || !navalCities.isEmpty) }.map { $0.name }
         // Unciv CityStateFunctions.kt:134: `civInfo.getDiplomacyManager(receivingCiv)!!.state.stateBasedRandom("CityStateFunctions.giveGreatPersonToPatron")`
         var g = stateBasedRandom("CityStateFunctions.giveGreatPersonToPatron", civId: cs, otherCivId: patron)
         // Unciv NextTurnAutomation.getForeignCityNearCapital: the first of the patron's cities at the least aerial distance
-        guard let gp = g.pick(giftable), let csCap = capital(of: cs), let city = foreignCityNearCapital(of: cs, foreignCiv: patron)?.city else { return }
+        guard let gp = g.pick(giftable) else { return }
+        var nearest: City? = nil
+        if rs.units[gp]?.isWater == true { for c in navalCities where nearest == nil || c.coord.distance(to: csCap.coord) < nearest!.coord.distance(to: csCap.coord) { nearest = c } }
+        else { nearest = foreignCityNearCapital(of: cs, foreignCiv: patron)?.city }
+        guard let city = nearest else { return }
         if ProcEnv["DUMP_GPCITY"] != nil {
             print("GPGIFTE t=\(turn) \(civ(cs)?.nation ?? "?") -> \(civ(patron)?.nation ?? "?") gp=\(gp) city=\(city.name)")
         }
@@ -672,7 +736,7 @@ extension GameState {
             if civUniques(other.id).contains(where: { $0.pattern == "City-State territory always counts as friendly territory" }) { continue }
             if hasFlag(csId, other.id, "AngerFreeIntrusion") { continue }   // they recently helped us
             let unitsInBorder = units(of: other.id).filter { !$0.isCivilian && map[$0.coord]?.ownerCivId == csId }.count
-            if unitsInBorder > 0 && relationshipLevel(csId, other.id) < .friend {
+            if unitsInBorder > 0 && isRelationshipLevelLT(csId, other.id, .friend) {
                 addInfluence(cityState: csId, major: other.id, -10)
                 if !hasFlag(csId, other.id, "BorderConflict") {
                     addAlert(other.id, .BorderConflict, "\(csId)")
@@ -683,4 +747,9 @@ extension GameState {
     }
 
     // MARK: diplomatic victory (Unciv VictoryManager / TurnManager.handleDiplomaticVictoryFlags / Civilization.diplomaticVoteForCiv)
+}
+
+extension GameState {
+    /// Unciv City.isNaval
+    func isNavalCity(_ c: City) -> Bool { map[c.coord]?.isWater == true || cityMatchesFilter("Coastal", city: c, viewer: c.civId) }
 }

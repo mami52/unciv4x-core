@@ -46,6 +46,8 @@ extension GameState {
             let civilian = civilianUnitOn(c)
             return civilian == nil || civilian!.id == general.id
         }
+        // Unciv 5.0.5 (9e4fa1421): "With one candidate or none there is nothing to score, so skip the path searches below"
+        if militaryTiles.count <= 1 { return militaryTiles.first }
         let closestEnemyCity = enemyCitiesByPriority(general).first { canReach(general, $0.coord) }
         func score(_ t: HexCoord) -> Int {
             // Unciv 4.22.15: `unitTile.getExploredTilesInDistance(2)`; `it.militaryUnit` is null for a unit we cannot

@@ -420,8 +420,8 @@ struct MapEditorView: View {
                 VStack {
                     Spacer()
                     HStack(spacing: 10) {
-                        Button { controller.zoomIn() } label: { Text("+").font(.system(size: 18, weight: .bold)).frame(width: 30, height: 28) }.buttonStyle(ThemedButtonStyle(compact: true))
-                        Button { controller.zoomOut() } label: { Text("–").font(.system(size: 18, weight: .bold)).frame(width: 30, height: 28) }.buttonStyle(ThemedButtonStyle(compact: true))
+                        Button { controller.zoomIn() } label: { Text("+").font(Theme.font(.xl, weight: .bold)).frame(width: 30, height: 28) }.buttonStyle(ThemedButtonStyle(compact: true))
+                        Button { controller.zoomOut() } label: { Text("–").font(Theme.font(.xl, weight: .bold)).frame(width: 30, height: 28) }.buttonStyle(ThemedButtonStyle(compact: true))
                         Spacer()
                     }
                 }.padding(10)
@@ -1565,7 +1565,7 @@ struct MapEditorView: View {
                 Button { setBrush(b) } label: {
                     HStack(spacing: 10) {
                         brushIcon(b, size: 40)
-                        Text(MapEditorView.brushName(b)).font(Theme.heading(17)).foregroundStyle(Theme.cream)
+                        Text(MapEditorView.brushName(b)).font(Theme.heading(18)).foregroundStyle(Theme.cream)
                         Spacer(minLength: 0)
                     }.padding(.vertical, 5).contentShape(Rectangle())
                 }.buttonStyle(.uncivPlain)
@@ -1698,7 +1698,7 @@ struct MapEditorView: View {
                 let display = f.mod.isEmpty ? f.name : String(f.name.dropFirst(f.mod.count + 1))
                 Text(display).font(Theme.body).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 8).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(selected == f.name ? Theme.gold.opacity(0.25) : Color.clear))
+                    .background(RoundedRectangle(cornerRadius: Theme.R.chip).fill(selected == f.name ? Theme.gold.opacity(0.25) : Color.clear))
                     .contentShape(Rectangle())
                     .onTapGesture { onSelect(f.name) }
                     .simultaneousGesture(TapGesture(count: 2).onEnded { onDouble(f.name) })
@@ -1851,7 +1851,7 @@ struct MapEditorView: View {
         // enableApplyButton: both buttons only while the page differs from the map's own ruleset
         let differs = Set(activeMods) != Set(mapMods) || selectedBaseRuleset != mapBaseRuleset   // LinkedHashSet equality
         return VStack(alignment: .leading, spacing: 6) {
-            Text("\(L("Base Ruleset")):").font(Theme.heading(13)).foregroundStyle(Theme.gold)
+            Text("\(L("Base Ruleset")):").font(Theme.heading(14)).foregroundStyle(Theme.gold)
             // baseRulesetSelectBox.onChange: the new base, every mod checkbox cleared (disableAllCheckboxes)
             FlowButtons(options: Ruleset.baseRulesets, selected: selectedBaseRuleset) { pick in
                 if pick != selectedBaseRuleset { selectedBaseRuleset = pick; activeMods = [] }
@@ -2430,7 +2430,7 @@ struct RulesetLinkIcon: View {
         .frame(width: size, height: size)
     }
     @ViewBuilder private func image(_ name: String, _ folder: String) -> some View {
-        if let img = Art.shared.image(name, folder: folder) { Image(uiImage: img).resizable().interpolation(.medium).scaledToFit() }
+        if let img = (folder == "Tiles" ? MapPicture.terrain(name) : nil) ?? Art.shared.image(name, folder: folder) { Image(uiImage: img).resizable().interpolation(.medium).scaledToFit() }
     }
 }
 
@@ -2458,10 +2458,13 @@ struct RiverTileIcon: View {
     var crossed = false
     var body: some View {
         ZStack {
-            if let t = terrain, let img = Art.shared.image(t.name, folder: "Tiles") { Image(uiImage: img).resizable().interpolation(.medium).scaledToFit() }
-            ForEach(edges, id: \.self) { d in
-                let edge = d == HexCoord.dirS ? "Bottom" : d == HexCoord.dirSE ? "BottomRight" : "BottomLeft"
-                if let img = Art.shared.image("River-" + edge, folder: "Tiles") { Image(uiImage: img).resizable().interpolation(.medium).scaledToFit() }
+            if let t = terrain, let img = MapPicture.terrain(t.name, rivers: edges.sorted()) { Image(uiImage: img).resizable().interpolation(.medium).scaledToFit() }
+            else {
+                if let t = terrain, let img = Art.shared.image(t.name, folder: "Tiles") { Image(uiImage: img).resizable().interpolation(.medium).scaledToFit() }
+                ForEach(edges, id: \.self) { d in
+                    let edge = d == HexCoord.dirS ? "Bottom" : d == HexCoord.dirSE ? "BottomRight" : "BottomLeft"
+                    if let img = Art.shared.image("River-" + edge, folder: "Tiles") { Image(uiImage: img).resizable().interpolation(.medium).scaledToFit() }
+                }
             }
             if crossed { RedCross(size: size * 0.7) }
         }

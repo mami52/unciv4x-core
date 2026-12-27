@@ -475,6 +475,10 @@ extension GameState {
     private func meetCiv(_ civId: Int, _ other: Int, warOnContact: Bool) {
         guard let ci = civIndex(civId), let oi = civIndex(other) else { return }
         guard meet(ci, other) else { return }
+        // Unciv 5.0.4 (2dff1d80e): "as in Civ V, city-state influence starts at its resting point (e.g. from policies or
+        // religion) ... The ally is updated on the city-state's next turn" - `if (civInfo.isCityState && otherCiv.isMajorCiv
+        // && !warOnContact) influence = getCityStateInfluenceRestingPoint()`, the field itself, right after the new manager
+        if civs[ci].isCityState && civs[oi].isMajor && !warOnContact { civs[ci].influence[other] = Double(Float(cityStateRestingPoint(other, civId))) }
         if !civs[ci].isBarbarian && !civs[oi].isBarbarian && !civs[oi].isSpectator { addAlert(other, .FirstContact, "\(civId)") }
         // `if (civInfo.isCurrentPlayer()) addCompletedTutorialTask("Meet another civilization")` - whoever the
         // other civ is, a city-state too

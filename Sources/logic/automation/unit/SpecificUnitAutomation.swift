@@ -91,13 +91,27 @@ extension GameState {
             let me = uncivPosition(unit.coord)
             print("TRACES t=\(uncivTurns) at=\(me.x),\(me.y) best=\(b.map { "\($0.x),\($0.y)" } ?? "-") rank=\(String(format: "%.2f", best.bestTileRank)) here=\(String(format: "%.2f", best.tileRankMap[unit.coord] ?? -1)) cands=\(best.tileRankMap.count) range=\(rangeToSearch.map(String.init) ?? "-") target=\(t.map { "\($0.x),\($0.y)" } ?? "-")")
         }
+        // Unciv MapUnitView.canInvokeUnitAction(UnitActionType.FoundCity, tile) (5.0.4, 9ece3ebd9: the unit actions "respect
+        // the tile input, so we can check 'is this action available over there' without actually going over there"):
+        // getFoundCityAction(unit, tile) has an action - a usable founding unique (asked where the unit stands), a land and
+        // passable tile, not a one-city challenger that has owned its capital, movement left and `tile.canBeSettled(civ)`
+        let hasFoundingUnique = usableFoundCityUnique(unit) != nil
+        let cannotSettleAtAll = isOneCityChallenger(unit.civId) && civ.hasEverOwnedOriginalCapital
+        func canFoundCityThere(_ c: HexCoord) -> Bool {
+            guard hasFoundingUnique, !cannotSettleAtAll, unit.hasMovement, let t = map[c], !t.isWater, !t.isImpassable else { return false }
+            return canFoundCity(at: c, civId: unit.civId)
+        }
         // Unciv 5.0.1 (9e5dfc5dc): the frontier / explore / wander block is the local `headTowardsFrontierOrExplore()` -
         // "no usable city location - try to move towards the frontier, explore, or at least wander" - called both when
         // there is no best location and when the chosen one turns out not to be settleable (below)
         func headTowardsFrontierOrExplore() {
             // All tiles within reach are taken: head for the frontier, explore, or wander.
             let frontierDistance = rs.constants.minimalCityDistance + 1
-            func frontierScore(_ city: City) -> Int { city.coord.ring(radius: frontierDistance).filter { $0.distance(to: city.coord) == frontierDistance }.map { map.normalize($0) }.filter { map.contains($0) && canFoundCity(at: $0, civId: unit.civId) }.count }
+            // Unciv 5.0.4 (ffe8af914): `city.getCenterTile().getExploredTilesAtDistance(minimalCityDistance + 1).forEach {
+            // if (unitView.canInvokeUnitAction(UnitActionType.FoundCity, it)) frontierScore++ }` - only the tiles of the
+            // ring the civ has explored, and the unit's own found-city action asked of each (canFoundCityThere: no action
+            // without movement). 5.0.1 counted every tile of the ring that `canBeSettled`.
+            func frontierScore(_ city: City) -> Int { exploredTilesAtDistance(city.coord, frontierDistance, civId: unit.civId).filter { canFoundCityThere($0) }.count }
             let trace = epochsDebug && epochsTraceUnit == "\(civ.nation)/\(unit.name)"
             if trace {
                 let fc = myCities.max(by: { frontierScore($0) < frontierScore($1) })
@@ -113,22 +127,22 @@ extension GameState {
             headTowardsFrontierOrExplore()
             return
         }
-        // Unciv: no found-city action (no movement, or the target cannot be settled) -> do nothing this turn
-        // Unciv 5.0.1 (9e5dfc5dc): `if (foundCityAction?.action == null) { if (foundCityAction != null && unit.hasMovement())
-        // headTowardsFrontierOrExplore(); return }` - "tile ranking only uses what the civ knows, so the tile can be too
-        // close to a city (or in territory) we haven't discovered yet. Not an error - explore, which will reveal it".
-        // getFoundCityAction is null (nothing happens) for a water / impassable tile and for a one-city challenger that
-        // has owned its capital; its action is null without movement or when `!tile.canBeSettled(civ)`.
-        // (4.22.18 threw "City within distance" there, which ended the unit's automation for the turn.)
-        let noFoundCityAction = (map[target].map { $0.isWater || $0.isImpassable } ?? true) || (isOneCityChallenger(unit.civId) && civ.hasEverOwnedOriginalCapital)
-        if noFoundCityAction { return }
-        guard unit.hasMovement, canFoundCity(at: target, civId: unit.civId) else {
+        // Unciv 5.0.4 (ffe8af914): `if (!unitView.canInvokeUnitAction(UnitActionType.FoundCity, bestCityLocation)) {
+        // if (unitView.hasMovement()) headTowardsFrontierOrExplore(); return }` - "either currentMove == 0, or the tile isn't
+        // actually settleable. Tile ranking only uses what the civ knows, so the tile can be too close to a city (or in
+        // territory) we haven't discovered yet. Not an error - explore, which will reveal it". 5.0.1 did nothing at all when
+        // getFoundCityAction was null (a water / impassable tile, a one-city challenger that has owned its capital, no
+        // usable founding unique); now that explores too.
+        guard canFoundCityThere(target) else {
             if unit.hasMovement { headTowardsFrontierOrExplore() }
             return
         }
+        // `if (unitView.getTile() == bestCityLocation) { unitView.tryInvokeUnitAction(UnitActionType.FoundCity); return }`
         if unit.coord == target { _ = foundCity(with: unitId); return }
         if tryRunAwayIfNecessary(unitId) { return }
         moveUnit(unitId, toward: target)
+        // `if (unitView.getTile() == bestCityLocation && unitView.hasMovement()) unitView.tryInvokeUnitAction(FoundCity)`:
+        // the action is made anew where the unit stands now
         if let u = self.unit(unitId), u.coord == target, u.hasMovement, canFoundCity(at: target, civId: unit.civId) { _ = foundCity(with: unitId) }
     }
 
@@ -235,7 +249,7 @@ extension GameState {
         // that wonder, after its overflow - and the most remaining work first, where the work already done on a
         // wonder that is not the current construction is the one parked in inProgressConstructions.
         func wonderToHurry(_ city: City) -> BuildingDef? {
-            func remaining(_ b: BuildingDef) -> Int { productionCost(.building(b.name), for: city.civId) - (city.currentProduction == .building(b.name) ? Int(city.productionStored) : city.inProgressConstructions[b.name] ?? 0) }
+            func remaining(_ b: BuildingDef) -> Int { productionCost(.building(b.name), for: city.civId) - workDone(.building(b.name), in: city) }
             return buildableBuildings(for: city).filter { $0.isWonder && !$0.uniques.contains("Cannot be hurried") && (turnsToConstruction(.building($0.name), in: city) ?? Int.max) >= 5 }.max { remaining($0) < remaining($1) }
         }
         // Unciv getShortestPath: the unit's own tile is a path of one tile

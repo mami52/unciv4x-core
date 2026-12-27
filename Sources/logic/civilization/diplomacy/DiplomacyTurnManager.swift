@@ -88,6 +88,9 @@ extension GameState {
         revertToZero(civId, other, .DenouncedOurEnemies, 1 / 4)
         revertToZero(civId, other, .Denunciation, 1 / 8)
         revertToZero(civId, other, .SpiedOnUs, 1 / 4)
+        // Unciv 5.0.4 (6e0ff74bd): "Temporary: clamps StoleOurAlly in games saved before the -100f cap" -
+        // `if (getModifier(StoleOurAlly) < -100f) setModifier(StoleOurAlly, -100f)`
+        if modifier(civId, other, .StoleOurAlly) < -100 { setModifier(civId, other, .StoleOurAlly, -100) }
         revertToZero(civId, other, .StoleOurAlly, 1 / 2)
 
         // Positives
@@ -117,17 +120,26 @@ extension GameState {
         // a timer on the city-state and ran it in the city-state's turn, so the gifted unit came a turn apart.
         // Unciv 5.0.1 (f6e656398): only a major can be a city-state's patron - friendly city-states must not gift each
         // other units (`!civInfo.isMajorCiv ||`)
-        if !civ.isMajor || relationshipLevel(civId, other) < .friend {
+        if !civ.isMajor || isRelationshipLevelLT(civId, other, .friend) {
             if hasFlag(civId, other, "ProvideMilitaryUnit") { removeFlag(civId, other, "ProvideMilitaryUnit") }
             return
         }
         // Unciv DiplomacyTurnManager: `listOf(-1, 0, 1).random(rng)` - drawn before the uniques are even looked at
         var rng = stateBasedRandom("DiplomacyManager.nextTurnDiplomaticModifiers", civId: civId, otherCivId: other)
         let variance = rng.pick([-1, 0, 1]) ?? 0
-        guard let every = militaryGiftInterval(civId, from: otherCiv) else { removeFlag(civId, other, "ProvideMilitaryUnit"); return }
-        // Reset the countdown if it has ended, or if we have longer to go than the current maximum (friend -> ally)
-        if !hasFlag(civId, other, "ProvideMilitaryUnit") || flag(civId, other, "ProvideMilitaryUnit") > every {
-            setFlag(civId, other, "ProvideMilitaryUnit", every + variance)
+        // Unciv 5.0.5 (2831b215d): `CityStateFunctions.getMilitaryUnitBonuses(otherCiv.cityStateType,
+        // relationshipIgnoreAfraid()).filter { it.conditionalsApply(civInfo.state) }` - the major's own relationship
+        // level (influence for a human, opinion for an AI) selects the list; every unique is asked, its turns the last
+        // parameter (the new unique's first one is its unit filter)
+        let state = UniqueContext(civId: civId)
+        let provideMilitaryUnitUniques = militaryUnitBonuses(otherCiv, level: relationshipIgnoreAfraid(civId, other)).filter { conditionalsHold($0, state) }
+        if provideMilitaryUnitUniques.isEmpty { removeFlag(civId, other, "ProvideMilitaryUnit") }
+        for unique in provideMilitaryUnitUniques {
+            // Reset the countdown if it has ended, or if we have longer to go than the current maximum (friend -> ally)
+            let turns = GameState.giftedUnitTurns(unique)
+            if !hasFlag(civId, other, "ProvideMilitaryUnit") || flag(civId, other, "ProvideMilitaryUnit") > turns {
+                setFlag(civId, other, "ProvideMilitaryUnit", turns + variance)
+            }
         }
     }
 

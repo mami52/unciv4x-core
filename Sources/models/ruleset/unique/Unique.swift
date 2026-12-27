@@ -58,6 +58,7 @@ struct Unique: Hashable, CustomStringConvertible {
             default: return "Global Effect"
             }
         case .wonder: return "Wonders"
+        case .internationalProject: return "International Projects"
         case .building: return "Buildings"
         case .policy: return "Policies"
         case .cityState: return "City-States"

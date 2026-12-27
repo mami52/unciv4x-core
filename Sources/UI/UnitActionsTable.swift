@@ -27,7 +27,7 @@ struct IdleUnitArrow: View {
             }
             .frame(width: Theme.stage(25), height: Theme.stage(25))
             .rotationEffect(.degrees(previous ? 0 : 180))
-            .foregroundStyle(controller.hasIdleUnits ? Theme.gold : Color.gray)
+            .foregroundStyle(controller.hasIdleUnits ? Theme.gold : Theme.creamDim)
             .padding(.vertical, Theme.stage(10)).padding(.horizontal, Theme.stage(20))
             .contentShape(Rectangle())
         }
@@ -169,17 +169,19 @@ struct UnitPanel: View {
                 let cells = keyedActions.visible + nav
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(Array(stride(from: 0, to: cells.count, by: 4)), id: \.self) { row in
-                        HStack(spacing: 4) {
+                        HStack(alignment: .top, spacing: 4) {   // the discs in one line, whether a title under them takes one line or two
                             ForEach(cells[row..<min(row + 4, cells.count)]) { a in
                                 button(a).frame(width: Self.cell).guideTarget("action." + a.id).transition(.scale(scale: 0.6).combined(with: .opacity))
                             }
                         }
+                        .clearOfCutout(in: GameView.worldSpace)   // only the rows level with the notch move in
                     }
                 }
                 .animation(.easeOut(duration: 0.16), value: buckets[page].count)
                 .guideTarget("unitActions")   // FirstGameGuide's moments
             }
             unitInfoTable(s)
+                .clearOfCutout(in: GameView.worldSpace)
                 .padding(.top, 6)   // room for the close button, which stands out of the table's corner, under the last action button
         }
         // Unciv: the enabled actions of the pages not shown still answer to their keys (a Worker's Explore, Disband) -
@@ -228,8 +230,8 @@ struct UnitPanel: View {
             IdleUnitArrow(controller: controller, previous: false).scaleEffect(0.75)
         }
         .padding(.leading, 2).padding(.trailing, 4).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.55)))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
+        .background(RoundedRectangle(cornerRadius: Theme.R.card).fill(Color.black.opacity(0.55)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.R.card).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
         .foregroundStyle(Theme.cream)
         // Unciv UnitTable: a tap on the table centres the map on the unit (setCenterPosition, selectUnit = false)
         .contentShape(Rectangle())
@@ -264,20 +266,20 @@ struct UnitPanel: View {
                 // Unciv UnitPresenter.buildNameLabelText: display name (+ religion); the health is the ring
                 Button { if controller.isMyTurn && !s.player.isSpectator { controller.showRenameUnit = true } } label: {
                     Text(verbatim: (unit.customName.map { "\($0) (\(L(unit.name)))" } ?? L(unit.name)) + (unit.religion.map { " (\(L(s.religionDisplayName($0))))" } ?? ""))
-                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.cream).lineLimit(1)
+                        .font(Theme.font(.m, weight: .semibold)).foregroundStyle(Theme.cream).lineLimit(1)
                 }.buttonStyle(.uncivPlain)
                 HStack(spacing: 9) {
-                    InlineIcons.text("➡" + L(Self.movementString(s, unit)), size: 9).font(.system(size: 10, weight: .medium))
-                    if unit.isMilitary { InlineIcons.text("†" + trNum(unit.def.strength), size: 9).font(.system(size: 10, weight: .medium)) }
-                    if unit.def.rangedStrength != 0 { InlineIcons.text("‡" + trNum(unit.def.rangedStrength), size: 9).font(.system(size: 10, weight: .medium)) }
-                    if unit.def.isRanged { (InlineIcons.art("Range", size: 9) + Text(verbatim: trNum(s.attackRange(unit)))).font(.system(size: 10, weight: .medium)) }
+                    InlineIcons.text("➡" + L(Self.movementString(s, unit)), size: 9).font(Theme.font(.xs, weight: .medium))
+                    if unit.isMilitary { InlineIcons.text("†" + trNum(unit.def.strength), size: 9).font(Theme.font(.xs, weight: .medium)) }
+                    if unit.def.rangedStrength != 0 { InlineIcons.text("‡" + trNum(unit.def.rangedStrength), size: 9).font(Theme.font(.xs, weight: .medium)) }
+                    if unit.def.isRanged { (InlineIcons.art("Range", size: 9) + Text(verbatim: trNum(s.attackRange(unit)))).font(Theme.font(.xs, weight: .medium)) }
                     let interceptionRange = s.interceptionRange(unit)
-                    if interceptionRange > 0 { (InlineIcons.art("InterceptRange", size: 9) + Text(verbatim: trNum(interceptionRange))).font(.system(size: 10, weight: .medium)) }
-                    if unit.def.religiousStrength > 0 { (InlineIcons.art("ReligiousStrength", size: 9) + Text(verbatim: trNum(max(0, unit.def.religiousStrength - unit.religiousStrengthLost)))).font(.system(size: 10, weight: .medium)) }
+                    if interceptionRange > 0 { (InlineIcons.art("InterceptRange", size: 9) + Text(verbatim: trNum(interceptionRange))).font(Theme.font(.xs, weight: .medium)) }
+                    if unit.def.religiousStrength > 0 { (InlineIcons.art("ReligiousStrength", size: 9) + Text(verbatim: trNum(max(0, unit.def.religiousStrength - unit.religiousStrengthLost)))).font(Theme.font(.xs, weight: .medium)) }
                     if unit.isMilitary {
                         // XP xp/next (tap → promotions), gold while a promotion waits
                         Button { controller.showPromotions = true } label: {
-                            Text(L("XP") + " " + trNum(unit.currentXP) + "/" + trNum(unit.xpForNextPromotion)).font(.system(size: 10, weight: .medium))
+                            Text(L("XP") + " " + trNum(unit.currentXP) + "/" + trNum(unit.xpForNextPromotion)).font(Theme.font(.xs, weight: .medium))
                                 .foregroundStyle(!s.availablePromotions(for: unit).isEmpty ? Theme.gold : Theme.creamDim)
                         }.buttonStyle(.uncivPlain)
                     }
@@ -288,7 +290,7 @@ struct UnitPanel: View {
                                 // Unciv getPromotions(sorted = true): ruleset order once there are several; "Not shown on world screen" skipped
                                 ForEach(Self.stripPromotions(s, unit), id: \.self) { p in ArtIcon(name: p, folder: "PromotionIcons", fallback: "star", size: 13) }
                                 // Unciv statusMap.values: HashMap order
-                                ForEach(javaHashMapOrder(Array(unit.statuses.keys)).filter { s.rs.promotions[$0]?.uniques.contains("Not shown on world screen") != true }.map { ($0, unit.statuses[$0] ?? 0) }, id: \.0) { name, left in ZStack(alignment: .bottomTrailing) { ArtIcon(name: name, folder: "PromotionIcons", fallback: "star", size: 13); InlineIcons.text("\(left)⏳", size: 6).font(.system(size: 6, weight: .bold)).padding(1).background(Circle().fill(Color.black.opacity(0.8))) } }
+                                ForEach(javaHashMapOrder(Array(unit.statuses.keys)).filter { s.rs.promotions[$0]?.uniques.contains("Not shown on world screen") != true }.map { ($0, unit.statuses[$0] ?? 0) }, id: \.0) { name, left in ZStack(alignment: .bottomTrailing) { ArtIcon(name: name, folder: "PromotionIcons", fallback: "star", size: 13); InlineIcons.text("\(left)⏳", size: 6).font(Theme.font(.xs, weight: .bold)).padding(1).background(Circle().fill(Color.black.opacity(0.8))) } }
                             }
                         }.buttonStyle(.uncivPlain)
                     }
@@ -414,7 +416,7 @@ struct UnitPanel: View {
         // "instantly construct" unique names that this tile could ever take - disabled while it cannot be built now
         if let t = s.map[unit.coord] {
             if let imp = s.waterImprovement(for: unit) {   // getWaterImprovementAction (no movement asked there)
-                out.append(UnitAction(id: "create-\(imp)", title: L("Create [\(imp)]"), icon: "sparkles", enabled: hasMove, frequency: 82) { controller?.greatPersonAction(.improvement) })   // getUseFrequency(unit, unique, 82f) (UnitActionsFromUniques.kt:316)
+                out.append(UnitAction(id: "create-\(imp)", title: L("Create [\(imp)]"), icon: "sparkles", enabled: hasMove, frequency: 82) { controller?.greatPersonAction(.improvement) })   // UiUnitActionType.CreateImprovement: 82f for a unit with CreateWaterImprovements
             }
             for u in unit.def.uniqueObjects where u.pattern == "Can instantly construct a [] improvement" && s.conditionalsHold(u, GameState.UniqueContext(civId: unit.civId, unit: unit, tile: t)) && (s.actionUsesLeft(unit, u) ?? 1) > 0 {
                 for imp in s.rs.improvements.values.sorted(by: { $0.name < $1.name }) where s.improvementMatches(imp.name, u.param(0)) {
@@ -423,7 +425,10 @@ struct UnitPanel: View {
                     let ok = s.improvementResourcesAvailable(imp, civId: unit.civId) && hasMove && problems.isEmpty && !s.isMarkedForCreatesOneImprovement(unit.coord)
                     // Unciv getImprovementCreationActions: actionTextWithSideEffects("Create [X]", unique, unit) - "(☠)" for a consuming
                     // unique, the movement it spends ("(1➡)") for one without modifiers
-                    out.append(UnitAction(id: "create-\(imp.name)", title: s.actionTextWithSideEffects("Create [\(imp.name)]", u, unit), icon: "sparkles", enabled: ok) { controller?.greatPersonAction(imp.name == "Citadel" ? .citadel : .improvement, improvement: imp.name) })
+                    // Unciv 5.0.4 (b0ab0249f) UiUnitActionType.CreateImprovement.getDefaultUseFrequency: `if (unit.hasUnique(
+                    // UniqueType.CreateWaterImprovements)) 82f else defaultUseFrequency` - asked of the unit, so every Create
+                    // button of a unit that also makes water improvements (5.0.1: of the action's own unique)
+                    out.append(UnitAction(id: "create-\(imp.name)", title: s.actionTextWithSideEffects("Create [\(imp.name)]", u, unit), icon: "sparkles", enabled: ok, frequency: s.unitHasUnique(unit, "May create improvements on water resources") ? 82 : nil) { controller?.greatPersonAction(imp.name == "Citadel" ? .citadel : .improvement, improvement: imp.name) })
                 }
             }
         }
@@ -511,8 +516,9 @@ struct UnitPanel: View {
             out.append(UnitAction(id: fortifiedHealed ? "fortifyhealedcurrent" : "fortifycurrent", title: title, icon: "shield.fill", page: 0, enabled: false, isCurrent: true) {})
         } else if s.canFortify(unit), unit.hasMovement {
             out.append(UnitAction(id: "fortify", title: L("Fortify"), icon: "shield.fill", page: wounded ? 1 : 0) { controller?.order(.fortify) })
-            // Unciv gates this on canHealInCurrentTile, and disables rather than hides it.
-            if wounded { out.append(UnitAction(id: "fortifyhealed", title: L("Fortify until healed"), icon: "cross.circle.fill", page: 0, enabled: s.healAmountForCurrentTile(unit) > 0) { controller?.order(.fortifyUntilHealed) }) }
+            // Unciv gates this on `unit.healingAmountForTile(tile) > 0` (5.0.4, 0a35b670b: "heal actions now consider terrain
+            // damage, as they should" - it was canHealInCurrentTile, the damage left out), and disables rather than hides it.
+            if wounded { out.append(UnitAction(id: "fortifyhealed", title: L("Fortify until healed"), icon: "cross.circle.fill", page: 0, enabled: s.rankTileForHealing(unit, unit.coord) > 0) { controller?.order(.fortifyUntilHealed) }) }
         }
         // Unciv addSleepActions: nothing at all for a unit that can fortify, is guarding, or is out of moves,
         // nor for a worker standing on an improvement it is building.
@@ -522,7 +528,7 @@ struct UnitPanel: View {
             out.append(UnitAction(id: sleeping ? "sleepcurrent" : "sleep", title: L("Sleep"), icon: "moon.zzz.fill", page: (sleepingHealed || wounded && !sleeping) ? 1 : 0, enabled: !(sleeping || sleepingHealed) || sleepingHealed, isCurrent: false,
                                   frequency: (sleeping || sleepingHealed) ? 21 : 29) {   // Unciv addSleepActions gives neither Sleep action isCurrentAction (UnitActions.kt:301-311); `if (!unit.isSleeping()) 29f else 21f` - isSleeping is any "Sleep…" action, until healed too (MapUnit.kt:279)
             if !sleeping { controller?.order(.sleep) } })
-            if wounded { out.append(UnitAction(id: sleepingHealed ? "sleephealedcurrent" : "sleephealed", title: L("Sleep until healed"), icon: "bed.double.fill", page: sleeping ? 1 : 0, enabled: !sleepingHealed && s.healAmountForCurrentTile(unit) > 0, isCurrent: false) { if !sleepingHealed { controller?.order(.sleepUntilHealed) } }) }
+            if wounded { out.append(UnitAction(id: sleepingHealed ? "sleephealedcurrent" : "sleephealed", title: L("Sleep until healed"), icon: "bed.double.fill", page: sleeping ? 1 : 0, enabled: !sleepingHealed && s.rankTileForHealing(unit, unit.coord) > 0, isCurrent: false) { if !sleepingHealed { controller?.order(.sleepUntilHealed) } }) }
         }
         if !unit.def.isAir && unit.order != .explore { out.append(UnitAction(id: "explore", title: L("Explore"), icon: "binoculars.fill", page: unit.isCivilian ? 1 : 0) { controller?.explore(unit.id) }) }
         out.append(UnitAction(id: "skip", title: L("Skip turn"), icon: "forward.fill", enabled: unit.movementLeft > 0, isCurrent: !unit.due) { controller?.skipUnit() })
@@ -531,8 +537,9 @@ struct UnitPanel: View {
         // Unciv addEscortAction: with several units selected only a pair of land units on one tile may form up;
         // addSwapAction: none with several selected
         let selection = controller?.selectedUnits ?? [unit]
-        let escortSelection = selection.count <= 1 || (selection.count == 2 && selection[0].coord == selection[1].coord && !selection.contains { $0.def.isAir })
-        if escortSelection && s.canEscort(unit) {
+        // Unciv 5.0.4 (1a89f9288, "Remove GUI import from UnitActions"): addEscortAction no longer reads the world screen's
+        // selection - an air unit has none, any other unit with another to escort has it, however many are selected
+        if s.canEscort(unit) {
             if s.isEscorting(unit) { out.append(UnitAction(id: "stopescort", title: L("Stop Escort formation"), icon: "link.badge.plus", page: 1) { controller?.stopEscort() }) }   // StopEscortFormation: no isCurrentAction (UnitActions.kt:193-198)
             else { out.append(UnitAction(id: "escort", title: L("Escort formation"), icon: "link", page: 1) { controller?.startEscort() }) }
         }
@@ -624,14 +631,23 @@ struct UnitPanel: View {
             // accessibility label and what a long press shows
             // (20 Oct: the action's title small under the disc again, so Found City and the rest read without a long press)
             VStack(spacing: 2) {
-                Image(systemName: a.icon).font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(a.enabled ? (a.isCurrent ? Theme.gold : Theme.cream) : Theme.creamDim.opacity(0.6))
+                Group {
+                    if let art = UnitActionIcons.image(for: a.icon) {
+                        // our painted action icon (UnitActionIcons), dimmed and greyed while the action is disabled
+                        Image(uiImage: art).resizable().interpolation(.medium).scaledToFit()
+                            .frame(width: Self.iconButton * 0.74, height: Self.iconButton * 0.74)
+                            .saturation(a.enabled ? 1 : 0).opacity(a.enabled ? 1 : 0.45)
+                    } else {
+                        Image(systemName: a.icon).font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(a.enabled ? (a.isCurrent ? Theme.gold : Theme.cream) : Theme.creamDim.opacity(0.6))
+                    }
+                }
                     .frame(width: Self.iconButton, height: Self.iconButton)
                     .background(Circle().fill(a.id == "promote" && a.enabled ? Theme.good.opacity(0.55) : Theme.panelDark.opacity(a.enabled ? 0.92 : 0.5)))
                     .overlay(Circle().stroke(a.isCurrent ? Theme.gold : (a.enabled ? Theme.goldDim.opacity(0.7) : Theme.goldDim.opacity(0.25)), lineWidth: a.isCurrent ? 2 : 1))
                     .longPressIndicator(a.longPress != nil)   // the Upgrade button's addContextMenu { UnitUpgradeMenu } (its indicator)
                 Text(a.title.replacingOccurrences(of: "\n", with: " "))
-                    .font(.system(size: 8.5, weight: .medium))
+                    .font(Theme.font(.xs, weight: .medium))
                     .foregroundStyle(a.enabled ? (a.isCurrent ? Theme.gold : Theme.cream) : Theme.creamDim.opacity(0.6))
                     .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
                     .shadow(color: .black.opacity(0.9), radius: 1.5)
@@ -663,3 +679,9 @@ private struct UnitActionKey: ViewModifier {
     }
 }
 
+
+
+/// Our painted unit action icons, by the SF Symbol each action names (see PaintedSymbols)
+enum UnitActionIcons {
+    static func image(for symbol: String) -> UIImage? { PaintedSymbols.image(symbol) }
+}

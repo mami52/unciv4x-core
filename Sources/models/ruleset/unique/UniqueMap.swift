@@ -47,13 +47,13 @@ extension GameState {
     func builtBuildingUniques(_ city: City) -> [Unique] {
         city.builtBuildingObjects.flatMap { b -> [Unique] in   // getBuiltBuildings(), a second copy included
             guard let def = rs.buildings[b] else { return [] }
-            return def.uniqueObjects.from(def.isAnyWonder ? .wonder : .building, b)
+            return def.uniqueObjects.from(def.uniqueTarget, b)
         }
     }
 
     /// Unciv Civilization.forEachTriggeredUnique: nation, (every city's built buildings - ALL their uniques), the
-    /// religion's founder beliefs, policies, techs, era and global uniques - each source walked as a UniqueMap
-    /// (`getAllUniques`). No temporary uniques, no city-state bonuses, no resource uniques.
+    /// religion's founder beliefs, policies, techs, era, city-state bonuses (5.0.8) and global uniques - each source walked as a UniqueMap
+    /// (`getAllUniques`). No temporary uniques, no resource uniques.
     func civTriggerPool(_ civId: Int, includeCities: Bool) -> [Unique] {
         guard let civ = civ(civId) else { return [] }
         var out: [Unique] = []
@@ -63,7 +63,9 @@ extension GameState {
         out += uniqueMapAllUniques(policyUniquesInOrder(civ))
         out += uniqueMapAllUniques(techUniquesInOrder(civ))
         out += uniqueMapAllUniques((rs.era(named: civ.eraName)?.uniques ?? []).map { Unique($0).from(.era, civ.eraName) })
+        if !civ.isCityState { out += uniqueMapAllUniques(cityStateBonusUniques(for: civId)) }   // Unciv 5.0.8 cache.cityStateBonusUniqueMaps
         out += uniqueMapAllUniques(combinedGlobalUniques.from(.globalUniques, "Global Uniques"))
+        out += uniqueMapAllUniques(internationalProjectUniques())
         return out
     }
 
@@ -97,6 +99,7 @@ extension GameState {
         if !civ.isCityState { out += cityStateBonusUniques(for: civId) }   // Unciv getUniquesProvidedByCityStates
         out += founderUniques(for: civId)
         out += combinedGlobalUniques.from(.globalUniques, "Global Uniques")
+        out += internationalProjectUniques()
         // Unciv UniqueMap drops a unique carrying "<for [n] turns>" from every static lookup: it is not a standing
         // unique at all but a triggerable, fired on adoption and stored as a temporary copy with the timing
         // stripped. Reading it here applied Autocracy Complete's +25% for ever, and doubled it for the first 50

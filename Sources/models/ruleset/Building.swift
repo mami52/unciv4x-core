@@ -11,8 +11,14 @@ struct BuildingDef: Decodable, Identifiable {
     let maintenance: Int
     let requiredTech: String?
     let requiredBuilding: String?
-    let isWonder: Bool
-    let isNationalWonder: Bool
+    /// Unciv 5.0.7 Building.BuildingType: `buildingType` when it names one, else from the old isWonder / isNationalWonder booleans
+    enum BuildingType: String, CaseIterable { case building = "Building", wonder = "Wonder", nationalWonder = "National Wonder", internationalProject = "International Project" }
+    let type: BuildingType
+    /// Unciv Building.buildingType as the json wrote it (the mod checker reports a name it does not know)
+    let buildingType: String?
+    var isWonder: Bool { type == .wonder }
+    var isNationalWonder: Bool { type == .nationalWonder }
+    var isInternationalProject: Bool { type == .internationalProject }
     let uniqueTo: String?
     let replaces: String?
     let cityStrength: Double
@@ -38,7 +44,7 @@ struct BuildingDef: Decodable, Identifiable {
     /// Unciv Building.quote (shown by the WonderBuilt alert)
     var quote: String = ""
     private enum CodingKeys: String, CodingKey {
-        case quote, name, cost, maintenance, requiredTech, requiredBuilding, isWonder, isNationalWonder, uniqueTo, replaces, cityStrength, cityHealth, percentStatBonus, uniques, requiredResource, greatPersonPoints, specialistSlots, hurryCostModifier, requiredNearbyImprovedResources, civilopediaText
+        case quote, name, cost, maintenance, requiredTech, requiredBuilding, isWonder, isNationalWonder, buildingType, uniqueTo, replaces, cityStrength, cityHealth, percentStatBonus, uniques, requiredResource, greatPersonPoints, specialistSlots, hurryCostModifier, requiredNearbyImprovedResources, civilopediaText
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -50,8 +56,10 @@ struct BuildingDef: Decodable, Identifiable {
         maintenance = try c.decodeIfPresent(Int.self, forKey: .maintenance) ?? 0
         requiredTech = try c.decodeIfPresent(String.self, forKey: .requiredTech)
         requiredBuilding = try c.decodeIfPresent(String.self, forKey: .requiredBuilding)
-        isWonder = try c.decodeIfPresent(Bool.self, forKey: .isWonder) ?? false
-        isNationalWonder = try c.decodeIfPresent(Bool.self, forKey: .isNationalWonder) ?? false
+        buildingType = try c.decodeIfPresent(String.self, forKey: .buildingType)
+        let oldWonder = try c.decodeIfPresent(Bool.self, forKey: .isWonder) ?? false
+        let oldNational = try c.decodeIfPresent(Bool.self, forKey: .isNationalWonder) ?? false
+        type = buildingType.flatMap { BuildingType(rawValue: $0) } ?? (oldWonder ? .wonder : oldNational ? .nationalWonder : .building)
         uniqueTo = try c.decodeIfPresent(String.self, forKey: .uniqueTo)
         replaces = try c.decodeIfPresent(String.self, forKey: .replaces)
         cityStrength = try c.decodeIfPresent(Double.self, forKey: .cityStrength) ?? 0
@@ -65,7 +73,11 @@ struct BuildingDef: Decodable, Identifiable {
         hurryCostModifier = try c.decodeIfPresent(Int.self, forKey: .hurryCostModifier) ?? 0
         requiredNearbyImprovedResources = try c.decodeIfPresent([String].self, forKey: .requiredNearbyImprovedResources) ?? []
     }
-    var isAnyWonder: Bool { isWonder || isNationalWonder }
+    /// Unciv 5.0.7 `type != BuildingType.Building`: a wonder, a national wonder or an international project
+    var isAnyWonder: Bool { type != .building }
+    /// Unciv Building.getUniqueTarget
+    var uniqueTarget: UniqueTarget { type == .internationalProject ? .internationalProject : type == .building ? .building : .wonder }
+    var uniqueTargetType: UniqueTargetType { type == .internationalProject ? .internationalProject : type == .building ? .building : .wonder }
     /// The slots in the json's order (Unciv Building.newSpecialists()); a name the order misses goes after it, sorted
     var orderedSpecialistSlots: [(name: String, count: Int)] { Self.ordered(specialistSlots, specialistSlotsOrder) }
     /// The great person points in the json's order (Unciv Building.greatPersonPoints)
@@ -126,9 +138,10 @@ extension GameState {
         switch filter {
         case "all", "All": return true
         case "Building", "Buildings": return !b.isAnyWonder
-        case "Wonder", "Wonders": return b.isAnyWonder
+        case "Wonder", "Wonders": return b.isWonder || b.isNationalWonder
         case "National Wonder", "National": return b.isNationalWonder
         case "World Wonder", "World": return b.isWonder
+        case "International Project": return b.isInternationalProject
         default:
             if filter == b.name { return true }
             if filter == b.replaces { return true }

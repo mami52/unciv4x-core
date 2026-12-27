@@ -14,10 +14,9 @@ struct AlertOption: Equatable {
 struct AlertOptions: Equatable {
     /// In the order the popup adds its buttons (AlertPopup's content buttons first where it adds them there).
     var options: [AlertOption] = []
-    /// Unciv Popup.addCloseButton: `clickBehindToClose = true; onCloseCallback = action` - tapping behind the popup closes
-    /// it and runs the LAST close button's action (getBehindClickListener), unless forbidPopupClickBehindToClose. nil
-    /// for a popup with no close button (CityConquered, DiplomaticMarriage, an event, TradePopup): tapping behind does
-    /// nothing there.
+    /// Unciv 5.0.8 AlertType.noActionRequired: tapping behind closes the popup only where every answer is a pure
+    /// dismissal, and answers nothing (until 5.0.6 it ran the last close button's action: a demand was refused by it). nil:
+    /// a tap behind does nothing - a demand, a friendship, a city, a captured unit, a denouncement, a won game.
     var clickBehind: String? = nil
     var enabled: [String] { options.filter(\.enabled).map(\.id) }
 }
@@ -34,7 +33,7 @@ extension GameState {
     func alertOptions(_ a: PopupAlert, for civId: Int) -> AlertOptions {
         guard alertShouldOpen(a, for: civId) else { return AlertOptions() }
         var o = AlertOptions()
-        func close(_ id: String) { o.options.append(AlertOption(id: id)); o.clickBehind = id }   // addCloseButton
+        func close(_ id: String) { o.options.append(AlertOption(id: id)) }
         func button(_ id: String, enabled: Bool = true) { o.options.append(AlertOption(id: id, enabled: enabled)) }   // addButton / add(button)
         let other = Int(a.value).flatMap { civ($0) }
         switch a.type {
@@ -46,14 +45,14 @@ extension GameState {
             close("You'll pay for this!"); close("Very well.")
         case .CityConquered:
             guard let c = Int(a.value).flatMap({ city($0) }) else { break }
-            // `city.foundingCivObject != null && city.civ != city.foundingCivObject && conqueringCiv != city.foundingCivObject`
-            if c.originalOwner >= 0, civ(c.originalOwner) != nil, c.civId != c.originalOwner, civId != c.originalOwner { button("Liberate") }
             if isOneCityChallenger(civId) { button("Destroy") }
             else {
                 let mayAnnex = !mayNotAnnexCities(civId)
                 button("Annex", enabled: mayAnnex); button("Puppet"); button("Raze", enabled: canBeDestroyed(c, justCaptured: true))
             }
-        case .CitySettledNearOtherCivDespiteOurPromise, .ReligionSpreadDespiteOurPromise, .AttackedUsDespitePromise: close("Very well.")
+            // 5.0.8: `city.foundingCivObject != null && !civ.isAtWarWith(city.foundingCivObject!!)`, the last button
+            if c.originalOwner >= 0, civ(c.originalOwner) != nil, !areAtWar(civId, c.originalOwner) { button("Liberate") }
+        case .CitySettledNearOtherCivDespiteOurPromise, .ReligionSpreadDespiteOurPromise, .SpyingOnUsDespiteOurPromise, .AttackedUsDespitePromise: close("Very well.")
         case .CityTraded:
             // `if (!conqueringCiv.isAtWarWith(city.foundingCivObject!!))` - Liberate (an add(button)), then "Keep it"
             if let c = Int(a.value).flatMap({ city($0) }), c.originalOwner >= 0, !areAtWar(civId, c.originalOwner) { button("Liberate") }
@@ -63,8 +62,7 @@ extension GameState {
             if let d = other, canDeclareWar(civId, on: d.id) { close("THIS MEANS WAR! (Declare war)") }
             close("Very well.")
         case .Defeated: close("Farewell.")
-        // AlertPopup: `SpyingOnUsDespiteOurPromise -> addDemand(Demand.DontSpyOnUs)` - the demand popup again, both answers
-        case .DemandToStopSettlingCitiesNear, .DemandToStopSpreadingReligion, .DemandToStopSpyingOnUs, .DemandToNotAttackUs, .SpyingOnUsDespiteOurPromise:
+        case .DemandToStopSettlingCitiesNear, .DemandToStopSpreadingReligion, .DemandToStopSpyingOnUs, .DemandToNotAttackUs:
             if let demand = Demand.forDemandAlert(a.type) { close(demand.acceptDemandText); close(demand.refuseDemandText) }
         case .AcceptingDemand: close("Very well.")
         case .RejectingDemand: close("You'll pay for this!"); close("Very well.")
@@ -80,8 +78,16 @@ extension GameState {
             let parts = a.value.split(separator: "|", maxSplits: 1).map(String.init)
             if let e = rs.events.first(where: { $0.name == parts.first }) {
                 for ch in matchingChoices(e, civId: civId, unitId: parts.count > 1 ? Int(parts[1]) : nil) { button(ch.name.isEmpty ? ch.text : ch.name) }
+                button(GameState.alertClose)   // 5.0.8: every alert gets its type's actions, an event "Close"
             }
-        case .TradeRequest: button("Sounds good!"); button("Not this time."); button("How about something else...")
+        case .TradeRequest: button("Sounds good!"); button("Not this time."); button("How about something else..."); button("Decide later")
+        }
+        switch a.type {
+        case .TradeRequest: o.clickBehind = "Decide later"   // TradePopup's one addCloseButton (5.0.8)
+        case .Defeated, .WonderBuilt, .TechResearched, .WarDeclaration, .FirstContact, .BorderConflict, .TilesStolen,
+             .CitySettledNearOtherCivDespiteOurPromise, .ReligionSpreadDespiteOurPromise, .SpyingOnUsDespiteOurPromise, .AttackedUsDespitePromise,
+             .AcceptingDemand, .RejectingDemand, .GoldenAge, .StartIntro, .Event: o.clickBehind = o.options.last?.id
+        default: break
         }
         return o
     }
@@ -127,7 +133,7 @@ extension GameState {
             else { setFlag(o, civId, "DeclinedDeclarationOfFriendship", 20) }              // otherCivDiplomacy().setFlag(Declined.., 20)
         case .Denounced:
             if option == "THIS MEANS WAR! (Declare war)", let o = other { declareWar(civId, on: o) }
-        case .DemandToStopSettlingCitiesNear, .DemandToStopSpreadingReligion, .DemandToStopSpyingOnUs, .DemandToNotAttackUs, .SpyingOnUsDespiteOurPromise:
+        case .DemandToStopSettlingCitiesNear, .DemandToStopSpreadingReligion, .DemandToStopSpyingOnUs, .DemandToNotAttackUs:
             guard let o = other, let demand = Demand.forDemandAlert(a.type) else { break }
             if option == demand.acceptDemandText { agreeToDemand(demand, from: o, by: civId) }
             else {
@@ -146,10 +152,9 @@ extension GameState {
             case "THIS MEANS WAR!":
                 sideWithCityState(civId, bully: bully)
                 // DeclareWarReason(AlliedCityStateWar / ProtectedCityStateWar, cityState): both take DeclareWar's branch of
-                // CityStateAllianceWar - the same notifications, no warmongering - and nothing else reads the two
-                declareWar(civId, on: bully, warType: .cityStateAllianceWar, allyCiv: cs)
-                // `cityState.getDiplomacyManager(player)!!.influence += 20f` - the raw field: no clamp, no ally update
-                if let ci = civIndex(cs) { civs[ci].influence[civId] = Double(Float(civs[ci].influence[civId] ?? 0) + 20) }
+                // CityStateAllianceWar - the same notifications, no warmongering -, but (5.0.6) hold to the minimum war duration
+                declareWar(civId, on: bully, warType: .protectedCityStateWar, allyCiv: cs)
+                addInfluence(cityState: cs, major: civId, 20)   // 5.0.8 declareWarForCityState: "You went to war for us!!", through the setter
             case "You'll pay for this!": sideWithCityState(civId, bully: bully)
             case "Very well.":
                 // the broken pledge's notification first, then removeProtectorCiv(player, forced = true)
@@ -172,6 +177,7 @@ extension GameState {
             }
         case .TradeRequest:
             guard let id = other else { break }
+            if option == "Decide later" { return true }   // the request stays queued
             switch option {
             case "Sounds good!": respondToOffer(id, accept: true)
             case "Not this time.": respondToOffer(id, accept: false)

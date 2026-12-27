@@ -695,10 +695,13 @@ struct RulesetValidator {
         }
         // addBuildingErrors (:150-168, Base :49-75)
         for b in rs.buildingOrder.compactMap({ rs.buildings[$0] }) {
-            let holder = UniqueHolder(name: b.name, target: b.isAnyWonder ? .wonder : .building, origin: rs.origin("Buildings", b.name), uniques: b.uniques)
+            let holder = UniqueHolder(name: b.name, target: b.uniqueTargetType, origin: rs.origin("Buildings", b.name), uniques: b.uniques)
             let techs = RulesetValidator.requiredTechs(b.requiredTech, b.uniques)
             if techs.isEmpty && rs.cost(of: b) == -1 && !RulesetValidator.hasInEmptyState(b.uniques, "Unbuildable") {
                 add("\(b.name) is buildable and therefore should either have an explicit cost or reference an existing tech!", .Warning, holder)
+            }
+            if let t = b.buildingType, BuildingDef.BuildingType(rawValue: t) == nil {
+                add("\(b.name) has unknown buildingType '\(t)'! Valid values: \(BuildingDef.BuildingType.allCases.map(\.rawValue).joined(separator: ", "))", .Error, holder)
             }
             if let r = b.replaces, b.uniqueTo == nil { add("\(b.name) should replace \(r) but does not have uniqueTo assigned!") }
             if b.replaces == b.name { add("\(b.name) replaces itself!") }
@@ -713,7 +716,7 @@ struct RulesetValidator {
                 if let rb = b.requiredBuilding, rs.buildings[rb] == nil { add("\(b.name) requires \(rb) which does not exist!", .Error, holder) }
                 checkUniqueToMisspelling(holder, b.uniqueTo)
             }
-            checkUniques(b.uniques, owner: b.name, target: b.isAnyWonder ? "Wonder" : "Building", origin: rs.origin("Buildings", b.name))
+            checkUniques(b.uniques, owner: b.name, target: b.uniqueTargetType.rawValue, origin: rs.origin("Buildings", b.name))
         }
         // addSpecialistErrors - Base :381-393 (a Specialist is no IHasUniques: no source object)
         if base {
@@ -1240,7 +1243,7 @@ struct RulesetValidator {
         var out: [SourcedUnique] = []
         func add(_ uniques: [String], _ name: String, _ source: String?) { out += uniques.map { SourcedUnique(unique: Unique($0), sourceName: name, source: source) } }
         for b in rs.beliefList { add(b.uniques, b.name, ["Founder", "Enhancer"].contains(b.type) ? "FounderBelief" : "FollowerBelief") }
-        for b in rs.buildingOrder.compactMap({ rs.buildings[$0] }) { add(b.uniques, b.name, b.isAnyWonder ? "Wonders" : "Buildings") }
+        for b in rs.buildingOrder.compactMap({ rs.buildings[$0] }) { add(b.uniques, b.name, b.isInternationalProject ? "International Projects" : b.isAnyWonder ? "Wonders" : "Buildings") }
         for e in rs.eras { add(e.uniques, e.name, "Era") }
         for n in rs.nationOrder.compactMap({ rs.nations[$0] }) { add(n.uniques, n.name, "Nation") }
         let branchByName = Dictionary(rs.policyBranches.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
@@ -1284,9 +1287,10 @@ struct RulesetValidator {
             switch f {
             case "all", "All": return true
             case "Building", "Buildings": return !b.isAnyWonder
-            case "Wonder", "Wonders": return b.isAnyWonder
+            case "Wonder", "Wonders": return b.isWonder || b.isNationalWonder
             case "National Wonder", "National": return b.isNationalWonder
             case "World Wonder", "World": return b.isWonder
+            case "International Project": return b.isInternationalProject
             default: break
             }
             if f == b.name || f == b.replaces { return true }
@@ -1338,7 +1342,7 @@ struct RulesetValidator {
                 + "Possible removals: \(displayUniques(recursions[name] ?? []))\n"
                 + "If you're *SURE* this is safe, add the unique \"Suppress warning [\(suppressorKey)]\" to the building."
             let b = ruleset.buildings[name]
-            add(text, .WarningOptionsOnly, b.map { UniqueHolder(name: $0.name, target: $0.isAnyWonder ? .wonder : .building, origin: ruleset.origin("Buildings", $0.name), uniques: $0.uniques) },
+            add(text, .WarningOptionsOnly, b.map { UniqueHolder(name: $0.name, target: $0.uniqueTargetType, origin: ruleset.origin("Buildings", $0.name), uniques: $0.uniques) },
                 granting.first?.unique)
         }
     }
@@ -1458,7 +1462,7 @@ struct RulesetValidator {
         let rs = ruleset
         var empty: [(cls: String, file: String, target: UniqueTargetType, uniques: [String])] = []
         for b in rs.beliefList where b.name.isEmpty { empty.append(("Belief", "Beliefs", ["Founder", "Enhancer"].contains(b.type) ? .founderBelief : .followerBelief, b.uniques)) }
-        for b in rs.buildingOrder.compactMap({ rs.buildings[$0] }) where b.name.isEmpty { empty.append(("Building", "Buildings", b.isAnyWonder ? .wonder : .building, b.uniques)) }
+        for b in rs.buildingOrder.compactMap({ rs.buildings[$0] }) where b.name.isEmpty { empty.append(("Building", "Buildings", b.uniqueTargetType, b.uniques)) }
         for e in rs.eras where e.name.isEmpty { empty.append(("Era", "Eras", .era, e.uniques)) }
         for n in rs.nationOrder.compactMap({ rs.nations[$0] }) where n.name.isEmpty { empty.append(("Nation", "Nations", .nation, n.uniques)) }
         for t in rs.techOrder.compactMap({ rs.techs[$0] }) where t.name.isEmpty { empty.append(("Technology", "Techs", .tech, t.uniques)) }
@@ -1549,7 +1553,7 @@ struct RulesetValidator {
             if !lines.isEmpty { objects.append((cls, name, lines, UniqueHolder(name: name, target: target, origin: rs.origin(file, name), uniques: uniques))) }
         }
         for b in rs.beliefList { put("Belief", b.name, b.civilopediaText, ["Founder", "Enhancer"].contains(b.type) ? .founderBelief : .followerBelief, "Beliefs", b.uniques) }
-        for b in rs.buildingOrder.compactMap({ rs.buildings[$0] }) { put("Building", b.name, b.civilopediaText, b.isAnyWonder ? .wonder : .building, "Buildings", b.uniques) }
+        for b in rs.buildingOrder.compactMap({ rs.buildings[$0] }) { put("Building", b.name, b.civilopediaText, b.uniqueTargetType, "Buildings", b.uniques) }
         for e in rs.eras { put("Era", e.name, e.civilopediaText, .era, "Eras", e.uniques) }
         for n in rs.nationOrder.compactMap({ rs.nations[$0] }) { put("Nation", n.name, n.civilopediaText, .nation, "Nations", n.uniques) }
         let branchByName = Dictionary(rs.policyBranches.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })

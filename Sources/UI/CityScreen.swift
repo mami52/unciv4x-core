@@ -94,7 +94,7 @@ struct CityScreen: View {
                             ScrollView(showsIndicators: false) { lazyStack(alignment: .leading, spacing: 8) { constructionsSection(m) }.padding(8) }
                                 .frame(width: sideWidth)
                                 .guideTarget("city.constructions")   // FirstGameGuide
-                                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panelDark.opacity(0.92)))
+                                .background(RoundedRectangle(cornerRadius: Theme.R.control).fill(Theme.panelDark.opacity(0.92)))
                         }
                         Spacer(minLength: 8)
                         statsPanel(m)
@@ -251,7 +251,7 @@ struct CityScreen: View {
             }
         }
         .padding(8)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panelDark.opacity(0.92)))
+        .background(RoundedRectangle(cornerRadius: Theme.R.control).fill(Theme.panelDark.opacity(0.92)))
     }
 
     /// Unciv ExpanderTab(persistenceID = id, startsOutOpened = false): ExpanderTabMemory
@@ -281,8 +281,8 @@ struct CityScreen: View {
             VStack(alignment: .leading, spacing: 4) {
                 // Unciv CitizenManagementTable.topTable: Reset Citizens and Avoid Growth side by side
                 HStack(spacing: 4) {
-                    Button { controller.resetCitizens() } label: { Text(L("Reset Citizens")).font(.system(size: 11, weight: .semibold)).frame(maxWidth: .infinity) }.buttonStyle(ThemedButtonStyle(compact: true)).disabled(!canManage)
-                    Button { controller.toggleAvoidGrowth() } label: { Text(L("Avoid Growth")).font(.system(size: 11, weight: .semibold)).frame(maxWidth: .infinity) }.buttonStyle(ThemedButtonStyle(filled: city.avoidGrowth, compact: true)).disabled(!canManage)
+                    Button { controller.resetCitizens() } label: { Text(L("Reset Citizens")).font(Theme.font(.s, weight: .semibold)).frame(maxWidth: .infinity) }.buttonStyle(ThemedButtonStyle(compact: true)).disabled(!canManage)
+                    Button { controller.toggleAvoidGrowth() } label: { Text(L("Avoid Growth")).font(Theme.font(.s, weight: .semibold)).frame(maxWidth: .infinity) }.buttonStyle(ThemedButtonStyle(filled: city.avoidGrowth, compact: true)).disabled(!canManage)
                 }
                 Text(L("Citizen Focus")).font(Theme.small.bold()).foregroundStyle(Theme.gold)
                 // Unciv: NoFocus and Manual share a row of their own; the other focuses go four to a row (numCol = 4)
@@ -298,7 +298,7 @@ struct CityScreen: View {
 
     /// Unciv CitizenManagementTable focus cell: trySetCityFocus, the current focus highlighted
     private func focusButton(_ f: GameState.CityFocus, _ city: City, _ canManage: Bool) -> some View {
-        Button { controller.setCityFocus(f.name) } label: { Text(f.stat == nil ? L(f.label) : f.label).font(.system(size: 11, weight: .semibold)).lineLimit(1).frame(maxWidth: .infinity) }
+        Button { controller.setCityFocus(f.name) } label: { Text(f.stat == nil ? L(f.label) : f.label).font(Theme.font(.s, weight: .semibold)).lineLimit(1).frame(maxWidth: .infinity) }
             .buttonStyle(ThemedButtonStyle(filled: city.cityFocus == f.name, compact: true)).disabled(!canManage)
     }
 
@@ -321,7 +321,7 @@ struct CityScreen: View {
                             }
                             ZStack {
                                 ProgressView(value: min(1, g.now / g.needed)).tint(.orange)
-                                Text(L("\(Int(g.now))/\(Int(g.needed))")).font(.system(size: 10, weight: .bold))
+                                Text(L("\(Int(g.now))/\(Int(g.needed))")).font(Theme.font(.xs, weight: .bold))
                             }
                         }
                     }.buttonStyle(.uncivPlain)
@@ -596,7 +596,7 @@ struct CityScreen: View {
                     Button {
                         if isPerpetual { selectedPerpetual = nil }
                         removeQueueEntry(sel, city: m.city)
-                    } label: { Image(systemName: "xmark.circle").font(.system(size: 22)).foregroundStyle(.red) }.buttonStyle(.uncivPlain).padding(.leading, 10)
+                    } label: { Image(systemName: "xmark.circle").font(.system(size: 22)).foregroundStyle(Theme.danger) }.buttonStyle(.uncivPlain).padding(.leading, 10)
                 }
             }
         }
@@ -626,11 +626,11 @@ struct CityScreen: View {
                     if index > 0 { Button { moveQueueEntry(index, up: true) } label: { Image(systemName: "arrow.up.circle").foregroundStyle(Theme.gold) }.buttonStyle(.uncivPlain) }
                     if index != m.queue.count - 1 { Button { moveQueueEntry(index, up: false) } label: { Image(systemName: "arrow.down.circle").foregroundStyle(Theme.gold) }.buttonStyle(.uncivPlain) }
                 }
-                Button { removeQueueEntry(index, city: m.city) } label: { Image(systemName: "xmark.circle").foregroundStyle(.red) }.buttonStyle(.uncivPlain)
+                Button { removeQueueEntry(index, city: m.city) } label: { Image(systemName: "xmark.circle").foregroundStyle(Theme.danger) }.buttonStyle(.uncivPlain)
             }
         }
         .padding(4)
-        .background(RoundedRectangle(cornerRadius: 6).fill(selectedQueueEntry == index ? Self.highlightColor : Color.clear))
+        .background(RoundedRectangle(cornerRadius: Theme.R.chip).fill(selectedQueueEntry == index ? Self.highlightColor : Color.clear))
         .contentShape(Rectangle())
         .onTapGesture { selectedQueueEntry = index; selectedConstruction = p }
         .onLongPressGesture(minimumDuration: UserSettings.longPressSeconds) {
@@ -656,11 +656,11 @@ struct CityScreen: View {
                     // new last one) is selected (getRemoveFromQueueButton)
                     selectedPerpetual = nil
                     removeQueueEntry(index, city: city)
-                } label: { Image(systemName: "xmark.circle").foregroundStyle(.red) }.buttonStyle(.uncivPlain)
+                } label: { Image(systemName: "xmark.circle").foregroundStyle(Theme.danger) }.buttonStyle(.uncivPlain)
             }
         }
         .padding(4)
-        .background(RoundedRectangle(cornerRadius: 6).fill(selectedQueueEntry == index && selectedPerpetual == stat ? Self.highlightColor : Color.clear))
+        .background(RoundedRectangle(cornerRadius: Theme.R.chip).fill(selectedQueueEntry == index && selectedPerpetual == stat ? Self.highlightColor : Color.clear))
         .contentShape(Rectangle())
         .onTapGesture { selectPerpetual(stat, queueEntry: index) }
         .onLongPressGesture(minimumDuration: UserSettings.longPressSeconds) {
@@ -683,7 +683,7 @@ struct CityScreen: View {
                     // ConstructionInfoTable: getConstructionPortrait(construction.name, 50f).pad(5f) (Theme.stage)
                     PerpetualIcon(name: name, size: Theme.stage(50)).padding(Theme.stage(5))
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(L(name)).font(Theme.heading(15)).foregroundStyle(Theme.gold)
+                        Text(L(name)).font(Theme.heading(16)).foregroundStyle(Theme.gold)
                         let detail = m.perpetualDetail(name)
                         if !detail.isEmpty { InlineIcons.text(detail, size: 12).font(Theme.caption).foregroundStyle(Theme.cream) }
                     }
@@ -769,7 +769,7 @@ struct CityScreen: View {
                     Button { controller.civilopediaEntry = pediaLink(sel); controller.showCivilopedia = true } label: { icon(for: sel, size: Theme.stage(50)) }.buttonStyle(.uncivPlain)
                         .padding(Theme.stage(5))
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(verbatim: L(sel.name)).font(Theme.heading(15)).foregroundStyle(Theme.gold)
+                        Text(verbatim: L(sel.name)).font(Theme.heading(16)).foregroundStyle(Theme.gold)
                         if let cost = info.costLine { InlineIcons.text(cost, size: 12).font(Theme.caption).foregroundStyle(Theme.cream) }
                     }
                     Spacer()
@@ -1110,15 +1110,15 @@ struct LeaderIntroView: View {
         let leader = civ.nationDef?.leaderName ?? ""
         HStack(spacing: 10) {
             if !leader.isEmpty, let img = Art.shared.image(leader, folder: "LeaderPortraits") {
-                Image(uiImage: img).resizable().scaledToFit().frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 8))
+                Image(uiImage: img).resizable().scaledToFit().frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: Theme.R.row))
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) { Text(L(LeaderIntroView.displayName(civ)) + suffix).font(Theme.heading(15)); NationBadge(nation: civ.nationDef, size: 20) }
+                    HStack(spacing: 6) { Text(L(LeaderIntroView.displayName(civ)) + suffix).font(Theme.heading(16)); NationBadge(nation: civ.nationDef, size: 20) }
                     if let h = hello, !h.isEmpty { Text(L(h)).font(Theme.small).foregroundStyle(Theme.creamDim).italic() }
                 }
             } else {
                 NationBadge(nation: civ.nationDef, size: 42)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L(LeaderIntroView.displayName(civ)) + suffix).font(Theme.heading(15))
+                    Text(L(LeaderIntroView.displayName(civ)) + suffix).font(Theme.heading(16))
                     if let h = hello, !h.isEmpty { Text(L(h)).font(Theme.small).foregroundStyle(Theme.creamDim).italic() }
                 }
             }

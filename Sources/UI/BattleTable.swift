@@ -35,8 +35,8 @@ struct BattleTableView: View {
         }
         // Unciv 4X's own card (20 Oct): dark and translucent, no white frame
         .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.62)))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.1), lineWidth: 0.5))
+        .background(RoundedRectangle(cornerRadius: Theme.R.card).fill(Color.black.opacity(0.62)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.R.card).stroke(Color.white.opacity(0.1), lineWidth: 0.5))
         .overlay(alignment: .topTrailing) {   // Unciv addRoundCloseButton: `isVisible = false` only - the target stays (BattleTable.kt:106-108)
             Button { controller.battleTableHidden = true } label: {
                 Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.cream.opacity(0.8))
@@ -83,7 +83,7 @@ struct BattleTableView: View {
                 // Unciv BattleTable: ICombatant.getAttackingStrength / getDefendingStrength before any modifier, and once
                 // one applies getFinalAttackingStrength / getFinalDefendingStrength from the same tile, roundToInt
                 strength(hasMods ? aFinal : aBase, base: hasMods ? aBase : nil, icon: attackIcon)
-                Text("vs").font(.system(size: 9, weight: .medium)).foregroundStyle(Theme.creamDim)
+                Text("vs").font(Theme.font(.xs, weight: .medium)).foregroundStyle(Theme.creamDim)
                 strength(hasMods ? dFinal : dBase, base: hasMods ? dBase : nil, icon: defenceIcon)
                 Spacer(minLength: 4)
                 if let c = city { side(name: c.name, icon: "", civ: s.civ(c.civId)) }
@@ -93,7 +93,7 @@ struct BattleTableView: View {
                 // Unciv BattleTable, from Battle.addXp: ForeignMapUnitView.hasReachedMaxXPFromBarbarians is
                 // promotions.totalXpProduced() >= maxXPfromBarbarians - the XP spent on promotions counts too
                 if s.civ(s.cCivId(d))?.isBarbarian == true, attacker.totalXpProduced >= s.rs.constants.maxXPfromBarbarians {
-                    Text(L("Cannot gain more XP from Barbarians")).font(.system(size: 9)).foregroundStyle(Theme.creamDim)
+                    Text(L("Cannot gain more XP from Barbarians")).font(Theme.font(.xs)).foregroundStyle(Theme.creamDim)
                 }
                 // Unciv BattleTable: melee attacks on a civilian or a defeated city show the outcome instead of damage.
                 // `defenderIsCivilian` needs a MapUnitCombatantView - on a city centre the defender is the city, whatever
@@ -101,10 +101,10 @@ struct BattleTableView: View {
                 let defenderIsCivilian = s.cIsCivilian(d)
                 if !ranged && (defenderIsCivilian || (d.isCity && s.cIsDefeated(d))) {
                     let defeatedText = !defenderIsCivilian ? "Occupied!" : ((defender.map { s.unitHasUnique($0, "Uncapturable") } ?? false) ? "" : "Captured!")
-                    if !defeatedText.isEmpty { Text(L(defeatedText)).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.gold) }
+                    if !defeatedText.isEmpty { Text(L(defeatedText)).font(Theme.font(.s, weight: .semibold)).foregroundStyle(Theme.gold) }
                 }
                 else {
-                    if !d.isCity && p.hasExtraRangedAttack { Text(L("Will perform an extra ranged attack")).font(.system(size: 9)).foregroundStyle(Theme.creamDim) }
+                    if !d.isCity && p.hasExtraRangedAttack { Text(L("Will perform an extra ranged attack")).font(Theme.font(.xs)).foregroundStyle(Theme.creamDim) }
                     // Unciv BattleTable: calculateDamageTo…(randomnessFactor 1f / 0f), capped at the remaining health;
                     // the average is `values.average().roundToInt()` of the two capped losses
                     let aHealth = attacker.health, dHealth = s.cHealth(d)
@@ -115,11 +115,11 @@ struct BattleTableView: View {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
                             healthBar(max: 100, current: aHealth, minLeft: aHealth - aMax, maxLeft: aHealth - aMin)
-                            Text(L(aMax == 0 ? "\(aHealth)" : aMin == aMax ? "\(aHealth) → \(aHealth - aMax) (\(aAvg))" : "\(aHealth) → \(aHealth - aMax)-\(aHealth - aMin) (~\(aAvg))")).font(.system(size: 9, weight: .medium)).foregroundStyle(Theme.creamDim)
+                            Text(L(aMax == 0 ? "\(aHealth)" : aMin == aMax ? "\(aHealth) → \(aHealth - aMax) (\(aAvg))" : "\(aHealth) → \(aHealth - aMax)-\(aHealth - aMin) (~\(aAvg))")).font(Theme.font(.xs, weight: .medium)).foregroundStyle(Theme.creamDim)
                         }
                         VStack(alignment: .trailing, spacing: 2) {
                             healthBar(max: dMaxHealth, current: dHealth, minLeft: dHealth - dMax, maxLeft: dHealth - dMin, mirror: true)
-                            Text(L(dMin == dMax ? "\(dHealth) → \(dHealth - dMax) (\(dAvg))" : "\(dHealth) → \(dHealth - dMax)-\(dHealth - dMin) (~\(dAvg))")).font(.system(size: 9, weight: .medium)).foregroundStyle(Theme.creamDim)
+                            Text(L(dMin == dMax ? "\(dHealth) → \(dHealth - dMax) (\(dAvg))" : "\(dHealth) → \(dHealth - dMax)-\(dHealth - dMin) (~\(dAvg))")).font(Theme.font(.xs, weight: .medium)).foregroundStyle(Theme.creamDim)
                         }
                     }
                 }
@@ -136,7 +136,7 @@ struct BattleTableView: View {
                     Button { withAnimation(.easeOut(duration: 0.15)) { showModifiers.toggle() } } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "slider.horizontal.3").font(.system(size: 10, weight: .semibold))
-                            Text("\(attackMods.count + defenceMods.count)").font(.system(size: 10, weight: .semibold))
+                            Text("\(attackMods.count + defenceMods.count)").font(Theme.font(.xs, weight: .semibold))
                             Image(systemName: showModifiers ? "chevron.up" : "chevron.down").font(.system(size: 8, weight: .bold))
                         }
                         .foregroundStyle(Theme.creamDim)
@@ -166,16 +166,20 @@ struct BattleTableView: View {
                     ArtIcon(name: icon, folder: "UnitIcons", fallback: "person.fill", size: 18)
                 }.frame(width: 26, height: 26)
             } else if let c = civ { NationBadge(nation: c.nationDef, size: 26) }
-            Text(verbatim: L(name)).font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.cream).lineLimit(1).frame(maxWidth: 74)
+            // Unciv 5.0.5 (96c3eed8f) BattleTable.createCombatantHeader: the civ's name above the unit's or city's, left
+            // out when the two are the same (a city-state's city)
+            if let c = civ, c.nation != name { Text(verbatim: L(c.nation)).font(Theme.font(.xs)).foregroundStyle(Theme.creamDim).lineLimit(1).minimumScaleFactor(0.85).frame(minWidth: 48, maxWidth: 70) }
+            Text(verbatim: L(name)).font(Theme.font(.xs, weight: .semibold)).foregroundStyle(Theme.cream).lineLimit(2).minimumScaleFactor(0.85).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).frame(minWidth: 48, maxWidth: 70)
         }
     }
 
     /// A side's strength large, its base strength small and struck through before it when a modifier changed it
     private func strength(_ value: Int, base: Int?, icon: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
-            if let base, base != value { Text(trNum(base)).font(.system(size: 9, weight: .medium)).foregroundStyle(Theme.creamDim).strikethrough(color: Theme.creamDim) }
-            InlineIcons.text(trNum(value) + icon, size: 14).font(.system(size: 17, weight: .bold)).foregroundStyle(Theme.cream)
+            if let base, base != value { Text(trNum(base)).font(Theme.font(.xs, weight: .medium)).foregroundStyle(Theme.creamDim).strikethrough(color: Theme.creamDim) }
+            InlineIcons.text(trNum(value) + icon, size: 14).font(Theme.font(.xl, weight: .bold)).foregroundStyle(Theme.cream)
         }
+        .fixedSize().layoutPriority(1)   // the numbers never shorten; a long unit name wraps instead
     }
 
     /// Unciv BattleTable.simulateNuke: the attacker over every combatant inside the blast radius the player can see,
@@ -269,7 +273,11 @@ struct BattleTableView: View {
                     ArtIcon(name: icon, folder: folder, fallback: "person.fill", size: 14)
                 }.frame(width: 20, height: 20)
             } else if let c = civ { NationBadge(nation: c.nationDef, size: 20) }
-            Text(verbatim: L(name)).font(Theme.caption.bold()).lineLimit(1)
+            // Unciv 5.0.5 (96c3eed8f) createCombatantHeader: civ name over combatant name, one line when they match
+            VStack(alignment: .leading, spacing: 0) {
+                if let c = civ, c.nation != name { Text(verbatim: L(c.nation)).font(Theme.font(.xs)).foregroundStyle(Theme.creamDim).lineLimit(1) }
+                Text(verbatim: L(name)).font(Theme.caption.bold()).lineLimit(1)
+            }
         }
     }
     private func modifiers(_ list: [(String, Int)]) -> some View {
@@ -280,7 +288,7 @@ struct BattleTableView: View {
                     // the label colour (BattleTable.kt:148-154)
                     Image(systemName: m.1 > 0 ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill").font(.system(size: 7, weight: .bold)).foregroundStyle(m.1 > 0 ? Theme.good : Theme.danger)
                     // the description's tr() with its icons: "vs [X]" for a "vs X" key, the key itself otherwise
-                    InlineIcons.text((m.1 > 0 ? "+\(m.1)% " : "\(m.1)% ") + FontRulesetIcons.showing { L(m.0.hasPrefix("vs ") ? "vs [\(m.0.dropFirst(3))]" : m.0) }, size: 9).font(.system(size: 9)).lineLimit(1)
+                    InlineIcons.text((m.1 > 0 ? "+\(m.1)% " : "\(m.1)% ") + FontRulesetIcons.showing { L(m.0.hasPrefix("vs ") ? "vs [\(m.0.dropFirst(3))]" : m.0) }, size: 9).font(Theme.font(.xs)).lineLimit(1)
                 }
             }
         }.frame(width: modifierColumnWidth, alignment: .leading)
@@ -381,8 +389,8 @@ struct CityBattleTableView: View {
         }
         // Unciv 4X's own card (20 Oct): dark and translucent, no white frame
         .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.62)))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.1), lineWidth: 0.5))
+        .background(RoundedRectangle(cornerRadius: Theme.R.card).fill(Color.black.opacity(0.62)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.R.card).stroke(Color.white.opacity(0.1), lineWidth: 0.5))
         .overlay(alignment: .topTrailing) {   // Unciv addRoundCloseButton: `isVisible = false` only - the target stays (BattleTable.kt:106-108)
             Button { controller.battleTableHidden = true } label: {
                 Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.cream.opacity(0.8))
@@ -404,8 +412,17 @@ struct CityBattleTableView: View {
         let attackMods = s.getAttackModifiers(a, d, tileToAttackFrom: from).entries
         let defenceMods = s.getDefenceModifiers(a, d, tileToAttackFrom: from).entries
         HStack(spacing: 8) {
-            Text(verbatim: L(city.name)).font(Theme.caption.bold())   // Unciv getCombatantName().toLabel()
-            if let du = defender { Text(verbatim: L(du.name)).font(Theme.caption.bold()).lineLimit(1) }   // ICombatant.getName
+            // Unciv 5.0.5 (96c3eed8f) createCombatantHeader: each side's civ name above its own, unless they are the same
+            VStack(spacing: 0) {
+                if let c = s.civ(city.civId), c.nation != city.name { Text(verbatim: L(c.nation)).font(Theme.font(.xs)).foregroundStyle(Theme.creamDim).lineLimit(1) }
+                Text(verbatim: L(city.name)).font(Theme.caption.bold())   // Unciv getCombatantName().toLabel()
+            }
+            if let du = defender {
+                VStack(spacing: 0) {
+                    if let c = s.civ(du.civId), c.nation != du.name { Text(verbatim: L(c.nation)).font(Theme.font(.xs)).foregroundStyle(Theme.creamDim).lineLimit(1) }
+                    Text(verbatim: L(du.name)).font(Theme.caption.bold()).lineLimit(1)   // ICombatant.getName
+                }
+            }
         }
         // Unciv BattleTable.simulateBattle: `addSeparator().pad(0f)` under the two names (BattleTable.kt:190)
         Rectangle().fill(Theme.goldDim).frame(width: 220, height: 1)
@@ -452,7 +469,7 @@ struct CityBattleTableView: View {
                     // the label colour (BattleTable.kt:148-154)
                     Image(systemName: m.1 > 0 ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill").font(.system(size: 7, weight: .bold)).foregroundStyle(m.1 > 0 ? Theme.good : Theme.danger)
                     // the description's tr() with its icons: "vs [X]" for a "vs X" key, the key itself otherwise
-                    InlineIcons.text((m.1 > 0 ? "+\(m.1)% " : "\(m.1)% ") + FontRulesetIcons.showing { L(m.0.hasPrefix("vs ") ? "vs [\(m.0.dropFirst(3))]" : m.0) }, size: 9).font(.system(size: 9)).lineLimit(1)
+                    InlineIcons.text((m.1 > 0 ? "+\(m.1)% " : "\(m.1)% ") + FontRulesetIcons.showing { L(m.0.hasPrefix("vs ") ? "vs [\(m.0.dropFirst(3))]" : m.0) }, size: 9).font(Theme.font(.xs)).lineLimit(1)
                 }
             }
         }.frame(width: modifierColumnWidth, alignment: .leading)

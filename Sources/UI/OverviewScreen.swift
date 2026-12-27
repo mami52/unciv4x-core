@@ -49,16 +49,16 @@ struct OverviewScreen: View {
         default: return Self.fixedContentPages.contains(page)
         }
     }
-    private let tabs = ["Cities", "Stats", "Trades", "Units", "Politics", "Resources", "Religion", "Wonders", "Notifications"]   // Unciv EmpireOverviewCategories (espionage has its own screen)
+    private let tabs = ["Cities", "Stats", "Trades", "Units", "Politics", "Resources", "Religion", "Wonders", "Projects", "Notifications"]   // Unciv EmpireOverviewCategories (espionage has its own screen)
     /// Unciv EmpireOverviewCategories.shortcutKey: a fixed letter per page, not a KeyboardBinding the player may change
     private static let tabKeys: [String: Character] = [
-        "Cities": "c", "Stats": "s", "Trades": "t", "Units": "u", "Politics": "p", "Resources": "r", "Religion": "f", "Wonders": "w", "Notifications": "n",
+        "Cities": "c", "Stats": "s", "Trades": "t", "Units": "u", "Politics": "p", "Resources": "r", "Religion": "f", "Wonders": "w", "Projects": "i", "Notifications": "n",
     ]
     /// Unciv EmpireOverviewCategories.iconName (EmpireOverviewCategories.kt:21-73), as folder and name of our art
     private static let tabIcon: [String: (String, String)] = [
         "Cities": ("OtherIcons", "Cities"), "Stats": ("StatIcons", "Gold"), "Trades": ("StatIcons", "Acquire"), "Units": ("OtherIcons", "Shield"),
         "Politics": ("OtherIcons", "Politics"), "Resources": ("StatIcons", "Happiness"), "Religion": ("StatIcons", "Faith"),
-        "Wonders": ("OtherIcons", "Wonders"), "Notifications": ("OtherIcons", "Notifications"),
+        "Wonders": ("OtherIcons", "Wonders"), "Projects": ("StatIcons", "Production"), "Notifications": ("OtherIcons", "Notifications"),
     ]
     /// Unciv EmpireOverviewScreen(viewingPlayer, defaultCategory, selection)
     init(controller: GameController, initialTab: String? = nil, initialSelect: String = "") {
@@ -95,6 +95,7 @@ struct OverviewScreen: View {
             case "Units": units(s, me)
             case "Resources": resources(s, me)
             case "Wonders": wonders(s, me)
+            case "Projects": internationalProjects(s, me)
             case "Deals", "Trades": deals(s, me)
             case "Diplomacy", "Politics": politics(s, me)
             case "Religion": religion(s, me)
@@ -184,6 +185,55 @@ struct OverviewScreen: View {
         if let i = tabs.filter({ Self.tabState($0, s, me) != 2 }).firstIndex(of: t) { UserSettings.overviewLastPage = tabs[i] }
     }
 
+    private static func projectNames(_ s: GameState) -> [String] { javaHashMapOrder(s.rs.buildingOrder.filter { s.rs.buildings[$0]?.isInternationalProject == true }) }
+    /// Unciv 5.0.7 InternationalProjectsOverviewTab: per available project its name and status, the contributions (only our
+    /// own until it is completed) and the total against the cost, a notch at each reward's threshold, and the rewards
+    private func internationalProjects(_ s: GameState, _ me: Civilization) -> some View {
+        VStack(spacing: 14) {
+            Text(L("International Projects")).font(Theme.heading(18))
+            ForEach(Self.projectNames(s).filter { s.internationalProjectIsAvailable($0, civId: me.id) }, id: \.self) { name in projectCard(name, s, me) }
+        }.frame(maxWidth: 750).padding(.top, 6)
+    }
+    @ViewBuilder private func projectCard(_ name: String, _ s: GameState, _ me: Civilization) -> some View {
+        if let project = s.internationalProject(name), let b = s.rs.buildings[name] {
+            let done = s.internationalProjectIsConstructed(project), cost = s.internationalProjectCost(name)
+            let rows = project.contributions.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.filter { done || $0.key == me.id }
+            let goals = b.uniqueObjects.flatMap { $0.conditionals }.filter { $0.pattern == "if contribution is above []%" }
+                .compactMap { s.countable($0.param(0), GameState.UniqueContext(civId: me.id)) }.map { min(100, max(0, Double($0))) / 100 }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Button { push("civilopedia"); close(); controller.civilopediaEntry = "Wonder/\(name)"; controller.showCivilopedia = true } label: {
+                        HStack(spacing: 8) { ArtIcon(name: name, folder: "BuildingIcons", fallback: "globe", size: 32); Text(verbatim: L(name)).font(Theme.heading(16)) }
+                    }.buttonStyle(.uncivPlain)
+                    Spacer()
+                    Text(L(done ? "Completed" : "In Progress")).font(Theme.caption).foregroundStyle(done ? Color.green : Color.yellow)
+                }
+                Divider2()
+                ForEach(rows, id: \.key) { row in
+                    let c = (s.civ(row.key)?.nationDef?.outerColor ?? [255, 255, 255]).map { Double($0) / 255 }
+                    projectBar(L(s.civ(row.key)?.nation ?? ""), row.value, cost, Color(red: c[0], green: c[1], blue: c[2]), goals)
+                }
+                projectBar(L("Total"), project.totalContributions, cost, .white, [])
+                if !b.uniqueObjects.isEmpty {
+                    Divider2()
+                    Text(L("Rewards / Effects:")).font(Theme.caption).foregroundStyle(Color(white: 0.75))
+                    ForEach(b.uniqueObjects, id: \.text) { u in Text("• " + L(ObjectDescriptions.displayText(u.text))).font(Theme.caption) }
+                }
+            }.padding(12).background(Color.black.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+    private func projectBar(_ label: String, _ amount: Int, _ cost: Int, _ color: Color, _ goals: [Double]) -> some View {
+        HStack(spacing: 12) {
+            Text(verbatim: label).font(Theme.caption).frame(width: 120, alignment: .leading)
+            GeometryReader { g in
+                ZStack(alignment: .topLeading) {
+                    Rectangle().fill(Color.black.opacity(0.6))
+                    Rectangle().fill(color.opacity(0.75)).frame(width: g.size.width * (cost > 0 ? min(1, Double(amount) / Double(cost)) : 0))
+                    ForEach(goals, id: \.self) { x in Rectangle().fill(Color.gray).frame(width: 3, height: 8).offset(x: g.size.width * x - 1.5) }
+                }
+            }.frame(height: 22).overlay { Text(verbatim: "\(trNum(amount)) / \(trNum(cost))").font(Theme.caption).foregroundStyle(.white).shadow(color: .black, radius: 1) }
+        }
+    }
     /// Unciv EmpireOverviewTabState: 0 Normal, 1 Disabled, 2 Hidden
     private static func tabState(_ t: String, _ s: GameState, _ me: Civilization) -> Int {
         switch t {
@@ -198,6 +248,8 @@ struct OverviewScreen: View {
         case "Resources": return !s.detailedCivResources(me.id).contains(where: { $0.amount != 0 && s.rs.resources[$0.resource]?.resourceType != "Bonus" }) ? 1 : 0
         case "Religion": return !s.religionEnabled ? 2 : (s.civs.allSatisfy { $0.religionName == nil && $0.pantheonBelief == nil } ? 1 : 0)
         case "Wonders": return s.cities(of: me.id).isEmpty && !me.explored.contains(where: { s.map[$0]?.naturalWonder != nil }) ? 1 : 0
+        // Unciv 5.0.7 Projects.testState: hidden where the ruleset has no international project, disabled until one is available
+        case "Projects": let names = projectNames(s); return names.isEmpty ? 2 : names.contains { s.internationalProjectIsAvailable($0, civId: me.id) } ? 0 : 1
         case "Notifications": return me.notifications.isEmpty && me.notificationLog.isEmpty ? 1 : 0
         default: return 0
         }
@@ -733,7 +785,7 @@ struct OverviewScreen: View {
             return (extraAmount(r.name, "DemandingWLTK") ?? 0) > 0
         }
         func label(_ r: ResourceDef, _ o: String, _ n: Int) -> some View {
-            Text((r.isStockpiled && n >= 0 && o != "Stockpile" ? "+" : "") + "\(n)").font(Theme.caption).foregroundStyle(deficit(r, o, n) ? Color.red : Theme.cream)
+            Text((r.isStockpiled && n >= 0 && o != "Stockpile" ? "+" : "") + "\(n)").font(Theme.caption).foregroundStyle(deficit(r, o, n) ? Theme.danger : Theme.cream)
         }
         let horizontalCaptions = ["Unimproved": "Unimproved", "CelebratingWLTK": "We Love The King Day", "DemandingWLTK": "WLTK demand", "TradeOffer": "Trade offer", "Stockpile": "Stockpiled resources"]
         func resourceImage(_ r: ResourceDef) -> some View {
@@ -816,7 +868,7 @@ struct OverviewScreen: View {
                         GridRow {
                             resourceImage(r).overviewColumn(0, cw)
                             Button { push("civilopedia"); close(); controller.civilopediaEntry = "Resource/\(r.name)"; controller.showCivilopedia = true } label: {
-                                Text(verbatim: L(r.name)).font(Theme.caption).foregroundStyle(deficit(r, "Total", total(r.name)) ? Color.red : Theme.cream)
+                                Text(verbatim: L(r.name)).font(Theme.caption).foregroundStyle(deficit(r, "Total", total(r.name)) ? Theme.danger : Theme.cream)
                             }.buttonStyle(.uncivPlain).overviewColumn(1, cw, alignment: .leading)
                             vSep
                             ForEach(Array(grouped.enumerated()), id: \.element.key) { i, g in
@@ -876,7 +928,7 @@ struct OverviewScreen: View {
                 if all.first(where: { eraOf($0) == era })?.name == w.name {
                     let color = era.map { eraColor(s, $0) } ?? Color.white
                     // (Unciv 4X's minimal look, 20 Oct: a hairline and the era's name in small caps, in its colour)
-                    Color.clear.frame(height: 12).frame(maxWidth: .infinity).overlay { HStack(spacing: 6) { Rectangle().fill(color.opacity(0.45)).frame(height: 0.5); Text(L(groupName).uppercased()).font(.system(size: 9, weight: .semibold)).tracking(1).foregroundStyle(color.opacity(0.9)).fixedSize() } }.gridCellUnsizedAxes(.horizontal).gridCellColumns(4)
+                    Color.clear.frame(height: 12).frame(maxWidth: .infinity).overlay { HStack(spacing: 6) { Rectangle().fill(color.opacity(0.45)).frame(height: 0.5); Text(L(groupName).uppercased()).font(Theme.font(.xs, weight: .semibold)).tracking(1).foregroundStyle(color.opacity(0.9)).fixedSize() } }.gridCellUnsizedAxes(.horizontal).gridCellColumns(4)
                 }
                 // collectInfo walks gameInfo.getCities() (civ by civ) and the last city with the wonder writes the entry
                 let owner = s.civs.flatMap { s.cities(of: $0.id) }.last { $0.buildings.contains(w.name) }
@@ -902,7 +954,7 @@ struct OverviewScreen: View {
             }
             if !naturalWonders.isEmpty {
                 let forest = Color(red: 0.13, green: 0.55, blue: 0.13)
-                Color.clear.frame(height: 12).frame(maxWidth: .infinity).overlay { HStack(spacing: 6) { Rectangle().fill(forest.opacity(0.45)).frame(height: 0.5); Text(L("Natural Wonders").uppercased()).font(.system(size: 9, weight: .semibold)).tracking(1).foregroundStyle(forest).fixedSize() } }.gridCellUnsizedAxes(.horizontal).gridCellColumns(4)
+                Color.clear.frame(height: 12).frame(maxWidth: .infinity).overlay { HStack(spacing: 6) { Rectangle().fill(forest.opacity(0.45)).frame(height: 0.5); Text(L("Natural Wonders").uppercased()).font(Theme.font(.xs, weight: .semibold)).tracking(1).foregroundStyle(forest).fixedSize() } }.gridCellUnsizedAxes(.horizontal).gridCellColumns(4)
                 ForEach(naturalWonders, id: \.self) { name in
                     let t = placed[name]!
                     let owned = t.ownerCivId == me.id
@@ -1009,7 +1061,7 @@ struct OverviewScreen: View {
             offersColumn(me, ours, pad: max(0, theirs.count - ours.count))
             if let other { offersColumn(other, theirs, pad: max(0, ours.count - theirs.count)) }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.R.control))
         .frame(maxWidth: 560)
     }
 
@@ -1192,8 +1244,8 @@ struct OverviewScreen: View {
                 }
             }
             .padding(10).frame(maxWidth: 360)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.2)))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white, lineWidth: 2))
+            .background(RoundedRectangle(cornerRadius: Theme.R.control).fill(Color(white: 0.2)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.R.control).stroke(Color.white, lineWidth: 2))
         }
         .frame(maxWidth: .infinity)
     }
@@ -1222,8 +1274,8 @@ struct OverviewScreen: View {
         let selected = existing.first { $0.key == selectedReligion }
         return VStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
-                Expander(s.shouldHideCivCount(me) ? L("Religions to be founded: [?]") : L("Religions to be founded: [\(s.remainingFoundableReligions())]"), open: $religionCountOpen, compact: true) {
-                    ForEach(Array(s.remainingFoundableReligionsBreakdown().enumerated()), id: \.offset) { _, row in
+                Expander(s.shouldHideCivCount(me) ? L("Religions to be founded: [?]") : L("Religions to be founded: [\(s.remainingFoundableReligions(me.id))]"), open: $religionCountOpen, compact: true) {
+                    ForEach(Array(s.remainingFoundableReligionsBreakdown(me.id).enumerated()), id: \.offset) { _, row in
                         HStack { Text(L(row.0)).font(Theme.caption); Spacer(); Text(trNum(row.1)).font(Theme.caption) }
                     }
                 }
@@ -1248,10 +1300,10 @@ struct OverviewScreen: View {
                                 }
                             }
                             .padding(5)
-                            .background(RoundedRectangle(cornerRadius: 10).fill(isSel ? Theme.gold.opacity(0.2) : Theme.fill))
+                            .background(RoundedRectangle(cornerRadius: Theme.R.control).fill(isSel ? Theme.gold.opacity(0.2) : Theme.fill))
                             // Unciv loadReligionButtons: the selected religion's button is only disabled - one border for all, the
                             // state in the fill
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline, lineWidth: 1))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.R.control).stroke(Theme.hairline, lineWidth: 1))
                         }.buttonStyle(.uncivPlain).disabled(isSel)
                     }
                 }.padding(.horizontal, 4)
@@ -1286,7 +1338,7 @@ struct OverviewScreen: View {
                         if let def = s.rs.beliefs[b] {
                             BeliefDescription(controller: controller, belief: def, onOpenCivilopedia: { push("civilopedia"); close() })
                                 .frame(maxWidth: 420)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.fill))
+                                .background(RoundedRectangle(cornerRadius: Theme.R.control).fill(Theme.fill))
                         }
                     }
                 }
@@ -1467,8 +1519,8 @@ struct OverviewScreen: View {
                             if open { controller.overviewClosedTurns.insert(t.turn) } else { controller.overviewClosedTurns.remove(t.turn) }
                             notifRevision += 1
                         } label: {
-                            HStack { Spacer(); InlineIcons.text((t.turn == s.turn ? L("Current turn") + " | " : "") + turnLabel(s, t.turn), size: 15).font(Theme.heading(15)); Spacer(); Image(systemName: open ? "chevron.up" : "chevron.down") }
-                                .padding(10).background(RoundedRectangle(cornerRadius: 8).fill(Theme.fill))
+                            HStack { Spacer(); InlineIcons.text((t.turn == s.turn ? L("Current turn") + " | " : "") + turnLabel(s, t.turn), size: 15).font(Theme.heading(16)); Spacer(); Image(systemName: open ? "chevron.up" : "chevron.down") }
+                                .padding(10).background(RoundedRectangle(cornerRadius: Theme.R.row).fill(Theme.fill))
                         }.buttonStyle(.uncivPlain)
                         if open {
                             ForEach(NotificationCategory.allCases, id: \.self) { cat in
@@ -1486,7 +1538,7 @@ struct OverviewScreen: View {
                                             }
                                         }
                                         .padding(.horizontal, 10).padding(.vertical, 6).frame(maxWidth: 420)
-                                        .background(RoundedRectangle(cornerRadius: 8).fill(tint ?? Color(white: 0.92)))
+                                        .background(RoundedRectangle(cornerRadius: Theme.R.row).fill(tint ?? Color(white: 0.92)))
                                         .contentShape(Rectangle())
                                         .onTapGesture { if !item.meta.actions.isEmpty { close(); controller.showOneTimeNotification(item, inList: t.turn == s.turn) } }
                                     }
@@ -1605,7 +1657,7 @@ struct PoliticsDiagram: View {
                 if showLegend {
                     // Unciv DiagramLegendPopup: "Diagram line colors" with a checkbox per relation
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(L("Diagram line colors")).font(Theme.heading(15)).frame(maxWidth: .infinity)
+                        Text(L("Diagram line colors")).font(Theme.heading(16)).frame(maxWidth: .infinity)
                         ForEach(Self.relations, id: \.key) { r in
                             Button {
                                 var sel = selRel
@@ -1621,7 +1673,7 @@ struct PoliticsDiagram: View {
                             }.buttonStyle(.uncivPlain)
                         }
                     }
-                    .padding(12).background(RoundedRectangle(cornerRadius: 10).fill(Theme.panelDark))
+                    .padding(12).background(RoundedRectangle(cornerRadius: Theme.R.control).fill(Theme.panelDark))
                     .overlay(alignment: .topTrailing) { Button { showLegend = false } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.uncivPlain).padding(6) }
                 }
             }

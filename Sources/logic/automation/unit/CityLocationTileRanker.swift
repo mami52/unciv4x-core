@@ -23,16 +23,12 @@ extension GameState {
             range = min(5, max(1, 8 - fromHome)) // Restrict vision when far from home to avoid death marches
         }
         // Unciv `gameInfo.getCities()`: civilization by civilization, each in its own order
-        // Unciv 5.0.1 (0f2eb314a): `unitTile.getExploredTilesInDistance(7 + range).mapNotNull { it.getCity() }.toList()` -
-        // "only cities on tiles we have explored are known to us". TileView.getCity() is Tile.getCity(), the OWNING city
-        // of the tile (Tile.kt:301), not only a city centre: a city is listed once for every explored tile it owns within
-        // 7 + range of the unit, in getTilesInDistance order, so getDistanceToCityModifier counts it that many times; and
-        // a city none of whose tiles in that range we explored is not listed at all. (4.22.18 took every city whose
-        // centre lay within 7 + range, once.)
-        let nearbyCities = exploredTilesInDistance(unit.coord, 7 + range, civId: unit.civId).compactMap { owningCity($0) }
-        // canSettleTile only asks whether ANY of them forbids the tile, so it reads each city once (the same answer)
-        var seenCityIds = Set<Int>()
-        let distinctNearbyCities = nearbyCities.filter { seenCityIds.insert($0.id).inserted }
+        // Unciv 5.0.4 (5c4d3494f): `unitTile.getExploredTilesInDistance(7 + range).filter { it.isCityCenter() }.mapNotNull
+        // { it.getCity() }.toList()` - "only cities whose center tile we have explored are known to us; each counted once,
+        // not per tile it owns", in getTilesInDistance order of the centres. (5.0.1 listed a city once for every explored
+        // tile it owned in that range, and getDistanceToCityModifier counted it that many times.)
+        let nearbyCities = exploredTilesInDistance(unit.coord, 7 + range, civId: unit.civId).compactMap { c in owningCity(c).flatMap { $0.coord == c ? $0 : nil } }
+        let distinctNearbyCities = nearbyCities
         // Unciv: only tiles where a FoundCity / FoundPuppetCity unique of the unit has its conditionals met
         // Unciv 5.0.1 (0f2eb314a): "tile-specific conditionals of the founding uniques can't be checked through the view,
         // so we only know whether the unit can found cities at all" - `(unit.getMatchingUniques(FoundCity) +

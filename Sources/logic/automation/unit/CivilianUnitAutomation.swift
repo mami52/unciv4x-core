@@ -40,9 +40,9 @@ extension GameState {
         if u1.def.canAddInCapital || u1.def.isSpaceshipPart { automateAddInCapital(unitId); return }
         if u1.def.hasStrengthBonusInRadius && automateGreatGeneral(unitId) { return }
         if u1.def.hasCitadelPlacement && automateCitadelPlacer(unitId) { return }
-        if maySpreadReligionAtAll(u1) { automateMissionary(unitId); return }
+        if maySpreadReligionAtAll(u1) { automateMissionary(unitId, dangerousTiles: dangerousTiles); return }
         // Unciv `unit.hasUnique(UniqueType.PreventSpreadingReligion) || unit.hasUnique(UniqueType.CanRemoveHeresy)` - with conditionals
-        if unitHasUnique(u1, GameState.preventSpreadingReligion) || unitHasUnique(u1, GameState.canRemoveHeresy) { automateInquisitor(unitId); return }
+        if unitHasUnique(u1, GameState.preventSpreadingReligion) || unitHasUnique(u1, GameState.canRemoveHeresy) { automateInquisitor(unitId, dangerousTiles: dangerousTiles); return }
         let lateGame = isLateGame(unit.civId)
         if lateGame {
             // Unciv getHurryResearchActions: only with a current technology that is not "Cannot be hurried"

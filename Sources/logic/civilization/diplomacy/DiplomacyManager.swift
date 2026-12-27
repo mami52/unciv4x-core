@@ -102,7 +102,8 @@ struct DemandRequest: Codable, Identifiable, Equatable {
 }
 
 /// Unciv WarType – decides which opinion effects a war declaration carries.
-enum WarType { case directWar, cityStateAllianceWar, defensivePactWar, joinWar, teamWar }
+/// `protectedCityStateWar` stands for both ProtectedCityStateWar and AlliedCityStateWar (a player siding with a city-state)
+enum WarType { case directWar, cityStateAllianceWar, protectedCityStateWar, defensivePactWar, joinWar, teamWar }
 
 extension GameState {
     enum Relationship: String { case unforgivable = "Unforgivable", enemy = "Enemy", competitor = "Competitor", neutral = "Neutral", favorable = "Favorable", friend = "Friend", ally = "Ally" }
@@ -207,6 +208,36 @@ extension GameState {
         let level = relationshipIgnoreAfraid(civId, other)
         guard level == .neutral, civ(civId)?.isCityState == true else { return level }
         return tributeWillingness(from: other, civId) > 0 ? .afraid : .neutral   // Unciv: strictly above zero
+    }
+
+    /// Unciv DiplomacyManager.compareRelationshipLevel (`isRelationshipLevelLT / GT / EQ / LE / GE`): relationshipLevel compared with
+    /// `level`, `comparesAs` being the sign. For a city-state the Neutral/Afraid split - getTributeWillingness, and with it
+    /// every major's Force, cached for the turn - is asked only where the answer depends on it (5.0.4, 52ee531d3: no longer
+    /// for the levels Afraid and Neutral compare alike with), so a comparison here must go through these.
+    private func compareRelationshipLevel(_ civId: Int, _ other: Int, _ level: RelationshipLevel, _ comparesAs: Int) -> Bool {
+        func sign(_ a: RelationshipLevel) -> Int { (a.rawValue - level.rawValue).signum() }
+        guard civ(civId)?.isCityState == true else { return sign(relationshipLevel(civId, other)) == comparesAs }
+        func inf() -> Double { Double(influence(of: other, with: civId)) }
+        func between() -> Bool { let i = inf(); return i >= 0 && i < 30 }
+        switch level {
+        case .afraid:
+            if comparesAs < 0 { return inf() < 0 }
+            if comparesAs > 0 { return inf() >= 30 || relationshipLevel(civId, other) > level }
+            return between() && relationshipLevel(civId, other) == level
+        case .neutral:
+            if comparesAs < 0 { return inf() < 0 || relationshipLevel(civId, other) < level }
+            if comparesAs > 0 { return inf() >= 30 }
+            return between() && relationshipLevel(civId, other) == level
+        case .competitor: return sign(relationshipLevel(civId, other)) == comparesAs
+        default: return sign(relationshipIgnoreAfraid(civId, other)) == comparesAs
+        }
+    }
+    func isRelationshipLevelEQ(_ civId: Int, _ other: Int, _ level: RelationshipLevel) -> Bool { compareRelationshipLevel(civId, other, level, 0) }
+    func isRelationshipLevelLT(_ civId: Int, _ other: Int, _ level: RelationshipLevel) -> Bool { compareRelationshipLevel(civId, other, level, -1) }
+    func isRelationshipLevelGT(_ civId: Int, _ other: Int, _ level: RelationshipLevel) -> Bool { compareRelationshipLevel(civId, other, level, 1) }
+    func isRelationshipLevelGE(_ civId: Int, _ other: Int, _ level: RelationshipLevel) -> Bool {
+        guard let below = RelationshipLevel(rawValue: level.rawValue - 1) else { return true }
+        return compareRelationshipLevel(civId, other, below, 1)
     }
 
     func relationship(_ civId: Int, _ other: Int) -> Relationship {

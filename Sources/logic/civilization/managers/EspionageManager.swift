@@ -121,10 +121,10 @@ extension GameState {
     }
 
     // MARK: coups in city-states
-    /// Unciv Spy.canDoCoup: set up in a city-state that is not our ally
+    /// Unciv Spy.canDoCoup: set up in a city-state that has an ally (5.0.7), and not us
     func canDoCoup(civId: Int, spy: Spy) -> Bool {
         guard let cid = spy.cityId, let city = city(cid), let cs = civ(city.civId), cs.isCityState else { return false }
-        return GameState.spySetUpActions.contains(spy.action) && ally(of: cs.id) != civId
+        return GameState.spySetUpActions.contains(spy.action) && ally(of: cs.id) != nil && ally(of: cs.id) != civId
     }
 
     /// Unciv Spy.getCoupChanceOfSuccess(includeUnknownFactors = true)
@@ -169,32 +169,21 @@ extension GameState {
         let chance = coupChance(civId: civId, spy: spy) ?? 0
         var coupRng = SeededRandom(kotlinSeed: spyRandomSeed(spy))   // Unciv Spy.initiateCoup: `Random(randomSeed()).nextFloat() <= successChance`
         if coupRng.nextFloat() <= Float(chance) {
-            let previousInfluence = allyCiv.map { influence(of: $0, with: csId) } ?? 80
-            // Unciv `setInfluence(previousInfluence)`: clamped, and the ally recomputed at once - tied with the old
-            // ally, we take over here when we come first in the city-state's diplomacy order
-            setInfluence(cityState: csId, major: civId, previousInfluence)
+            applyCoupSuccessInfluence(cityState: csId, plotter: civId)
             notify(civId, "Your spy [\(spy.name)] successfully staged a coup in [\(csName)]!", category: .Espionage, icons: ["Spy", csName], coord: city.coord)
             if let a = allyCiv {
-                let current = civs[ti].influence[a] ?? 0
-                if current > 0 { civs[ti].influence[a] = Double(max(0, Float(current) - 20)) }   // reduceInfluence: no ally recompute
                 notify(a, "A spy from [\(ourName)] successfully staged a coup in our former ally [\(csName)]!", category: .Espionage, icons: [ourName, "Spy", csName], coord: city.coord)
                 addModifier(a, civId, .SpiedOnUs, -15)
             }
             // Unciv cityState.getKnownCivsWithSpectators(): the city-state's diplomacy order, the defeated skipped;
-            // a spectator is told but keeps its influence
             for other in diplomacyOrder(csId) where other != allyCiv && other != civId && civ(other).map({ !$0.isBarbarian && !isDefeated($0) }) == true {
                 notify(other, "A spy from [\(ourName)] successfully staged a coup in [\(csName)]!", category: .Espionage, icons: [ourName, "Spy", csName], coord: city.coord)
-                if civ(other)?.isSpectator == true { continue }
-                let current = civs[ti].influence[other] ?? 0
-                if current > 0 { civs[ti].influence[other] = Double(max(0, Float(current) - 10)) }   // reduceInfluence (Guess)
             }
             civs[ci].spies[si].action = "RiggingElections"; civs[ci].spies[si].turnsRemaining = 10
-            // Unciv: the ally is recomputed last, after every third civ lost its 10
-            updateAllyCivForCityState(csId)
             invalidateHappiness()
         } else {
             let defending: (Int, Int)? = allyCiv.flatMap { a in civIndex(a).flatMap { ai in civs[ai].spies.firstIndex(where: { $0.cityId == cid && $0.action != "Dead" }).map { (ai, $0) } } }
-            addInfluence(cityState: csId, major: civId, -20)
+            setInfluence(cityState: csId, major: civId, -10)   // COUP_FAILURE_INFLUENCE: "a failed plotter's influence becomes -10"
             if let a = allyCiv {
                 notify(a, "A spy from [\(ourName)] failed to stage a coup in our ally [\(csName)] and was killed!", category: .Espionage, icons: [ourName, "Spy", csName], coord: city.coord)
                 addModifier(a, civId, .SpiedOnUs, -10)
@@ -204,6 +193,18 @@ extension GameState {
             killSpy(ci, si)
             if let d = defending { civs[d.0].spies[d.1] = spyLeveledUp(civs[d.0].spies[d.1], civId: civs[d.0].id) }
         }
+    }
+
+    /// Unciv 5.0.7 Spy.applyCoupSuccessInfluence (Civ V's AttemptCoup): the plotter and the former ally swap influence, then
+    /// every other major that knows the city-state - the former ally too - loses 20 of a positive influence, down to 0
+    func applyCoupSuccessInfluence(cityState csId: Int, plotter: Int) {
+        let allyCiv = ally(of: csId)
+        let ours = influence(of: plotter, with: csId)
+        let previous = allyCiv.map { influence(of: $0, with: csId) } ?? 80
+        setInfluence(cityState: csId, major: plotter, previous)
+        if let a = allyCiv { setInfluence(cityState: csId, major: a, ours) }
+        for c in knownCivs(csId) where c.id != plotter && c.isMajor { reduceInfluence(cityState: csId, major: c.id, 20) }
+        updateAllyCivForCityState(csId)
     }
 
     /// Unciv Spy.killSpy: back to the hideout, dead for 5 turns, rank reset
@@ -283,7 +284,9 @@ extension GameState {
         return progressThisTurn > 0 ? Int((remainingCost / progressThisTurn).rounded(.up)) : Int.max / 4
     }
 
-    /// Unciv Spy.stealTech: roll 0-299 minus our skill plus the defender's; 200+ kills the spy, 100+ reveals it, below 0 goes unnoticed
+    /// Unciv 5.0.7 Spy.stealTech, Civ V's roll: 0-299, plus (counterspy's rank - 1) x the rank bonus, x (100 + catch percent) / 100.
+    /// With a counterspy: below 100 detected, below 200 identified, else killed. Without: below 100 unnoticed, below 200
+    /// detected, else identified - never killed.
     private func stealTech(_ ci: Int, _ si: Int, city: City) {
         let civId = civs[ci].id, civName = civs[ci].nation
         let spy = civs[ci].spies[si]
@@ -295,43 +298,41 @@ extension GameState {
         var techRng = SeededRandom(kotlinSeed: seed)
         let stolen: String? = techRng.pick(techsStealable(by: civId, from: otherId))
         var resultRng = SeededRandom(kotlinSeed: seed)
-        var result = Int(resultRng.nextInt(until: 300)) - spySkill(spy)
+        var roll = Int(resultRng.nextInt(until: 300))
         let defendingIndex = civs[oi].spies.firstIndex(where: { $0.cityId == city.id && $0.action != "Dead" })
-        // Unciv 5.0.1 (8a7c16ee8): the defender's skill is scaled by the counterintelligence uniques - the city's (and its
-        // civ's) CounterIntelligenceEffectiveness only when a spy defends it, plus the stealing civ's
-        // EnemyCounterEffectiveness; Int sums, `skill * (modifier / 100.0 + 1)` in Double, `.toInt()`.
-        var defendingModifier = 0
-        if defendingIndex != nil {
-            let cityCtx = UniqueContext(civId: city.civId, city: city)
-            for u in cityUniquesCivFirst(city) where u.pattern == "[]% counterintelligence effectiveness []" && conditionalsHold(u, cityCtx)
-                && cityMatchesFilter(u.param(1), city: city, viewer: city.civId) { defendingModifier += u.int(0) }   // `city.matchesFilter(it.params[1])`: the city's own civ views
-        }
+        // the counter-intelligence uniques count with or without a counterspy
+        var catchPercent = 0
+        let cityCtx = UniqueContext(civId: city.civId, city: city)
+        for u in cityUniquesCivFirst(city) where u.pattern == "[]% counterintelligence effectiveness []" && conditionalsHold(u, cityCtx)
+            && cityMatchesFilter(u.param(1), city: city, viewer: city.civId) { catchPercent += u.int(0) }   // `city.matchesFilter(it.params[1])`: the city's own civ views
         for u in civUniques(civId) where u.pattern == "[]% enemy counterintelligence effectiveness []" && conditionalsHold(u, UniqueContext(civId: civId))
-            && cityMatchesFilter(u.param(1), city: city, viewer: civId) { defendingModifier += u.int(0) }
-        let defendingEffectiveness = Double(defendingIndex.map { spySkill(civs[oi].spies[$0]) } ?? 0) * (Double(defendingModifier) / 100.0 + 1)
-        result += GameState.kotlinToInt(defendingEffectiveness)
+            && cityMatchesFilter(u.param(1), city: city, viewer: civId) { catchPercent += u.int(0) }
+        if let d = defendingIndex { roll += spySkill(civs[oi].spies[d]) - rs.constants.spyRankSkillPercentBonus }   // (effective rank - 1) x bonus
+        roll = roll * (100 + catchPercent) / 100
+        let killed = defendingIndex != nil && roll >= 200
+        let identified = defendingIndex != nil ? roll >= 100 : roll >= 200
+        let detected = defendingIndex != nil || roll >= 100
         var detection: String? = nil
-        if result >= 200 {
+        if killed {
             if let d = defendingIndex { detection = "A spy from [\(civName)] was found and killed by [\(civs[oi].spies[d].name)] trying to steal Technology in [\(city.name)]!" }
-            else { detection = "A spy from [\(civName)] was found and killed trying to steal Technology in [\(city.name)]!" }
-        } else if let tech = stolen, result >= 0 {
-            detection = result < 100 ? "An unidentified spy stole the Technology [\(tech)] from [\(city.name)]!" : "A spy from [\(civName)] stole the Technology [\(tech)] from [\(city.name)]!"
+        } else if let tech = stolen, detected {
+            detection = !identified ? "An unidentified spy stole the Technology [\(tech)] from [\(city.name)]!" : "A spy from [\(civName)] stole the Technology [\(tech)] from [\(city.name)]!"
         }
         if let d = detection { notify(otherId, d, category: .Espionage, icons: ["Spy"], coord: city.coord) }
-        if result < 200, let tech = stolen {
+        if !killed, let tech = stolen {
             addTechnology(civId: civId, tech: tech)
             notifySpy(civId, "Your spy [\(spy.name)] stole the Technology [\(tech)] from [\(city.name)]!", at: city.coord)
             civs[ci].spies[si] = spyLeveledUp(civs[ci].spies[si], civId: civId)
         }
-        if result >= 200 {
+        if killed {
             notifySpy(civId, "Your spy [\(spy.name)] was killed trying to steal Technology in [\(city.name)]!", at: city.coord)
             if let d = defendingIndex { civs[oi].spies[d] = spyLeveledUp(civs[oi].spies[d], civId: otherId) }
             killSpy(ci, si)
-            demandToNotBeSpiedOn(otherId, by: civId)
         } else {
             civs[ci].spies[si].progress = 0; civs[ci].spies[si].action = "StealingTech"; civs[ci].spies[si].turnsRemaining = 0   // startStealingTech
         }
-        if result >= 100 { demandToNotBeSpiedOn(otherId, by: civId) }
+        // "Identified or killed: the victim knows who spied on them"
+        if identified { demandToNotBeSpiedOn(otherId, by: civId) }
     }
 
     /// Unciv Spy.demandToNotBeSpiedOn
@@ -470,10 +471,11 @@ extension GameState {
     func spyElectionStrength(_ spy: Spy, civId: Int, in city: City) -> Double { Double(spySkill(spy)) * spyEfficiency(spy, civId: civId) }
 
     /// Unciv CityStateFunctions.holdElections: the timer is re-armed first; the spies RIGGING ELECTIONS in the capital
-    /// (getAllStationedSpies: every civilization in order) and a neutral party of 20 votes draw one winner with
+    /// (getAllStationedSpies: every civilization in order) draw one winner with
     /// `randomWeighted(Random((x*y + 123f*turns).toInt()))` - Float weights influence/2 + skill*efficiency, one
-    /// nextDouble() against the Float running sum of weight/total. A lost election costs each rigging civ 5 influence;
-    /// otherwise every known civ (the city-state's diplomacy order) gets +20 (winner) or -5.
+    /// nextDouble() against the Float running sum of weight/total. 5.0.6 (612c80c2d): one of the spies always wins (5.0.5 had
+    /// a neutral party of 20 votes), each with 1 vote at least; the winner gets +20, the other known majors (the city-state's
+    /// diplomacy order) lose up to 5 and never below 0, the other city-states nothing.
     /// Ours seeded a generator of its own from the capital and the turn, rolled a Double against Double weights and
     /// walked only the majors that had met the city-state.
     func holdElections(cityState csId: Int) {
@@ -484,14 +486,12 @@ extension GameState {
         for c in civs { for sp in c.spies where sp.cityId == capital.id && sp.action == "RiggingElections" { spies.append((c.id, sp)) } }
         guard !spies.isEmpty else { return }
         electionsHeldCount += 1
-        func votesFromSpy(_ p: (civId: Int, spy: Spy)?) -> Float {
-            guard let p else { return 20 }
+        func votesFromSpy(_ p: (civId: Int, spy: Spy)) -> Float {
             var votes = Float(civs[ti].influence[p.civId] ?? 0) / 2
             votes += Float(Double(spySkill(p.spy)) * spyEfficiency(p.spy, civId: p.civId))   // ranges from 30 to 90
-            return votes
+            return max(votes, 1)
         }
-        let parties: [(civId: Int, spy: Spy)?] = spies.map { Optional($0) } + [nil]
-        let weights = parties.map { votesFromSpy($0) }
+        let weights = spies.map { votesFromSpy($0) }
         let pos = uncivPosition(capital.coord)
         let turns = turn - (barbarianPhase ? 0 : 1)   // Unciv gameInfo.turns
         let randomSeed = Float(Int32(truncatingIfNeeded: pos.x) &* Int32(truncatingIfNeeded: pos.y)) + 123 * Float(turns)
@@ -499,22 +499,20 @@ extension GameState {
         let totalWeight = weights.reduce(Float(0), +)
         let randDouble = g.nextDouble()
         var sum: Float = 0
-        var winnerIndex = parties.count - 1   // `return this.last()`
+        var winnerIndex = spies.count - 1   // `return this.last()`
         for i in weights.indices { sum += weights[i] / totalWeight; if randDouble <= Double(sum) { winnerIndex = i; break } }
-        guard let won = parties[winnerIndex]?.civId else {
-            for p in spies {
-                addInfluence(cityState: csId, major: p.civId, -5)
-                notify(p.civId, "Your spy lost the election in [\(capital.name)]!", category: .Espionage, icons: ["Spy"], coord: capital.coord)
-            }
-            return
-        }
+        let won = spies[winnerIndex].civId
         let csName = civs[ti].nation
         let allyCiv = ally(of: csId)
         let wonName = civ(won)?.nation ?? "?"
         // `civInfo.getKnownCivs()`: `!it.isDefeated() && !it.isSpectator()` (Civilization.kt:396-397) - the spectator loses no
         // influence; ours took 5 from it, which Unciv's file of the turn does not have
-        for other in knownCivs(csId) where !other.isSpectator {
-            addInfluence(cityState: csId, major: other.id, other.id == won ? 20 : -5)
+        for other in knownCivs(csId) where !other.isSpectator && other.isMajor {
+            if other.id == won { addInfluence(cityState: csId, major: other.id, 20) }
+            else {
+                let current = Float(influence(of: other.id, with: csId))   // getInfluence(): the minimum while at war
+                if current > 0 { setInfluence(cityState: csId, major: other.id, Double(max(current - 5, 0))) }
+            }
             if other.id == won { notify(other.id, "Your spy successfully rigged the election in [\(csName)]!", category: .Espionage, icons: ["Spy"], coord: capital.coord) }
             else if spies.contains(where: { $0.civId == other.id }) { notify(other.id, "Your spy lost the election in [\(csName)] to [\(wonName)]!", category: .Espionage, icons: ["Spy"], coord: capital.coord) }
             else if other.id == allyCiv { notify(other.id, "The election in [\(csName)] was rigged by [\(wonName)]!", category: .Espionage, icons: ["Spy"], coord: capital.coord) }

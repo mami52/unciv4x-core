@@ -183,7 +183,7 @@ struct OptionsView: View {
                                 // Unciv About's Icons/Unciv128.png and Language's FlagIcons/<language> (OptionsPopupPages.kt:15-20):
                                 // About shows our own app icon, Language the selected language's flag emoji
                                 else if t == "About" { Image("OptionsAppIcon").resizable().interpolation(.high).frame(width: 18, height: 18).clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous)) }
-                                else if t == "Language", let flag = Self.flagEmoji(L10n.language) { Text(flag).font(.system(size: 15)).frame(width: 18, height: 18) }
+                                else if t == "Language", let flag = Self.flagEmoji(L10n.language) { Text(flag).font(Theme.font(.l)).frame(width: 18, height: 18) }
                                 else if let sf = Self.pageSymbols[t] { Image(systemName: sf).font(.system(size: 18 * 0.7)).foregroundStyle(Theme.gold).frame(width: 18, height: 18) }
                                 Text(L(t))
                             }
@@ -223,7 +223,7 @@ struct OptionsView: View {
     /// Unciv OptionsPopupHelpers.addCheckbox.
     func check(_ title: String, _ get: @escaping () -> Bool, _ set: @escaping (Bool) -> Void) -> some View {
         Button { set(!get()); refresh() } label: {
-            HStack(spacing: 8) { Image(systemName: get() ? "checkmark.square.fill" : "square").font(.system(size: 15)).foregroundStyle(get() ? Theme.gold : Theme.creamDim); Text(title).font(.system(size: 13)).foregroundStyle(Theme.cream).multilineTextAlignment(.leading); Spacer() }
+            HStack(spacing: 8) { Image(systemName: get() ? "checkmark.square.fill" : "square").font(.system(size: 15)).foregroundStyle(get() ? Theme.gold : Theme.creamDim); Text(title).font(Theme.font(.m)).foregroundStyle(Theme.cream).multilineTextAlignment(.leading); Spacer() }
                 .padding(.vertical, 2)
         }.buttonStyle(.uncivPlain)
     }
@@ -233,7 +233,7 @@ struct OptionsView: View {
         // (Unciv 4X's minimal look: left-aligned dim small caps with a hairline, where Unciv centres a gold heading under a
         // separator)
         HStack(spacing: 8) {
-            Text(L(title).uppercased()).font(.system(size: 10, weight: .semibold)).tracking(1.1).foregroundStyle(Theme.creamDim).fixedSize()
+            Text(L(title).uppercased()).font(Theme.font(.xs, weight: .semibold)).tracking(1.1).foregroundStyle(Theme.creamDim).fixedSize()
             Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5)
         }.padding(.top, first ? 0 : 12).padding(.bottom, 2)
     }
@@ -248,7 +248,7 @@ struct OptionsView: View {
         // rightWidgetMinWidth wide, pad 5 and padTop 10 - its own width (UncivSlider's 200: the 140 of a libGDX Slider, the
         // two 20 circles, the 5 paddings) is under 200, so it is that minimum, right-aligned in the column
         HStack(spacing: 8) {
-            Text(title).font(.system(size: 13)).foregroundStyle(Theme.cream).multilineTextAlignment(.leading)
+            Text(title).font(Theme.font(.m)).foregroundStyle(Theme.cream).multilineTextAlignment(.leading)
             Spacer(minLength: 8)
             UncivSliderView(value: value, range: range, step: step, tip: tip, snapValues: snapValues, snapThreshold: snapThreshold, sound: sound)
                 .frame(width: ownWidth ? UncivSliderView.ownWidth : max(rightWidgetMinWidth, UncivSliderView.ownWidth))
@@ -260,7 +260,7 @@ struct OptionsView: View {
     private func selectBox(_ title: String, _ options: [String], selected: String, display: @escaping (String) -> String = { L($0) }, onPick: @escaping (String) -> Void) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(L(title)).font(.system(size: 13)).foregroundStyle(Theme.cream).multilineTextAlignment(.leading)
+                Text(L(title)).font(Theme.font(.m)).foregroundStyle(Theme.cream).multilineTextAlignment(.leading)
                 Spacer()
                 // `add(select).pad(10f).minWidth(rightWidgetMinWidth).right()`: the box at least that wide (less our button's 12 + 12 padding)
                 Button { openSelect = openSelect == title ? nil : title } label: {
@@ -272,7 +272,7 @@ struct OptionsView: View {
                 let list = VStack(spacing: 0) {
                     ForEach(options, id: \.self) { o in
                         Button { onPick(o); openSelect = nil; refresh() } label: {
-                            HStack { Image(systemName: o == selected ? "checkmark.circle.fill" : "circle").foregroundStyle(o == selected ? Theme.gold : Theme.creamDim); Text(display(o)).font(.system(size: 13)).foregroundStyle(Theme.cream); Spacer() }
+                            HStack { Image(systemName: o == selected ? "checkmark.circle.fill" : "circle").foregroundStyle(o == selected ? Theme.gold : Theme.creamDim); Text(display(o)).font(Theme.font(.m)).foregroundStyle(Theme.cream); Spacer() }
                                 .padding(.vertical, 5).contentShape(Rectangle())
                         }.buttonStyle(.uncivPlain)
                     }
@@ -314,7 +314,7 @@ struct OptionsView: View {
         let build = info?["CFBundleVersion"] as? String ?? "1"
         return Panel {
             VStack(spacing: 10) {
-                Text("Unciv 4X").font(Theme.title(30)).foregroundStyle(Theme.gold)
+                Text("Unciv 4X").font(Theme.title(28)).foregroundStyle(Theme.gold)
                 Text(L("Epochs is built on the open-source Unciv ruleset (MPL-2.0); see UNCIV_CREDITS.md. All art and sound in Epochs are original."))
                     .font(Theme.caption).foregroundStyle(Theme.creamDim).multilineTextAlignment(.center)
                 Text("\(L("Version")): \(L("[\(version)] (Build [\(build)])"))").font(Theme.body)
@@ -388,6 +388,8 @@ struct OptionsView: View {
                 check(L("Show unit movement arrows"), { UserSettings.showUnitMovements }, { UserSettings.showUnitMovements = $0; controller?.refresh(full: false) })
                 check(L("Show suggested city locations for units that can found cities"), { UserSettings.showSettlersSuggestedCityLocations }, { UserSettings.showSettlersSuggestedCityLocations = $0; controller?.refresh() })
                 check(L("Show tile yields"), { UserSettings.showTileYields }, { UserSettings.showTileYields = $0; controller?.overlaysChanged() })
+                // Epochs' own, off by default
+                check(L("Show natural wonder names on the map"), { UserSettings.showPlaceNames }, { UserSettings.showPlaceNames = $0; controller?.scene.resetTiles(); controller?.overlaysChanged() })
                 check(L("Show worked tiles"), { UserSettings.showWorkedTiles }, { UserSettings.showWorkedTiles = $0; controller?.overlaysChanged() })
                 check(L("Show resources and improvements"), { UserSettings.showResourcesAndImprovements }, { UserSettings.showResourcesAndImprovements = $0; controller?.overlaysChanged() })
                 check(L("Show pixel improvements"), { UserSettings.showPixelImprovements }, { UserSettings.showPixelImprovements = $0; controller?.overlaysChanged() })
@@ -548,8 +550,8 @@ struct OptionsView: View {
                     // Unciv MusicControls.addSimplePlayerControls: pause, resume, next track
                     HStack(spacing: 25) {
                         Button { music.pause(speedFactor: 0.5) } label: { Image(systemName: "pause.fill").foregroundStyle(Theme.gold) }
-                        Button { music.resume(speedFactor: 0.5) } label: { Image(systemName: "play.fill").foregroundStyle(Color.green) }
-                        Button { music.skip() } label: { Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(Color.purple) }
+                        Button { music.resume(speedFactor: 0.5) } label: { Image(systemName: "play.fill").foregroundStyle(Theme.good) }
+                        Button { music.skip() } label: { Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(Theme.gold) }
                     }.buttonStyle(ThemedButtonStyle(compact: true)).frame(maxWidth: .infinity)
                 }
             }
@@ -668,7 +670,7 @@ struct OptionsView: View {
     /// Unciv 4X's own (App Store Guideline 1.2): the players blocked from the chat, each with "Unblock"
     @ViewBuilder private var blockedPlayers: some View {
         let blocked = Moderation.blockedPlayers.sorted { $0.value.localizedCaseInsensitiveCompare($1.value) == .orderedAscending }
-        Text(L("Blocked players")).font(Theme.heading(15)).foregroundStyle(Theme.gold).padding(.top, 4)
+        Text(L("Blocked players")).font(Theme.heading(16)).foregroundStyle(Theme.gold).padding(.top, 4)
         if blocked.isEmpty { Text(L("No blocked players")).font(Theme.caption).foregroundStyle(Theme.creamDim) }
         ForEach(blocked, id: \.key) { entry in
             HStack {
@@ -683,7 +685,7 @@ struct OptionsView: View {
     @ViewBuilder private var hiddenMods: some View {
         let hidden = Moderation.hiddenMods.sorted { $0.value.localizedCaseInsensitiveCompare($1.value) == .orderedAscending }
         if !hidden.isEmpty {
-            Text(L("Hidden mods")).font(Theme.heading(15)).foregroundStyle(Theme.gold).padding(.top, 4)
+            Text(L("Hidden mods")).font(Theme.heading(16)).foregroundStyle(Theme.gold).padding(.top, 4)
             ForEach(hidden, id: \.key) { entry in
                 HStack {
                     Text(entry.key.hasPrefix("author:") ? L("All mods by [\(entry.value)]") : entry.value).font(Theme.body).foregroundStyle(Theme.cream).lineLimit(1)
@@ -776,7 +778,7 @@ struct OptionsView: View {
             if let e = serverError { Text(e).font(Theme.caption).foregroundStyle(Theme.danger).frame(maxWidth: .infinity) }
             HStack(spacing: 8) {
                 TextField(L("Server address"), text: $serverText).textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never).font(Theme.body)
-                    .foregroundStyle(serverValid == nil ? Color.primary : (serverValid! ? Color.green : Color.red))
+                    .foregroundStyle(serverValid == nil ? Color.primary : (serverValid! ? Theme.good : Theme.danger))
                     .onChange(of: serverText) { _, v in serverChanged(v) }
                 Button(L("Check connection")) { checkConnection() }.buttonStyle(ThemedButtonStyle(compact: true))
             }
@@ -922,9 +924,9 @@ struct OptionsView: View {
                 Text(L(KeyBindings.label(name))).font(Theme.body).foregroundStyle(Theme.cream)
                 Spacer()
                 HStack(spacing: 6) {
-                    Image(systemName: "keyboard").foregroundStyle(capturing ? Color.green : Theme.creamDim)
+                    Image(systemName: "keyboard").foregroundStyle(capturing ? Theme.good : Theme.creamDim)
                     Text(spec.key == "Esc" ? "ESC/Back" : spec.label).font(Theme.caption.bold())
-                        .foregroundStyle(conflict ? Color.red : (isDefault ? Color.gray : Theme.cream))
+                        .foregroundStyle(conflict ? Theme.danger : (isDefault ? Theme.creamDim : Theme.cream))
                         .frame(minWidth: 90)
                 }
                 .padding(.horizontal, 8).padding(.vertical, 5)

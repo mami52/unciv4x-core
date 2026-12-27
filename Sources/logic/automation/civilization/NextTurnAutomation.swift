@@ -127,15 +127,14 @@ extension GameState {
         if canProvide("Science") { value += Int(p.science) - 5 }
         if canProvide("Happiness") { if happiness(of: civId) < 10 { value += 10 - happiness(of: civId) }; value += Int(p.happiness) - 5 }
         if canProvide("Food") { value += 5; value += Int(p.food) - 5 }
-        if !cs.isAlive || cities(of: cityState).isEmpty || cities(of: civId).isEmpty { return value }
+        // 5.0.8: ForeignCivView.cities() - only the cities whose centre the viewer has explored
+        if !cs.isAlive || !cities(of: cityState).contains(where: { civ.explored.contains($0.coord) }) || cities(of: civId).isEmpty { return value }
         let ourInfluence = civ.metCivs.contains(cityState) ? Int(influence(of: civId, with: cityState)) : 0   // Unciv getInfluence (−60 at war)
         value += min(10, ourInfluence / 10)
         if ourInfluence < 30 { value -= 5 }
         if let a = ally(of: cityState), a != civId { value -= (Int(influence(of: a, with: cityState)) - 30) / 10 }
-        // Unciv counts the city-state's supply rows whose resource has no row at all on our side - membership,
-        // not amount, so a luxury we hold but have traded entirely away still counts as ours.
-        let ours = Set(detailedCivResources(civId).map { $0.resource })
-        value += detailedCivResources(cityState).filter { rs.resources[$0.resource]?.resourceType == "Luxury" && !ours.contains($0.resource) }.count
+        // Unciv 5.0.8 counts the luxuries of `civView.getTradeView(cityStateView).theirAvailableOffers()` that we lack - and
+        // TradeLogic.getAvailableOffers gives an empty list as soon as one side is a city-state, so it adds nothing
         if includeQuests { value += Int(investmentMultiplier(cityState, for: civId) * 10) - 10 }
         return value
     }
@@ -152,7 +151,7 @@ extension GameState {
     /// Unciv NextTurnAutomation.bullyCityStates, over the known city-states in the diplomacy map's order.
     private func bullyCityStates(_ civId: Int) {
         for cs in knownCivs(civId) where cs.isCityState {
-            if relationshipLevel(cs.id, civId) >= .friend { continue }
+            if !isRelationshipLevelLT(cs.id, civId, .friend) { continue }
             // Unciv bullyCityStates: only city-states we are at plain peace with (a protector's status is not Peace)
             if areAtWar(civId, cs.id) || civ(civId)?.protectedCityStates.contains(cs.id) == true { continue }
             if valueCityStateAlliance(civId, cs.id) > 0 { continue }
@@ -311,7 +310,11 @@ extension GameState {
         // before the rng is opened. isAI() is the player type, which autoplay leaves Human, so the player's units
         // stay unpromoted under autoplay as well.
         if civ(first.civId)?.isPlayer == true && UserSettings.automaticPromotions == "Off" { if GameState.evlogOn && promotionsAvailable(first) > 0 { hbr("S3.noAutoPromotion", first.civId) }; return }
-        var g = stateBasedRandom("NextTurnAutomation.automateUnits", unit: first)
+        // Unciv 5.0.4 (b99ea7744): `unitView.stateBasedRandom("NextTurnAutomation.automateUnits")` - the view's own seed
+        // (owner, unit name, position, movement, turn), where 5.0.1 opened `unit.cache.state.stateBasedRandom(...)`; the
+        // candidates are getPromotionTreeCandidates().filter { isAvailable } - the same promotions in the same order - and
+        // the weight each one's aiWeight, getWeightForAiDecision in the unit's state
+        var g = unitViewStateBasedRandom("NextTurnAutomation.automateUnits", unit: first)
         while let unit = unit(unitId), canBePromoted(unit), guardCount < 30 {   // Unciv `while (unit.promotions.canBePromoted())` - a free promotion needs no XP
             guardCount += 1
             let promotions = availablePromotions(for: unit)

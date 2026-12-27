@@ -113,12 +113,12 @@ struct AlertPopupView: View {
                 leader(c)
                 Text(L("Those lands were not yours to take. This has not gone unnoticed.")).font(Theme.body).multilineTextAlignment(.center)
             }
-        case .DemandToStopSettlingCitiesNear, .DemandToStopSpreadingReligion, .DemandToStopSpyingOnUs, .DemandToNotAttackUs, .SpyingOnUsDespiteOurPromise:
+        case .DemandToStopSettlingCitiesNear, .DemandToStopSpreadingReligion, .DemandToStopSpyingOnUs, .DemandToNotAttackUs:
             if let c = civ, let demand = Demand.forDemandAlert(alert.type) {
                 leader(c)
                 Text(L(demand.demandText)).font(Theme.body).multilineTextAlignment(.center)
             }
-        case .CitySettledNearOtherCivDespiteOurPromise, .ReligionSpreadDespiteOurPromise, .AttackedUsDespitePromise:
+        case .CitySettledNearOtherCivDespiteOurPromise, .ReligionSpreadDespiteOurPromise, .SpyingOnUsDespiteOurPromise, .AttackedUsDespitePromise:
             if let c = civ, let demand = Demand.forDemandAlert(alert.type) {
                 leader(c)
                 Text(L(demand.violationNoticedText)).font(Theme.body).multilineTextAlignment(.center)
@@ -156,7 +156,7 @@ struct AlertPopupView: View {
                 Text(L(c.nationDef?.defeated ?? "")).font(Theme.body).multilineTextAlignment(.center)
             }
         case .WonderBuilt:
-            Text(L(alert.value)).font(Theme.title(20)).foregroundStyle(Theme.gold)
+            Text(L(alert.value)).font(Theme.title(22)).foregroundStyle(Theme.gold)
             Divider2()
             ArtIcon(name: alert.value, folder: "BuildingIcons", fallback: "building.columns.fill", size: 72)
             // Unciv addWonderBuilt: the quote beside wonder.getShortDescription()
@@ -168,7 +168,7 @@ struct AlertPopupView: View {
             }
         case .TechResearched:
             // Unciv addTechResearched: the name, then the quote, the icon and tech.getDescription(viewingCiv)
-            Text(L(alert.value)).font(Theme.title(20)).foregroundStyle(Theme.gold)
+            Text(L(alert.value)).font(Theme.title(22)).foregroundStyle(Theme.gold)
             Divider2()
             HStack(alignment: .top, spacing: 12) {
                 if let q = s.rs.techs[alert.value]?.quote, !q.isEmpty { Text(L(q)).font(Theme.caption).foregroundStyle(Theme.creamDim) }
@@ -176,16 +176,15 @@ struct AlertPopupView: View {
                 if let t = s.rs.techs[alert.value] { InlineIcons.text(FontRulesetIcons.showing { ObjectDescriptions.techDescription(t, civId: s.playerId, s: s) }, size: 10).font(Theme.small).foregroundStyle(Theme.cream) }
             }
         case .GoldenAge:
-            Text(L("GOLDEN AGE")).font(Theme.title(20)).foregroundStyle(Theme.gold)
+            Text(L("GOLDEN AGE")).font(Theme.title(22)).foregroundStyle(Theme.gold)
             Divider2()
             Text(L("Your citizens have been happy with your rule for so long that the empire enters a Golden Age!")).font(Theme.body).multilineTextAlignment(.center)
         case .CityConquered:
             if let c = city {
                 Text(verbatim: L("What would you like to do with the city of [\(c.name)]?")).font(Theme.heading(16)).multilineTextAlignment(.center)
                 let mayNotAnnex = s.mayNotAnnexCities(s.playerId)   // Unciv CityConquered popup (One City Challenge)
-                // Unciv: foundingCivObject != null, `city.civ != foundingCivObject` ("can't liberate if the city actually
-                // belongs to those guys" - the city is still the loser's here) and the founder is not us
-                if c.originalOwner >= 0, let founder = s.civ(c.originalOwner), c.civId != founder.id, s.playerId != founder.id {
+                // Unciv 5.0.8: foundingCivObject != null and we are not at war with it
+                if c.originalOwner >= 0, let founder = s.civ(c.originalOwner), !s.player.isAtWar(with: founder.id) {
                     button(L("Liberate (city returns to [\(founder.nation)])"), key: .char("l")) { answer("Liberate") }
                     note(L("Liberating a city returns it to its original owner, giving you a massive relationship boost with them!"))
                     Divider2()
@@ -269,15 +268,13 @@ struct AlertPopupView: View {
             // Unciv AlertPopup.addEvent -> RenderEvent: the event's text and civilopediaText (no heading), then per matching
             // choice a button labelled with the choice's text, its keyShortcut, and under it the choice's civilopediaText and
             // its triggerable or Comment uniques not hidden from users. (No matching choice - nil - never opens: PopupAlert's
-            // alertShouldOpen drops it. An event without choices opens with its text alone; Unciv closes it by BACK,
-            // which iOS has not, so a Close button stands for that key.)
+            // alertShouldOpen drops it.)
             let parts = alert.value.split(separator: "|", maxSplits: 1).map(String.init)
             let unitId = parts.count > 1 ? Int(parts[1]) : nil
             if let e = s.rs.events.first(where: { $0.name == parts[0] }) {
                 if !e.text.isEmpty { InlineIcons.text(FontRulesetIcons.showing { L(e.text) }, size: 14).font(Theme.body).multilineTextAlignment(.center) }
                 ForEach(e.civilopediaText.filter { !$0.text.isEmpty }, id: \.text) { line in note(L(line.text)) }
                 let choices = s.matchingChoices(e, civId: s.playerId, unitId: unitId)
-                if choices.isEmpty { button(L("Close"), filled: true) { close() } }
                 ForEach(choices) { ch in
                     VStack(spacing: 3) {
                         let id = ch.name.isEmpty ? ch.text : ch.name   // what answerAlert matches the choice by
@@ -325,14 +322,14 @@ struct AlertPopupView: View {
         case .BorderConflict:
             if civ != nil { buttonRow { button(L("Sorry."), key: Self.confirm, esc: true) { close() }; button(L("Never!"), key: Self.cancel, esc: true) { close() } } } else { closeButton }
         case .TilesStolen, .WonderBuilt, .TechResearched, .GoldenAge: closeButton
-        case .DemandToStopSettlingCitiesNear, .DemandToStopSpreadingReligion, .DemandToStopSpyingOnUs, .DemandToNotAttackUs, .SpyingOnUsDespiteOurPromise:
+        case .DemandToStopSettlingCitiesNear, .DemandToStopSpreadingReligion, .DemandToStopSpyingOnUs, .DemandToNotAttackUs:
             if civ != nil, let demand = Demand.forDemandAlert(alert.type) {
                 buttonRow {
                     button(L(demand.acceptDemandText), filled: true, key: Self.confirm) { answer(demand.acceptDemandText) }
                     button(L(demand.refuseDemandText), destructive: demand == .DoNotAttackUs, key: Self.cancel) { answer(demand.refuseDemandText) }
                 }
             } else { closeButton }
-        case .CitySettledNearOtherCivDespiteOurPromise, .ReligionSpreadDespiteOurPromise, .AttackedUsDespitePromise, .AcceptingDemand:
+        case .CitySettledNearOtherCivDespiteOurPromise, .ReligionSpreadDespiteOurPromise, .SpyingOnUsDespiteOurPromise, .AttackedUsDespitePromise, .AcceptingDemand:
             // addDemandViolationNoticed: a text-only close button; addAcceptingDemand: "Very well." with Cancel
             button(L("Very well."), filled: true, key: alert.type == .AcceptingDemand ? Self.cancel : Self.space, esc: true) { close() }
         case .BulliedProtectedMinor, .AttackedProtectedMinor, .AttackedAllyMinor:
@@ -367,14 +364,19 @@ struct AlertPopupView: View {
         case .TradeRequest:
             // Unciv TradePopup: three buttons, each on its own row, with the fixed keys 'y', 'n' and 'e'
             if let offer = Int(alert.value).flatMap({ id in s.pendingOffers.first { $0.id == id } }), s.civ(offer.from) != nil {
-                button(L("Sounds good!"), filled: true, key: .char("y")) { answer("Sounds good!") }
-                button(L("Not this time."), key: .char("n")) { answer("Not this time.") }
+                // (two rows of two here: since 5.0.8 there are four, and stacked they hid the offer itself on a phone)
+                HStack(spacing: 8) {
+                    button(L("Sounds good!"), half: true, filled: true, key: .char("y")) { answer("Sounds good!") }
+                    button(L("Not this time."), half: true, key: .char("n")) { answer("Not this time.") }
+                }
                 // Unciv: close() drops the request without declining it, and the DiplomacyScreen opens on that trade
-                button(L("How about something else..."), key: .char("e")) { answer("How about something else...") }
+                HStack(spacing: 8) {
+                    button(L("How about something else..."), half: true, key: .char("e")) { answer("How about something else...") }
+                    button(L("Decide later"), half: true, key: Self.space, esc: true) { answer("Decide later") }   // 5.0.8: closes, the offer stays
+                }
             } else { closeButton }
         case .Event:
-            let name = alert.value.split(separator: "|", maxSplits: 1).map(String.init).first ?? ""
-            if !s.rs.events.contains(where: { $0.name == name }) { closeButton }
+            closeButton   // 5.0.8: always there, beside the choices
         }
     }
     /// AlertPopup.addCloseButton() - "Close", Space and ESC
@@ -416,9 +418,12 @@ struct AlertPopupView: View {
         guard triggerable || timed || u.pattern == "Comment []" else { return false }
         return uniqueIsPlayerFacing(u.text)
     }
-    private func button(_ title: String, filled: Bool = false, destructive: Bool = false, enabled: Bool = true, key: PopupKey? = nil, esc: Bool = false, _ act: @escaping () -> Void) -> some View {
+    private func button(_ title: String, half: Bool = false, filled: Bool = false, destructive: Bool = false, enabled: Bool = true, key: PopupKey? = nil, esc: Bool = false, _ act: @escaping () -> Void) -> some View {
         // a key activates the button with its Click (Popup.addButton / addCloseButton: onActivation + keyShortcuts), as a tap does
-        Button(action: act) { Text(title) }.buttonStyle(ThemedButtonStyle(filled: filled, destructive: destructive)).disabled(!enabled)
+        // `half`: one of two in a row - the same size of text on all of them, on two lines when a language needs them
+        Button(action: act) {
+            if half { Text(title).font(Theme.font(.m, weight: .semibold)).frame(minHeight: 36) } else { Text(title) }
+        }.buttonStyle(ThemedButtonStyle(filled: filled, destructive: destructive, multiline: half)).disabled(!enabled)
             .modifier(enabled ? PopupKeyShortcut(key: key, action: act) : PopupKeyShortcut(key: nil, action: act))
             // Popup.addCloseButton: `keyShortcuts.add(KeyCharAndCode.BACK)` - ESC, a second key on the same button
             .modifier(ActivationKey(key: esc && enabled ? .escape : nil, action: act))

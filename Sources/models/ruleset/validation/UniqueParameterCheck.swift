@@ -11,7 +11,7 @@ enum UniqueTargetType: String, CaseIterable {
     case triggerable = "Triggerable", unitTriggerable = "UnitTriggerable", global = "Global"
     case nation = "Nation", personality = "Personality", era = "Era", tech = "Tech", policy = "Policy"
     case founderBelief = "FounderBelief", followerBelief = "FollowerBelief"
-    case building = "Building", wonder = "Wonder"
+    case building = "Building", wonder = "Wonder", internationalProject = "InternationalProject"
     case unitAction = "UnitAction", unit = "Unit", unitType = "UnitType", promotion = "Promotion"
     case terrain = "Terrain", improvement = "Improvement", resource = "Resource", ruins = "Ruins"
     case globalUniques = "GlobalUniques", speed = "Speed", difficulty = "Difficulty", tutorial = "Tutorial"
@@ -25,7 +25,7 @@ enum UniqueTargetType: String, CaseIterable {
         switch self {
         case .unitTriggerable, .global, .followerBelief, .improvement: return .triggerable
         case .nation, .era, .tech, .policy, .founderBelief, .building, .resource, .globalUniques, .cityState: return .global
-        case .wonder: return .building
+        case .wonder, .internationalProject: return .building
         case .unitAction, .ruins, .eventChoice: return .unitTriggerable
         case .unit: return .unitAction
         case .unitType, .promotion: return .unit
@@ -352,7 +352,12 @@ final class UniqueParameterChecker {
         case .unitTypeFilter: return forFilter(p) { self.isKnownUnitType($0) }
         case .civFilter: return forFilter(p) { self.isKnownCiv($0) }
         case .nationFilter: return forFilter(p) { self.isKnownNation($0) }
-        case .cityFilter: return forFilter(p) { UniqueParameterChecker.cityFilterValues.contains($0) }
+        case .cityFilter:
+            // Unciv 5.0.8 CityFilter.isKnownValue: the "in [cityFilter] cities" wrapper, as City.matchesFilter strips it
+            if p.hasPrefix("in ["), p.hasSuffix("] cities"), !UniqueParameterChecker.cityFilterValues.contains(p) {
+                if MultiFilter.getAllSingleFilters(String(p.dropFirst(4).dropLast(8))).allSatisfy({ UniqueParameterChecker.cityFilterValues.contains($0) }) { return nil }
+            }
+            return forFilter(p) { UniqueParameterChecker.cityFilterValues.contains($0) }
         case .buildingFilter: return forFilter(p) { self.isKnownBuilding($0) }
         case .terrainFilter: return forFilter(p) { self.isKnownTerrain($0) }
         case .tileFilter: return forFilter(p) { self.isKnownTile($0) }

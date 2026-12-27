@@ -769,12 +769,14 @@ final class Ruleset {
         for d in difficulties.dropFirst() where estimate(d) > estimate(best) { best = d }
         return best
     }
-    /// Unciv GameInfo.setGlobalTransients (4.22.11): `ruleset.speeds[gameParameters.speed] ?: ruleset.speeds.values.maxByOrNull
-    /// { it.modifier }` - an unknown speed takes the slowest (the first of equals).
+    /// Unciv GameInfo.setGlobalTransients (5.0.4, 06a995e77): `ruleset.speeds[gameParameters.speed] ?: ... ruleset.speeds.values
+    /// .minBy { abs(it.modifier - 1f) }` - an unknown speed takes "the middle-of-the-pack speed, the one whose general
+    /// modifier is closest to 1" (the first of equals; it was the slowest, maxByOrNull { it.modifier }). An online game
+    /// never gets here: its load is refused (SaveManager.MissingSpeed).
     func speed(_ name: String) -> SpeedDef {
         if let s = speeds.first(where: { $0.name == name }) { return s }
         var best = speeds[0]
-        for s in speeds.dropFirst() where Float(s.modifier) > Float(best.modifier) { best = s }
+        for s in speeds.dropFirst() where abs(Float(s.modifier) - 1) < abs(Float(best.modifier) - 1) { best = s }
         return best
     }
     /// Unciv's tutorial texts (GameData/Tutorials.json - Unciv 4.22.1's jsons/Tutorials.json as strict JSON,

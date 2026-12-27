@@ -44,7 +44,7 @@ struct MainMenuView: View {
                     HStack {
                         // Unciv MainMenuScreen.getCivilopediaRuleset: the last game setup's ruleset (base and mods), else the default base
                         Button { openCivilopedia() } label: {
-                            Text("?").font(Theme.title(20)).foregroundStyle(Theme.gold).frame(width: 40, height: 40).background(Circle().fill(Theme.panelDark)).overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
+                            Text("?").font(Theme.title(22)).foregroundStyle(Theme.gold).frame(width: 40, height: 40).background(Circle().fill(Theme.panelDark)).overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
                         }
                         Spacer()
                     }

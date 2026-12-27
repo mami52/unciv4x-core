@@ -250,7 +250,7 @@ private struct UniqueBuilderTableView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(L("Errors:")).font(Theme.heading(13)).foregroundStyle(Theme.gold)
+                Text(L("Errors:")).font(Theme.heading(14)).foregroundStyle(Theme.gold)
                 if table.errors.isEmpty {
                     Text(L("No errors!")).font(Theme.caption).foregroundStyle(Theme.cream)
                 } else {
@@ -265,8 +265,8 @@ private struct UniqueBuilderTableView: View {
             .id(table.isMain ? "errors-main" : table.id.uuidString)
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.fill))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: Theme.R.control).fill(Theme.fill))
+        .overlay(RoundedRectangle(cornerRadius: Theme.R.control).stroke(Theme.hairline, lineWidth: 1))
     }
 
     private func paramTable(_ p: UniqueBuilderTable.Param) -> some View {

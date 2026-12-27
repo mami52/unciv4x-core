@@ -92,9 +92,8 @@ struct MinimapView: View {
                 var color: Color
                 if let n = owner, tile.isCityCenter { color = Color(uiColor: UIColor(rgb: n.innerColor ?? [0, 0, 0])) }
                 else if let n = owner { color = Color(uiColor: UIColor(rgb: n.outerColor)) }
-                else if let t = s.rs.terrains[tile.baseTerrain] {
-                    color = Color(red: (Double(t.rgb[0]) / 255 + 0.5) / 2, green: (Double(t.rgb[1]) / 255 + 0.5) / 2, blue: (Double(t.rgb[2]) / 255 + 0.5) / 2)
-                } else { color = .gray }
+                else if let t = s.rs.terrains[tile.baseTerrain] { color = MapPicture.color(t) }   // the painted ground's own
+                else { color = .gray }
                 let rect = CGRect(x: x, y: y, width: cell * 0.95, height: cell * 0.85)
                 ctx.fill(Path(rect), with: .color(color))
                 // Unciv MinimapTile.updateCityCircle: collected here, drawn after every tile, since Unciv
@@ -141,7 +140,7 @@ struct MinimapView: View {
         }
         .frame(width: width, height: height)
         .overlay { MinimapCameraFrame(viewport: controller.scene.viewport, map: map, originX: lay.originX, originY: lay.originY, cell: cell, latStep: lay.latStep) }
-        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.panelDark.opacity(0.9)))
+        .background(RoundedRectangle(cornerRadius: Theme.R.chip).fill(Theme.panelDark.opacity(0.9)))
         .contentShape(Rectangle())
         .onTapGesture { p in
             // Unciv MinimapHolder.getMaximizeToggleButton: a map this small is not touchable itself, the whole holder is
@@ -170,7 +169,7 @@ struct MinimapView: View {
         })
         // Unciv MinimapHolder.getWrappedMinimap puts a white frame 5 wide round the map; Unciv 4X's own (20 Oct): a thin
         // glass rim
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.R.row))
         .padding(3)
         .glassCard(radius: 11, opacity: 0.55)
         // Unciv MinimapHolder.rebuild stacks the corner handle and the maximize toggle over that outer wrapper, not over the

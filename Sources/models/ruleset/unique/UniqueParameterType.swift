@@ -8,7 +8,9 @@ extension GameState {
     /// Unciv City.matchesSingleFilter: the cityFilter vocabulary, evaluated for `viewer` (the civ whose unique is being applied).
     func cityMatchesFilter(_ scope: String, city: City, viewer: Int) -> Bool {
         // Unciv MultiFilter: `non-[X]` is the negation, and `{a} {b}` requires every part to match.
-        MultiFilter.multiFilter(scope) { self.cityMatchesSingleFilter($0, city: city, viewer: viewer) }
+        // Unciv 5.0.8 City.matchesFilter: the "in [cityFilter] cities" wrapper is stripped and its inner filter asked
+        if scope.hasPrefix("in ["), scope.hasSuffix("] cities") { return cityMatchesFilter(String(scope.dropFirst(4).dropLast(8)), city: city, viewer: viewer) }
+        return MultiFilter.multiFilter(scope) { self.cityMatchesSingleFilter($0, city: city, viewer: viewer) }
     }
 
     func cityMatchesSingleFilter(_ scope: String, city: City, viewer: Int) -> Bool {

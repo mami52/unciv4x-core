@@ -525,18 +525,23 @@ extension GameState {
         for name in [t.baseTerrain] + (t.naturalWonder.map { [$0] } ?? []) + t.features { for u in rs.terrains[name]?.uniqueObjects ?? [] where u.pattern == "Units ending their turn on this terrain take [] damage" { dmg += u.int(0) } }
         return dmg
     }
-    /// Unciv MapUnit.getHealAmountForCurrentTile
+    /// Unciv MapUnit.getHealAmountForCurrentTile: `healingAmountForTile(getTile(), noTerrainDamage = true)` (5.0.4,
+    /// 0a35b670b - its own embarked / full health / "Can only heal by pillaging" tests moved into healingAmountForTile)
     func healAmountForCurrentTile(_ unit: Unit) -> Int {
-        if isEmbarked(unit) || unit.health >= 100 { return 0 }
-        if (unit.promotionUniques + civUniques(unit.civId)).contains(where: { $0.pattern == "Can only heal by pillaging" }) { return 0 }
-        return rankTileForHealing(unit, unit.coord, noTerrainDamage: true)
+        rankTileForHealing(unit, unit.coord, noTerrainDamage: true)
     }
-    /// Unciv MapUnit.rankTileForHealing
+    /// Unciv MapUnit.healingAmountForTile (rankTileForHealing before 4.22). 5.0.4 (0a35b670b, "unify getHealAmountForTile and
+    /// healingAmountForTile"): 0 for a unit that would be embarked on the tile (isEmbarkedAt), one at full health and one
+    /// that heals only by pillaging - so the automation's tile ranking reads them too - and the adjacent healers are the
+    /// ranked tile's neighbours, not the unit's own.
     func rankTileForHealing(_ unit: Unit, _ c: HexCoord, noTerrainDamage: Bool = false) -> Int {
         guard let t = map[c] else { return 0 }
-        let friendly = isFriendlyTerritory(c, for: unit.civId)
         let uniques = unit.promotionUniques + civUniques(unit.civId)
         let canMoveOnWater = unit.promotionUniques.contains { $0.pattern == "May travel on Water tiles without embarking" }
+        if unit.def.isLand && !canMoveOnWater && t.isWater { return 0 }   // isEmbarkedAt(tile): embarked units can't heal
+        if unit.health >= 100 { return 0 }                                  // no need to heal at max health
+        if uniques.contains(where: { $0.pattern == "Can only heal by pillaging" }) { return 0 }
+        let friendly = isFriendlyTerritory(c, for: unit.civId)
         let transported = unit.isTransported   // Unciv MapUnit.isTransported
         var healing: Int
         if t.isCityCenter { healing = 25 }
@@ -556,8 +561,9 @@ extension GameState {
             let isAlly = owner == unit.civId || (civ(owner)?.isCityState == true && ally(of: owner) == unit.civId) || (civ(unit.civId)?.isCityState == true && ally(of: unit.civId) == owner)
             for u in cityUniques(healingCity) where u.pattern == "[] Units adjacent to this city heal [] HP per turn when healing" && unitMatches(unit, u.param(0)) && isAlly { healing += u.int(1) }
         }
-        // The best "All adjacent units heal [] HP when healing" of our units next to the unit's current tile
-        let adjacent = map.neighbors(of: unit.coord).flatMap { units(at: $0) }.filter { $0.civId == unit.civId }
+        // The best "All adjacent units heal [] HP when healing" of our units next to the tile (5.0.4: `tile.neighbors`; it
+        // was the unit's current tile's)
+        let adjacent = map.neighbors(of: c).flatMap { units(at: $0) }.filter { $0.civId == unit.civId }
             .map { a in a.promotionUniques.filter { $0.pattern == "All adjacent units heal [] HP when healing" }.reduce(0) { $0 + $1.int(0) } }
         if let best = adjacent.max() { healing += best }
         if noTerrainDamage { return healing }

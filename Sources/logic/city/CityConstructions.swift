@@ -27,6 +27,7 @@ extension GameState {
             return Int(productionCost)
         case .building(let n):
             guard let b = rs.buildings[n] else { return 40 }
+            if b.isInternationalProject { return internationalProjectCost(n) }   // Unciv 5.0.7: the project's own cost, no modifiers
             var productionCost = Float(rs.cost(of: b))
             for u in b.uniqueObjects where u.pattern == "Cost increases by [] when built" && conditionalsHold(u, stateForConditionals) { productionCost += Float(built(n) * u.int(0)) }
             for u in b.uniqueObjects where u.pattern == "Cost increases by [] per owned city" && conditionalsHold(u, stateForConditionals) { productionCost += Float(citiesSize * u.int(0)) }
@@ -47,7 +48,7 @@ extension GameState {
     func turnsToComplete(_ city: City) -> Int? {
         // Unciv CityConstructions.turnsToConstruction
         guard let p = city.currentProduction else { return nil }
-        let workLeft = Double(productionCost(p, for: city.civId)) - city.productionStored
+        let workLeft = Double(productionCost(p, for: city.civId)) - Double(workDone(p, in: city))
         if workLeft <= 0 { return 0 }
         if workLeft <= Double(city.productionOverflow) { return 1 }
         let production = currentCityStats(city.id).total.production.rounded()
@@ -57,14 +58,15 @@ extension GameState {
 
     /// Unciv CityConstructions.workDone: the production banked against a construction that is not the current one.
     func workDone(_ p: Production, in city: City) -> Int {
-        city.currentProduction == p ? Int(city.productionStored) : (city.inProgressConstructions[p.name] ?? 0)
+        if let project = internationalProject(p.name), !p.isUnit { return project.totalContributions }   // Unciv 5.0.7: contributed to by all cities
+        return city.currentProduction == p ? Int(city.productionStored) : (city.inProgressConstructions[p.name] ?? 0)
     }
 
     /// Unciv CityConstructions.turnsToConstruction: remaining work with stored progress counted, overflow first, then the city's
     /// production as if this were its current construction
     func turnsToConstruction(_ p: Production, in city: City, useStored: Bool = true) -> Int? {
         let umT = UIMeasure.start(); defer { UIMeasure.stop("turnsToConstruction", umT) }
-        let done = !useStored ? 0 : (city.currentProduction == p ? city.productionStored : Double(city.inProgressConstructions[p.name] ?? 0))
+        let done = !useStored ? 0 : Double(workDone(p, in: city))
         let workLeft = Double(productionCost(p, for: city.civId)) - done
         if workLeft <= 0 { return 0 }
         if workLeft <= Double(city.productionOverflow) { return 1 }
@@ -805,6 +807,7 @@ extension GameState {
     /// city between two builds lost its hammers (deity t=54, Orleans 24 where Unciv had 44).
     func addProductionPoints(cityIndex ci: Int, _ amount: Int) {
         guard let cur = cities[ci].currentProduction else { cities[ci].productionOverflow += amount; return }
+        if contributeToInternationalProject(cur, amount, civId: cities[ci].civId) { return }
         // `if (!inProgressConstructions.containsKey(name)) inProgressConstructions[name] = 0`: the entry exists from here on,
         // even when nothing is added (workDoneOn marks the current construction's entry)
         if !cities[ci].inProgressOrder.contains(cur.name) { cities[ci].inProgressOrder.append(cur.name) }
@@ -895,14 +898,11 @@ extension GameState {
             let pairs = groups.flatMap { g in g.unitNames.filter { !unitNamesTaken.contains($0) }.map { ($0, g) } }
             if !pairs.isEmpty {
                 let free = pairs.map(\.0)   // Unciv: only names not yet used
-                // Unciv OneTimeUnitGetsName (UniqueTriggerActivation.kt:1422-1458): the free names `.shuffled().firstOrNull()`
-                // - an unseeded shuffle, so two Unciv runs of one save name their great people apart. The measurement copy
-                // seeds it as AirInterception's sweep and BattleUnitCapture's prize ships are seeded,
-                // `Random((turns * unit.getTile().position.toVector2().hashCode()).toLong())` on the tile the unit was just
-                // placed on (tools/unciv_measure.patch), and ours draws that same shuffle (Kotlin MutableList.shuffle,
-                // Fisher-Yates from the end) instead of the game's own rng. `if (pair == null) return null` - a group with
-                // no free name left gives no name and takes none.
-                var nameRandom = SeededRandom(kotlinSeedLong: Int64(Int32(truncatingIfNeeded: uncivTurns) &* uncivPositionVector2Hash(unit.coord)))
+                // Unciv 5.0.6 (7435c072a): the free names `.shuffled(rng).firstOrNull()` (Kotlin MutableList.shuffle, Fisher-Yates
+                // from the end) with getTriggerFunction's own rng, `GameContext(civInfo, city, unit, tile).stateBasedRandom(
+                // "UniqueTriggerActivation.getTriggerFunction", unique.text.hashCode())`; 5.0.5's shuffle was unseeded. `if
+                // (pair == null) return null` - a group with no free name left gives no name and takes none.
+                var nameRandom = stateBasedRandom("UniqueTriggerActivation.getTriggerFunction", state, seed: javaStringHash(u.text))
                 let order = nameRandom.shuffled(Array(free.indices))
                 if let k = order.first {
                     unit.customName = pairs[k].0; unitNamesTaken.append(pairs[k].0)   // an ArrayList: the order taken

@@ -282,7 +282,7 @@ struct SaveGameScreen: View {
                         Button(L("Copy to clipboard")) { toast = SaveManager.copyToClipboard(controller.state) ? L("Current game copied to clipboard!") : L("Could not save game to clipboard!") }.buttonStyle(ThemedButtonStyle(compact: true))
                         Button(L(savingToCustom ? "Saving..." : "Save to custom location")) { saveToCustomLocation() }.buttonStyle(ThemedButtonStyle(compact: true)).disabled(savingToCustom)
                     }
-                    if let e = error { Text(e).font(Theme.caption).foregroundStyle(Color.red) }
+                    if let e = error { Text(e).font(Theme.caption).foregroundStyle(Theme.danger) }
                     Button(L("Delete save")) { confirmDelete = true }.buttonStyle(ThemedButtonStyle(destructive: true, compact: true)).disabled(selected == nil)
                     Button { showAutosaves.toggle(); UserSettings.showAutosaves = showAutosaves; reload() } label: {
                         HStack(spacing: 6) { Image(systemName: showAutosaves ? "checkmark.square.fill" : "square").foregroundStyle(Theme.gold); Text(L("Show autosaves")).font(Theme.body) }

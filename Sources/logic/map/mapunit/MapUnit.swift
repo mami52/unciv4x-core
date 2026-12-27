@@ -239,7 +239,7 @@ extension GameState {
     func canPillage(_ unit: Unit, at coord: HexCoord? = nil) -> Bool {
         // Unciv UnitActionsPillage.canPillage opens with `if (unit.isTransported) return false` - a carried aircraft
         // or missile is shown the Pillage button, disabled
-        guard !unit.isTransported, unit.isMilitary, unit.movementLeft > 0, map[unit.coord]?.improvementToPillage != nil, let t = map[coord ?? unit.coord], let imp = t.improvementToPillage else { return false }
+        guard !unit.isTransported, unit.isMilitary, unit.movementLeft > 0, let t = map[coord ?? unit.coord], let imp = t.improvementToPillage else { return false }   // 5.0.4: getPillageAction asks `tile.getImprovementToPillageName()`, no longer the unit's own tile's
         if imp == Names.barbarianCamp || imp == Names.ancientRuins { return false }
         if unit.promotionUniques.contains(where: { $0.pattern == "Unable to pillage tiles" }) || unit.def.uniques.contains("Unable to pillage tiles") { return false }
         if t.ownerCivId == unit.civId { return false }
@@ -250,17 +250,19 @@ extension GameState {
     /// Unciv UnitActionsPillage: the improvement goes first, then the road; naval improvements are destroyed instead; looting, healing (improvements only),
     /// one movement point unless "No movement cost to pillage", "Destroyed when pillaged".
     /// Unciv getPillageAction(unit, tile) pillages [tile] - a tile the unit passed through on its way to an attack, too
-    /// (Battle.movePreparingAttack) - but names the improvement, and decides whether it heals, from the tile the unit stands on.
+    /// (Battle.movePreparingAttack). 5.0.4 (9ece3ebd9, "make all unit actions respect the tile input"): the improvement's
+    /// name, whether it heals and the loot's seed are that tile's too - 5.0.1 read them from the tile the unit stood on.
     func pillage(unitId: Int, tile target: HexCoord? = nil) {
-        guard let i = unitIndex(unitId), canPillage(units[i], at: target), let here = map[units[i].coord], let pillaged = here.improvementToPillage,
+        guard let i = unitIndex(unitId), canPillage(units[i], at: target),
               let t = map[target ?? units[i].coord], let lootImp = t.improvementToPillage else { return }
+        let pillaged = lootImp
         if ProcEnv["GOLDX"] != nil { let p = uncivPosition(units[i].coord); print("PILLE t=\(turn) \(civ(units[i].civId)?.nation ?? "?")/\(units[i].name)@\(p.x),\(p.y) hp=\(units[i].health) mp=\(units[i].movementLeft) imp=\(pillaged)") }
         let unit = units[i]
-        let pillagingImprovement = here.canPillageImprovement
+        let pillagingImprovement = t.canPillageImprovement
         if let owner = t.ownerCivId { notify(owner, "An enemy [\(unit.name)] has pillaged our [\(pillaged)]", category: .War, icons: [pillaged, "War", unit.name], coord: t.coord) }
         // pillageLooting
         // Unciv UnitActionsPillage.kt:89: `Random(gameInfo.turns * tile.position.hashCode().toLong())` - one generator for the whole pillage pass.
-        var pillageRng = SeededRandom(kotlinSeedLong: Int64(uncivTurns) &* Int64(uncivPositionHash(units[i].coord)))
+        var pillageRng = SeededRandom(kotlinSeedLong: Int64(uncivTurns) &* Int64(uncivPositionHash(t.coord)))
         // Unciv pillageLooting: only the improvement's own "Pillaging this improvement yields [approximately] [stats]"
         // pay anything (a road pays nothing); "approximately X" is two draws of 0..X, the Stat order of the unique;
         // speed and game progress only when the unique carries those modifiers; then the pillager's percentages.
@@ -558,7 +560,13 @@ extension GameState {
         let canHurryBuilding = unitHasUnique(unit, "Can speed up construction of a building")
         let canHurryWonder = unitHasUnique(unit, "Can speed up the construction of a wonder")   // Unciv UniqueType.HurryWonder
         if unit.movementLeft > 0, canHurryBuilding || canHurryWonder, city(at: unit.coord)?.civId == unit.civId, case .building(let b)? = city(at: unit.coord)?.currentProduction,
-           rs.buildings[b]?.uniques.contains("Cannot be hurried") != true, canHurryBuilding || rs.buildings[b]?.isWonder == true { out.append(("Hurry production", .hurryProduction)) }
+           rs.buildings[b]?.uniques.contains("Cannot be hurried") != true,
+           // Unciv getHurryBuildingAction: `if (productionPointsToAdd <= 0) return null` - with one production point (or
+           // none) left to do there is no HurryBuilding action at all, so SpecificUnitAutomation.speedupWonderConstruction's
+           // `tryInvokeUnitAction(HurryBuilding) || tryInvokeUnitAction(HurryWonder)` is false and the engineer goes on
+           // to place its improvement. Ours listed it and consumed the unit for 0 production (innersea t=94, the Aztec
+           // engineer in Tenochtitlan one point short of its University). HurryWonder has no such check.
+           (canHurryBuilding && city(at: unit.coord).map { hurryProductionPoints(for: $0) > 0 } == true) || (canHurryWonder && rs.buildings[b]?.isWonder == true) { out.append(("Hurry production", .hurryProduction)) }
         if unit.movementLeft > 0, unitHasUnique(unit, GameState.tradeMissionUnique), let t = map[unit.coord], let owner = t.ownerCivId, owner != unit.civId, civ(owner)?.isCityState == true, !areAtWar(unit.civId, owner) { out.append(("Trade mission", .tradeMission)) }   // Unciv: the tile's owning city is a city-state
         if unit.movementLeft > 0, let gu = goldenAgeActionUnique(unit), canActivateActionSideEffects(unit, gu) { out.append(("Start Golden Age", .goldenAge)) }
         return out
@@ -588,7 +596,7 @@ extension GameState {
         guard let p = c.currentProduction else { return 0 }
         let amount = Double(300 + 30 * c.population) * speed.productionCostModifier
         if uncapped { return max(0, Int(amount)) }
-        let remaining = Double(productionCost(p, for: c.civId)) - c.productionStored
+        let remaining = Double(productionCost(p, for: c.civId)) - Double(workDone(p, in: c))
         return max(0, Int(min(amount, remaining - 1)))
     }
 
@@ -655,11 +663,15 @@ extension GameState {
             // In Float, as there: `(350 + 50 * eraNumber) * speed.goldCostModifier`, then `goldEarned *= params[0].toPercent()`
             // for each `unit.getMatchingUniques(PercentGoldFromTradeMissions, checkCivInfoUniques = true)` - the unit's and
             // the civ's, conditionals held in the unit's state (ours took them all, conditionals ignored) - and `.toInt()`.
-            // The influence is the action's own unique's: the first of `unit.getMatchingUniques(CanTradeWith...)`.
+            // The influence is the action's own unique's: 5.0.4 (070dee5b4) `unit.getMatchingUniques(CanTradeWith...).maxByOrNull
+            // { it.params[0].toFloat() }` - "enabled-ness doesn't depend on the unique, so the one giving the most influence
+            // is the best", the first of equals (5.0.1: one action per unique, the first one's invoked).
             var goldF = Float(350 + 50 * eraNumber) * Float(speed.goldCostModifier)
             for gu in unitMatchingUniques(unit, "[]% Gold from Great Merchant trade missions", checkCivInfoUniques: true) { goldF *= (100 + Float(gu.double(0))) / 100 }
             let gold = Double(Int(goldF))
-            guard let influence = unitMatchingUniques(unit, GameState.tradeMissionUnique).first?.double(0) else { return }
+            var bestInfluence: Double? = nil
+            for tu in unitMatchingUniques(unit, GameState.tradeMissionUnique) where bestInfluence == nil || Float(tu.double(0)) > Float(bestInfluence!) { bestInfluence = tu.double(0) }
+            guard let influence = bestInfluence else { return }
             civs[ci].gold += gold; goldTrace(unit.civId, gold)
             if let oi = civIndex(owner), civs[oi].isCityState { addInfluence(cityState: civs[oi].id, major: unit.civId, influence) }
             // Unciv: `[${goldEarnedInt.tr()}] gold and [${influenceEarned.tr()}] influence` - both through Number.tr(), so a
@@ -1063,10 +1075,7 @@ extension GameState {
         updateExploration(for: recipient)   // recipient.cache.updateViewableTiles() (MapUnit.kt:974)
     }
     func addInfluence(_ cityState: Int, from major: Int, _ amount: Double) {
-        guard let ci = civIndex(cityState) else { return }
-        // Unciv setInfluence clamps only the lower bound, so a gift can carry influence past 150.
-        civs[ci].influence[major, default: 0] = max(-60, (civs[ci].influence[major] ?? 0) + amount)
-        updateAllyCivForCityState(cityState)
+        addInfluence(cityState: cityState, major: major, amount)
     }
 }
 

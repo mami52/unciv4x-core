@@ -39,11 +39,16 @@ extension GameState {
     /// Unciv BeliefType order (None skipped)
     var beliefTypeOrder: [String] { ["Pantheon", "Founder", "Follower", "Enhancer", "Any"] }
 
-    /// Unciv ReligionManager.numberOfBeliefsAvailable: ruleset beliefs of the type minus the distinct ones already held by a pantheon or religion
-    func numberOfBeliefsAvailable(_ type: String) -> Int {
-        let total = type == "Any" ? rs.beliefs.count : rs.beliefs.values.filter { $0.type == type }.count
-        let held = Set(civs.flatMap { ($0.pantheonBelief.map { [$0] } ?? []) + $0.religionBeliefs }).filter { type == "Any" || rs.beliefs[$0]?.type == type }
-        return total - held.count
+    /// Unciv ReligionManager.numberOfBeliefsAvailable (a civ's manager): the ruleset's beliefs of the type no pantheon or
+    /// religion holds yet and this civ may pick. Unciv 5.0.5 (b9666d810, "Count only beliefs passing OnlyAvailable and
+    /// Unavailable conditionals"): `getReligionWithBelief(belief) == null && belief.getMatchingUniques(OnlyAvailable,
+    /// IgnoreConditionals).all { it.conditionalsApply(civInfo.state) } && belief.getMatchingUniques(Unavailable,
+    /// civInfo.state).none()` - it was the type's count minus the held ones, whoever asked. The base rulesets' beliefs
+    /// carry neither unique, so the number changes in mods only.
+    func numberOfBeliefsAvailable(_ type: String, civId: Int) -> Int {
+        guard let civ = civ(civId) else { return 0 }
+        let held = Set(civs.flatMap { ($0.pantheonBelief.map { [$0] } ?? []) + $0.religionBeliefs })
+        return rs.beliefs.values.filter { (type == "Any" || $0.type == type) && !held.contains($0.name) && beliefIsAllowed(civ, $0) }.count
     }
 
     /// Unciv ReligionManager.canFoundOrExpandPantheon
@@ -52,7 +57,7 @@ extension GameState {
         // named - our pendingReligion "founding" with no religionName) counts as above Pantheon too, so the AI's
         // choosePantheon never buys a pantheon in the turn its prophet founds (it did with enough faith: twocont_wrap t=90)
         guard religionEnabled, civ.religionName == nil, civ.pendingReligion == nil, civ.isMajor else { return false }
-        if numberOfBeliefsAvailable("Pantheon") == 0 { return false }
+        if numberOfBeliefsAvailable("Pantheon", civId: civ.id) == 0 { return false }
         if civs.contains(where: { $0.religionName != nil && $0.religionEnhanced }) && civs.filter({ $0.pantheonBelief != nil || $0.religionName != nil || $0.pendingReligion != nil }).count >= maxReligions { return false }
         return (civ.pantheonBelief == nil && civ.faithStored >= pantheonCost(civ.id)) || (civ.freeBeliefsByType["Pantheon"] ?? 0) > 0
     }
@@ -67,16 +72,12 @@ extension GameState {
     func usingFreeBeliefs(_ civ: Civilization) -> Bool { civ.pendingReligion == nil && ((civ.pantheonBelief == nil && civ.religionName == nil && civ.faithStored < pantheonCost(civ.id)) || civ.pantheonBelief != nil || civ.religionName != nil) }
 
     /// Unciv ReligionManager.getBeliefsToChooseAtProphetUse
-    /// `shouldChoosePantheon` false is the AI's founding: Unciv's ReligionAutomation.foundReligion calls
-    /// ReligionManager.foundReligion(name) - which clears shouldChoosePantheonBelief - BEFORE it counts the beliefs,
-    /// so an AI founding without a pantheon never gets one (fresh turn 83: France's Christianity has no pantheon
-    /// belief there, and Monument to the Gods gave Paris +15% on Circus Maximus here).
-    func beliefsToChoose(civId: Int, enhancing: Bool, shouldChoosePantheon: Bool = true) -> [String: Int] {
+    func beliefsToChoose(civId: Int, enhancing: Bool) -> [String: Int] {
         guard let civ = civ(civId) else { return [:] }
         let action = enhancing ? "enhancing" : "founding"
         var toChoose: [String: Int] = [:]
         var available: [String: Int] = [:]
-        for t in beliefTypeOrder { available[t] = numberOfBeliefsAvailable(t) }
+        for t in beliefTypeOrder { available[t] = numberOfBeliefsAvailable(t, civId: civId) }
         func chooseBeliefToAdd(_ type: String, _ number: Int) {
             let numberToAdd = min(number, available[type] ?? 0)
             toChoose[type, default: 0] += numberToAdd
@@ -86,7 +87,7 @@ extension GameState {
         if enhancing { chooseBeliefToAdd("Enhancer", 1) }
         else {
             chooseBeliefToAdd("Founder", 1)
-            if (civ.shouldChoosePantheonBelief ?? (civ.pantheonBelief == nil)) && shouldChoosePantheon { chooseBeliefToAdd("Pantheon", 1) }
+            if (civ.shouldChoosePantheonBelief ?? (civ.pantheonBelief == nil)) { chooseBeliefToAdd("Pantheon", 1) }
         }
         chooseBeliefToAdd("Follower", 1)
         for u in civUniques(civId) where u.pattern == "May choose [] additional [] beliefs when [] a religion" && u.param(2) == action { chooseBeliefToAdd(u.param(1), u.int(0)) }
@@ -159,10 +160,10 @@ extension GameState {
     }
 
     /// Unciv ReligionManager.mayEnhanceReligionAtAll
-    func mayEnhanceReligion(_ civ: Civilization) -> Bool { religionEnabled && civ.religionName != nil && !civ.religionEnhanced && civ.pendingReligion == nil && civ.isMajor && numberOfBeliefsAvailable("Follower") > 0 && numberOfBeliefsAvailable("Enhancer") > 0 }
+    func mayEnhanceReligion(_ civ: Civilization) -> Bool { religionEnabled && civ.religionName != nil && !civ.religionEnhanced && civ.pendingReligion == nil && civ.isMajor && numberOfBeliefsAvailable("Follower", civId: civ.id) > 0 && numberOfBeliefsAvailable("Enhancer", civId: civ.id) > 0 }
 
     /// Unciv ReligionManager.remainingFoundableReligions
-    func remainingFoundableReligions() -> Int { min(maxReligions - foundedReligionsCount, min(numberOfBeliefsAvailable("Follower"), numberOfBeliefsAvailable("Founder"))) }
+    func remainingFoundableReligions(_ civId: Int) -> Int { min(maxReligions - foundedReligionsCount, min(numberOfBeliefsAvailable("Follower", civId: civId), numberOfBeliefsAvailable("Founder", civId: civId))) }
 
     /// Unciv PantheonPickerScreen.beliefIsAllowed: every "Only available" condition holds and no applicable "Unavailable"
     func beliefIsAllowed(_ civ: Civilization, _ b: BeliefDef) -> Bool {
@@ -190,11 +191,13 @@ extension GameState {
         if civ.religionName != nil { return civ.religionEnhanced ? "Enhanced religion" : "Religion" }
         return civ.pantheonBelief != nil ? "Pantheon" : "None"
     }
-    /// Unciv ReligionManager.canGenerateProphet(ignoreFaithAmount = true)
+    /// Unciv ReligionManager.canGenerateProphet(ignoreFaithAmount = true). 5.0.4 (dba0b8acb): "no pantheon needed, as in
+    /// Civ V: a civ without a religion only needs one still to found, and picks its pantheon belief when founding" - the
+    /// `religion == null || religionState == None` refusal is gone and `religionState < ReligionState.Religion` (None,
+    /// Pantheon, FoundingReligion: no religion of our own yet) needs a religion left to found.
     func canGenerateProphetIgnoringFaith(_ civ: Civilization) -> Bool {
-        guard religionEnabled, civ.pantheonBelief != nil || civ.religionName != nil || civ.pendingReligion != nil,
-              greatProphetEquivalent(civ.id) != nil, civ.isMajor, !eraForbidsProphets(civ.id) else { return false }
-        if civ.religionName == nil && civ.pendingReligion == nil && remainingFoundableReligions() == 0 { return false }
+        guard religionEnabled, greatProphetEquivalent(civ.id) != nil, civ.isMajor, !eraForbidsProphets(civ.id) else { return false }
+        if civ.religionName == nil && remainingFoundableReligions(civ.id) == 0 { return false }
         return true
     }
     /// Unciv Civilization.shouldHideCivCount
@@ -218,7 +221,7 @@ extension GameState {
     }
 
     /// Unciv ReligionManager.mayFoundReligionAtAll
-    func canFoundReligion(_ civ: Civilization) -> Bool { religionEnabled && civ.religionName == nil && civ.isMajor && remainingFoundableReligions() > 0 }
+    func canFoundReligion(_ civ: Civilization) -> Bool { religionEnabled && civ.religionName == nil && civ.isMajor && remainingFoundableReligions(civ.id) > 0 }
 
     var availableReligionNames: [String] { rs.religionNames.filter { !foundedReligions.contains($0) } }
 
@@ -431,9 +434,9 @@ extension GameState {
     }
 
     /// Unciv ReligionManager.remainingFoundableReligionsBreakdown: the caps that limit how many religions may still be founded.
-    func remainingFoundableReligionsBreakdown() -> [(String, Int)] {
+    func remainingFoundableReligionsBreakdown(_ civId: Int) -> [(String, Int)] {
         let founded = foundedReligionsCount
-        func available(_ type: String) -> Int { rs.beliefs.values.filter { $0.type == type }.count - Set(civs.flatMap { $0.religionBeliefs }.filter { rs.beliefs[$0]?.type == type }).count }
+        func available(_ type: String) -> Int { numberOfBeliefsAvailable(type, civId: civId) }
         return [("Available religion symbols", rs.religionNames.count),
                 ("Number of civilizations * [\(rs.constants.religionLimitMultiplier)] + [\(rs.constants.religionLimitBase)]", rs.constants.religionLimitBase + Int(Double(majorCivs.count) * rs.constants.religionLimitMultiplier)),
                 ("Religions already founded", founded),
@@ -469,8 +472,9 @@ extension GameState {
     func generateProphet(for civId: Int) {
         guard religionEnabled, let ci = civIndex(civId), civs[ci].isMajor else { return }
         // Prophet generation once a religion can be founded or enhanced/spread.
-        // Unciv canGenerateProphet: a pantheon or religion exists, and a pantheon-only civ still has a religion left to found
-        if (civs[ci].pantheonBelief != nil || civs[ci].religionName != nil) && !(civs[ci].religionName == nil && remainingFoundableReligions() == 0) && !eraForbidsProphets(civId) {
+        // Unciv canGenerateProphet (5.0.4, dba0b8acb: "Great Prophets can be earned without a pantheon, as in Civ V"): a civ
+        // with no religion of its own yet (`religionState < Religion`) still has one left to found - no pantheon asked
+        if !(civs[ci].religionName == nil && remainingFoundableReligions(civId) == 0) && !eraForbidsProphets(civId) {
             let cost = prophetCost(civs[ci])
             if civs[ci].faithStored >= cost {
                 let chance = Double(Float(5 + civs[ci].faithStored - cost) / Float(100))   // Unciv (5f + storedFaith - prophetCost) / 100f
@@ -491,7 +495,7 @@ extension GameState {
                         // on it - placedUnitIndex); the faith is spent all the same
                         addConstructionBonuses(HeldUnit(id: unit.id, gen: 0), city: c)   // Unciv: the birth city's bonuses apply
                         if let ui = placedUnitIndex(unit) {
-                            units[ui].religion = civs[ci].religionName ?? civs[ci].pantheonBelief   // Unciv generateProphet: prophet.religion = religion!!.name, overriding addUnit's birth-city majority
+                            units[ui].religion = civs[ci].religionName ?? civs[ci].pantheonBelief   // Unciv generateProphet: `prophet.religion = religion?.name` (5.0.4: null without a pantheon), overriding addUnit's birth-city majority
                             units[ui].charges = seer.spreadCharges + units[ui].promotions.reduce(0) { $0 + extraSpreadTimes(promotion: $1) }   // Unciv getMaxUsages of the equivalent unit itself: plus Devout's extra time
                         }
                         // No second name: Unciv generateProphet (ReligionManager.kt:201-221) keeps the one addUnit's

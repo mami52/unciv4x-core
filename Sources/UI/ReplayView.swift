@@ -81,7 +81,7 @@ struct ReplayMapView: View {
                     var color: Color
                     if isCenter && !tile.isWater, let n = owner?.nationDef, let inner = n.innerColor { color = Color(uiColor: UIColor(rgb: inner)) }
                     else if let n = owner?.nationDef, !tile.isWater { color = Color(uiColor: UIColor(rgb: n.outerColor)) }
-                    else if let t = s.rs.terrains[tile.baseTerrain] { color = Color(red: (Double(t.rgb[0]) / 255 + 0.5) / 2, green: (Double(t.rgb[1]) / 255 + 0.5) / 2, blue: (Double(t.rgb[2]) / 255 + 0.5) / 2) }
+                    else if let t = s.rs.terrains[tile.baseTerrain] { color = MapPicture.color(t) }
                     else { color = .gray }
                     let rect = CGRect(x: x, y: y, width: cell * 0.95, height: cell * 0.85)
                     ctx.fill(Path(rect), with: .color(color))
@@ -97,6 +97,6 @@ struct ReplayMapView: View {
             }
         }
         .frame(height: 260)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.panelDark.opacity(0.7)))
+        .background(RoundedRectangle(cornerRadius: Theme.R.row).fill(Theme.panelDark.opacity(0.7)))
     }
 }

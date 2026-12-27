@@ -143,6 +143,10 @@ final class GameController: ObservableObject {
     }
     /// Unciv WorldScreen.deferFreeGreatPersonPicker: the picker was closed without a choice, so it is not reopened by itself
     var deferFreeGreatPersonPicker = false
+    /// Unciv 5.0.8 WorldScreen.deferTradeRequests: "Keep incoming offers in order while the player inspects the map" - set by a
+    /// TradePopup's "Decide later", cleared by the Next turn button (ReviewTrade) or once no request waits
+    @Published var deferTradeRequests = false
+    var hasPendingTradeRequests: Bool { player.popupAlerts.contains { $0.type == .TradeRequest && state.alertShouldOpen($0) } }
     @Published var showEspionage = false
     @Published var showTrade = false
     @Published var showOverview = false   // "See your stats breakdown" completes on the Stats page only (OverviewScreen)
@@ -433,7 +437,7 @@ final class GameController: ObservableObject {
     /// keeps its serial.)
     func freshWorldScreen() {
         state.lastCycledUnitId = nil   // Unciv 5.0.1 (3943b280b): WorldScreen.lastCycledUnit starts null on each new WorldScreen
-        notificationsScrollSetting = nil; notificationsHash = 0; uiEnabled = true
+        notificationsScrollSetting = nil; notificationsHash = 0; uiEnabled = !StoreShots.lockCamera   // promo recordings keep the UI hidden
         oneTimeNotification = nil; oneTimeNotificationInList = false; clickedNotification = nil; additionalNotification = nil; enlargedNotification = nil; collapsedNotificationCategories = []
     }
     /// Unciv KeyShortcutDispatcherVeto.createPopupBasedDispatcherVetoer: while a Popup is open the world screen's global
@@ -875,10 +879,22 @@ final class GameController: ObservableObject {
         return true
     }
     private weak var rulesetKnownToHaveUnits: Ruleset? = nil
+    /// The unit the console's `unit action` acts with, whoever owns it, while its action runs
+    private var consoleActionUnitId: Int? = nil
+    /// Unciv UnitActions.invokeUnitAction(unit, type) as the console calls it: whether there was an enabled action to run
+    func invokeUnitAction(_ u: Unit, _ type: String) -> Bool {
+        guard let a = UnitPanel.actions(state, unit: u, controller: self).first(where: { $0.enabled && UnitPanel.uncivType($0.id) == type }) else { return false }
+        let selected = selectedUnitId
+        consoleActionUnitId = u.id; selectedUnitId = u.id
+        a.action()
+        consoleActionUnitId = nil
+        if state.unit(u.id)?.civId != state.playerId { selectedUnitId = selected }
+        return true
+    }
     /// A unit whose type the shared ruleset does not have is not shown as selected: the world screen can be drawn again
     /// while a screen over it has another game's ruleset active (the New Game screen, a load waiting for a sheet to close),
     /// and every unit table asks MapUnit.def, which Unciv's setTransients guarantees and ours force-unwraps
-    var selectedUnit: Unit? { selectedUnitId.flatMap { state.unit($0) }.flatMap { ($0.civId == state.playerId || state.player.isSpectator) && Ruleset.shared.units[$0.name] != nil ? $0 : nil } }
+    var selectedUnit: Unit? { if let id = consoleActionUnitId { return state.unit(id) }; return selectedUnitId.flatMap { state.unit($0) }.flatMap { ($0.civId == state.playerId || state.player.isSpectator) && Ruleset.shared.units[$0.name] != nil ? $0 : nil } }
     var selectedCity: City? { selectedCityId.flatMap { state.city($0) } }
     /// Unciv WorldScreen.selectedCiv (updateSelectedCiv, on every update): the owner of the selected unit, else of the
     /// selected city, else the viewing civ. Only a spectator ever selects another civ's unit or city on the map (a city
@@ -963,7 +979,10 @@ final class GameController: ObservableObject {
         if freeGreatPersonPickerDue && !showGreatPersonPicker { showGreatPersonPicker = true }
         // ...and before a TradePopup, with no other alert to show, the requests that became invalid meanwhile are dropped
         if isMyTurn && !isProcessing && !(isAutoPlaying && autoPlayTurnsLeft > 0) && !showGreatPersonPicker
-            && !player.popupAlerts.contains(where: { $0.type != .TradeRequest && state.alertShouldOpen($0) }) { state.sweepInvalidTradeRequests(state.playerId) }
+            && !player.popupAlerts.contains(where: { $0.type != .TradeRequest && state.alertShouldOpen($0) }) {
+            if !hasPendingTradeRequests { if deferTradeRequests { deferTradeRequests = false } }
+            else if !deferTradeRequests { state.sweepInvalidTradeRequests(state.playerId) }
+        }
         // Unciv CityButton.update: `if (unitTable.selectedCity != city && unitTable.selectedUnit?.getTile() != centre &&
         // unitTable.selectedSpy == null) moveButtonUp()` - the banner a tap has just lowered waits for the next tap on the map
         // (our refresh after the tap stands for no WorldScreen update; the banner's onClick asks for none)
@@ -1773,6 +1792,8 @@ final class GameController: ObservableObject {
     /// finds for the target, MapUnitView.tryMovePreparingAttack (tryHealPillage = false) - move to the tile to attack from,
     /// set up a siege unit - and only when an attack is still possible the sound and attackOrNuke. Only the button
     /// (`clearsUndo`) calls worldScreen.clearUndoCheckpoints, right after the move and before the can-still-attack return.
+    /// StoreShots `siege` (a promo recording): the attack a tap on the target makes
+    func promoAttack(_ u: Unit, _ hex: HexCoord) { performAttack(u, hex, clearsUndo: false) }
     private func performAttack(_ u0: Unit, _ hex: HexCoord, clearsUndo: Bool) {
         guard let at = state.attackableEnemies(u0, distanceToTiles: state.distanceToTiles(u0)).first(where: { $0.tileToAttack == hex }) else { return }
         let canStillAttack = state.movePreparingAttack(u0.id, at)
@@ -1993,12 +2014,11 @@ final class GameController: ObservableObject {
         afterUnitAction(unitId, skipping: UnitPanel.isSkippingToNextUnit(type))
     }
     /// Unciv UnitActionsTable.activateAction after the action ran: nothing more with Auto Unit Cycle off; otherwise the
-    /// next unit when this one is gone, or when the type skips and the unit is not moving or has no movement left.
+    /// next unit when this one is gone, or (5.0.7) when the type skips and the unit is no longer idle.
     func afterUnitAction(_ unitId: Int?, skipping: Bool) {
         guard UserSettings.autoUnitCycle, let id = unitId else { refresh(full: false); return }
         guard let u = state.unit(id), u.civId == state.playerId else { switchToNextUnit(); return }
-        let isMoving: Bool = { if case .moveTo = u.order { return true }; return false }()
-        if skipping && (!isMoving || u.movementLeft <= 0) { switchToNextUnit() } else { refresh(full: false) }
+        if skipping && !state.isIdle(u) { switchToNextUnit() } else { refresh(full: false) }
     }
     func order(_ o: UnitOrder) {
         guard !isProcessing, let u = selectedUnit else { return }
@@ -2856,7 +2876,7 @@ final class GameController: ObservableObject {
         // the free great person picker comes before the alerts (WorldScreen.update's `when` order)
         if showGreatPersonPicker || freeGreatPersonPickerDue { return nil }
         let ok: (PopupAlert) -> Bool = { ($0.type != .GameHasBeenWon || self.state.oneMoreTurnMode) && self.state.alertShouldOpen($0) }
-        return player.popupAlerts.first { $0.type != .TradeRequest && ok($0) } ?? player.popupAlerts.first { $0.type == .TradeRequest && ok($0) }
+        return player.popupAlerts.first { $0.type != .TradeRequest && ok($0) } ?? (deferTradeRequests ? nil : player.popupAlerts.first { $0.type == .TradeRequest && ok($0) })
     }
     func dismissAlert(_ a: PopupAlert) {
         guard !isProcessing else { return }
@@ -2870,6 +2890,7 @@ final class GameController: ObservableObject {
     /// after "Victory status".
     func answerAlert(_ a: PopupAlert, option: String) {
         guard !isProcessing else { return }
+        if a.type == .TradeRequest && option == "Decide later" { deferTradeRequests = true; refresh(full: false); return }   // the request stays
         let offer = a.type == .TradeRequest ? Int(a.value).flatMap { id in state.pendingOffers.first { $0.id == id } } : nil
         guard state.answerAlert(state.playerId, a, option: option) else { return }
         switch (a.type, option) {
@@ -2883,6 +2904,7 @@ final class GameController: ObservableObject {
     /// Unciv Popup.getBehindClickListener: a tap behind the popup closes it and runs its last close button's action
     /// (onCloseCallback) - unless forbidPopupClickBehindToClose, or the popup has no close button.
     func alertTappedBehind(_ a: PopupAlert) {
+        // TradePopup's only close button, "Decide later", is what a tap behind it does
         guard !UserSettings.neverCloseByTapOutside, let option = state.alertOptions(a, for: state.playerId).clickBehind else { return }
         answerAlert(a, option: option)
     }
@@ -2890,13 +2912,14 @@ final class GameController: ObservableObject {
 
     // MARK: Unciv NextTurnButton state machine
     enum NextTurnAction: Equatable {
-        case retryUpload, autoPlay, working, waiting(String), pickGreatPerson, pickConstruction, pickTech, pickPolicy, moveSpies, foundPantheon, expandPantheon, foundReligion, enhanceReligion, reformReligion, worldCongressVote, nextUnit, moveAutomatedUnits, nextTurn
+        case retryUpload, autoPlay, working, waiting(String), reviewTrade, pickGreatPerson, pickConstruction, pickTech, pickPolicy, moveSpies, foundPantheon, expandPantheon, foundReligion, enhanceReligion, reformReligion, worldCongressVote, nextUnit, moveAutomatedUnits, nextTurn
         var text: String {
             switch self {
             case .retryUpload: return "Retry Upload"
             case .autoPlay: return "AutoPlay"
             case .working: return "Working..."
             case .waiting(let who): return who.isEmpty ? "Waiting for other players..." : "Waiting for [\(who)]..."
+            case .reviewTrade: return "Trade request"
             case .pickGreatPerson: return "Choose a free great person"
             case .pickConstruction: return "Pick construction"
             case .pickTech: return "Pick a tech"
@@ -2930,6 +2953,7 @@ final class GameController: ObservableObject {
         if isProcessing { return .working }
         if !isMyTurn { return .waiting(s.settings.isOnline ? (s.civ(s.currentHumanId)?.nation ?? s.currentHuman.nation) : "") }
         if civ.isSpectator { return .nextTurn }
+        if hasPendingTradeRequests { return .reviewTrade }   // Unciv 5.0.8 NextTurnAction.ReviewTrade
         if civ.freeGreatPeople > 0 { return .pickGreatPerson }   // Unciv WorldScreen.hasPendingFreeGreatPerson
         // Unciv getCityWithNoProductionSet: `currentConstructionName().isEmpty()` - a city left Idle ("Nothing") does not stop the turn
         if s.cities(of: civ.id).contains(where: { !$0.isPuppet && $0.currentProduction == nil && $0.convertProductionTo.isEmpty }) { return .pickConstruction }
@@ -2971,6 +2995,9 @@ final class GameController: ObservableObject {
         }
     }
 
+    /// Unciv NextTurnAction.ReviewTrade: "Let the normal popup queue revalidate the offers before showing them"
+    func reviewTradeRequests() { deferTradeRequests = false; refresh(full: false) }
+
     func moveAutomatedUnits() {
         guard isMyTurn, !isProcessing else { return }
         if let ci = state.civIndex(state.playerId) { state.civs[ci].hasMovedAutomatedUnits = true }   // CivView.tryMarkMovedAutomatedUnits
@@ -2982,6 +3009,7 @@ final class GameController: ObservableObject {
     func performNextTurnAction() {
         guard handoffTo == nil else { return }
         switch nextTurnAction {
+        case .reviewTrade: reviewTradeRequests()
         case .pickGreatPerson: deferFreeGreatPersonPicker = false; showGreatPersonPicker = true   // Unciv openGreatPersonPicker
         case .autoPlay: stopAutoPlay()
         case .working, .waiting: break

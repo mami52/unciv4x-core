@@ -180,7 +180,7 @@ struct NewGameScreen: View {
                 Color.black.opacity(0.55).ignoresSafeArea().bleedIntoCutout()
                 Panel(highlighted: true) {
                     VStack(spacing: 10) {
-                        Text(L("It looks like we can't make a map with the parameters you requested!")).font(Theme.heading(15)).foregroundStyle(Theme.cream).multilineTextAlignment(.center)
+                        Text(L("It looks like we can't make a map with the parameters you requested!")).font(Theme.heading(16)).foregroundStyle(Theme.cream).multilineTextAlignment(.center)
                         Text(L("Maybe you put too many players into too small a map?")).font(Theme.caption).foregroundStyle(Theme.creamDim).multilineTextAlignment(.center)
                         HStack(spacing: 10) {
                             Button(L("Copy to clipboard")) { UIPasteboard.general.string = failure }.buttonStyle(ThemedButtonStyle(compact: true))
@@ -194,8 +194,13 @@ struct NewGameScreen: View {
         .onAppear {
             // StoreShots `newgame --newgame-start`: "Start game!" pressed once the screen has settled
             // (`--newgame-set-user` first: each human seat's "Set current user", as PlayerPickerTable wiped their IDs)
+            if let pick = StoreShots.newGamePick, !didAppear, let i = settings.players.firstIndex(where: \.isHuman) {
+                settings.players[i].chosenCiv = "Random"; updatePlayerPicker()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { withAnimation { activeSheet = .nationPicker(i) }; StoreShots.log("newgame pick \(pick)") }
+            }
             if StoreShots.newGameStart && !didAppear {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + (StoreShots.newGamePick == nil ? 3 : 10)) {
+                    if StoreShots.newGameFound { StoreShots.foundFirstCityWhenReady() }
                     if CommandLine.arguments.contains("--newgame-set-user") {
                         for i in settings.players.indices where settings.players[i].isHuman { settings.players[i].playerId = Multiplayer.userId }
                     }
@@ -342,8 +347,8 @@ Color.clear.frame(width: 0, height: 0)
             // Unciv 4X's own: one line on what the chosen Civ V difficulty means (a mod's own difficulties have none)
             if let d = Self.difficultyLines[settings.difficulty] {
                 VStack(alignment: .leading, spacing: 2) {
-                    if settings.difficulty == "Settler" { Text(L("Recommended for new players")).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.gold) }
-                    Text(L(d)).font(.system(size: 11)).foregroundStyle(Theme.creamDim).fixedSize(horizontal: false, vertical: true)
+                    if settings.difficulty == "Settler" { Text(L("Recommended for new players")).font(Theme.font(.s, weight: .semibold)).foregroundStyle(Theme.gold) }
+                    Text(L(d)).font(Theme.font(.s)).foregroundStyle(Theme.creamDim).fixedSize(horizontal: false, vertical: true)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             selectRow(L("Game Speed"), value: settings.speed, options: rs.speeds.map { $0.name }) { settings.speed = $0 }.newGameLocked(locked)
@@ -708,7 +713,7 @@ Color.clear.frame(width: 0, height: 0)
             activeSheet = .options
         } label: {
             HStack(spacing: 4) { Text(L(scenarioChoice ?? "")).font(Theme.caption.bold()).lineLimit(1); Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)) }
-                .padding(.horizontal, 10).padding(.vertical, 6).background(RoundedRectangle(cornerRadius: 8).fill(Theme.panelDark)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.gold, lineWidth: 1))
+                .padding(.horizontal, 10).padding(.vertical, 6).background(RoundedRectangle(cornerRadius: Theme.R.row).fill(Theme.panelDark)).overlay(RoundedRectangle(cornerRadius: Theme.R.row).stroke(Theme.gold, lineWidth: 1))
         }.buttonStyle(.uncivPlain).frame(maxWidth: .infinity)
     }
 
@@ -721,7 +726,7 @@ Color.clear.frame(width: 0, height: 0)
                 if p.chosenCiv == "Random" { Text("?").font(Theme.title(18)).foregroundStyle(Theme.gold).frame(width: Theme.stage(40), height: Theme.stage(40)).background(Circle().fill(Theme.panelDark)).overlay(Circle().stroke(Theme.hairline, lineWidth: 1)) }
                 else { NationBadge(nation: rs.nations[p.chosenCiv], size: Theme.stage(40)) }
                 // Unciv getNationTable: `player.chosenCiv.toLabel(hideIcons = true)` - translated
-                Text(verbatim: L(p.chosenCiv)).font(Theme.heading(15)).foregroundStyle(Theme.cream).lineLimit(1).fixedSize()
+                Text(verbatim: L(p.chosenCiv)).font(Theme.heading(16)).foregroundStyle(Theme.cream).lineLimit(1).fixedSize()
             }
         }.buttonStyle(.uncivPlain)
         .disabled(locked)   // Unciv PlayerPickerTable: a locked table ignores the nation click
@@ -733,7 +738,7 @@ Color.clear.frame(width: 0, height: 0)
         // only playerType changes, the playerId stays (PlayerPickerTable.kt:223-226)
         // (16 Nov: the seat's kind with its glyph in the regular button size - as a compact key it was the smallest text of the screen)
         Button { settings.players[i].isHuman.toggle(); updatePlayerPicker() } label: {
-            HStack(spacing: 5) { Image(systemName: p.isHuman ? "person.fill" : "cpu").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.gold); Text(p.isHuman ? L("Human") : L("AI")).font(.system(size: 14, weight: .semibold)) }
+            HStack(spacing: 5) { Image(systemName: p.isHuman ? "person.fill" : "cpu").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.gold); Text(p.isHuman ? L("Human") : L("AI")).font(Theme.font(.m, weight: .semibold)) }
         }.buttonStyle(ThemedButtonStyle(compact: true))
             .disabled(p.isHuman && (p.chosenCiv == "Spectator" || (settings.randomNumberOfPlayers && p.chosenCiv == "Random")))
             .frame(width: 100)   // `playerTable.add(playerTypeTextButton).width(100f)`, the same plain text button for Human and AI (PlayerPickerTable.kt:200-201)
@@ -765,7 +770,7 @@ Color.clear.frame(width: 0, height: 0)
                         .id("\(p.id.uuidString)-\(playerTableRevision)")   // rebuilt with the table: the field shows the stored ID again
                 }
                 }
-                .padding(8).background(RoundedRectangle(cornerRadius: 8).fill(Theme.panelDark.opacity(0.6)))   // the PlayerTable background alone, no outline (PlayerPickerTable.kt:190-194)
+                .padding(8).background(RoundedRectangle(cornerRadius: Theme.R.row).fill(Theme.panelDark.opacity(0.6)))   // the PlayerTable background alone, no outline (PlayerPickerTable.kt:190-194)
             }
             // Unciv updateRandomNumberLabel, in gold under the players
             if settings.randomNumberOfPlayers {
@@ -1265,8 +1270,8 @@ Color.clear.frame(width: 0, height: 0)
     /// MapOptionsTable.kt:69, MapParametersTable.kt:145, 220, 247, 351, MapFileSelectTable.kt:87); the picker's title has none
     private func selectRow(_ title: String, value: String, options: [String], onPick: @escaping (String) -> Void) -> some View {
         let box = Button { picker = OptionPicker(title: title, options: options, selected: value, onPick: onPick); activeSheet = .options } label: {
-            HStack(spacing: 4) { Text(L(value)).font(Theme.caption.bold()).lineLimit(1).minimumScaleFactor(0.75); Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)) }
-                .padding(.horizontal, 10).padding(.vertical, 6).background(RoundedRectangle(cornerRadius: 8).fill(Theme.panelDark)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.gold, lineWidth: 1))
+            HStack(spacing: 4) { Text(L(value)).font(Theme.caption.bold()).lineLimit(1).fixedSize(horizontal: true, vertical: false); Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)) }
+                .padding(.horizontal, 10).padding(.vertical, 6).background(RoundedRectangle(cornerRadius: Theme.R.row).fill(Theme.panelDark)).overlay(RoundedRectangle(cornerRadius: Theme.R.row).stroke(Theme.gold, lineWidth: 1))
         }.buttonStyle(.uncivPlain)
         // label and box side by side while both fit their column; otherwise the box goes under its label with the column's
         // whole width, where a third of a landscape phone had wrapped the label and cut the value short ("Civ V - Tanrılar...")
@@ -1340,8 +1345,8 @@ struct Expander<Content: View>: View {
             if open { content() }
         }
         .padding(compact ? 8 : 12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(LinearGradient(colors: [Theme.panelLight, Theme.panel], startPoint: .top, endPoint: .bottom)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: Theme.R.control).fill(LinearGradient(colors: [Theme.panelLight, Theme.panel], startPoint: .top, endPoint: .bottom)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.R.control).stroke(Theme.hairline, lineWidth: 1))
     }
 }
 
@@ -1393,14 +1398,22 @@ struct NationPickerSheet: View {
                                         VStack(alignment: .leading, spacing: 1) { Text(L(key)).font(Theme.caption.bold()); if let l = rs.nations[key]?.leaderName { Text(L(l)).font(Theme.small) } }
                                         Spacer()
                                     }
-                                    .padding(6).background(RoundedRectangle(cornerRadius: 8).fill(selected == key ? Theme.gold.opacity(0.2) : Theme.fill))
+                                    .padding(6).background(RoundedRectangle(cornerRadius: Theme.R.row).fill(selected == key ? Theme.gold.opacity(0.2) : Theme.fill))
                                     .id(key).contentShape(Rectangle())
                                     .uncivTaps(onTap: { selected = key }, onDoubleTap: { onPick(key) })
                                 }
                             }.padding(.bottom, 70)
                         }
                     }
-                    .onAppear { if let c = selected { proxy.scrollTo(c, anchor: .center) } }
+                    .onAppear {
+                        if let c = selected { proxy.scrollTo(c, anchor: .center) }
+                        // StoreShots `--newgame-pick`: scrolled to, chosen, then confirmed
+                        if let p = StoreShots.newGamePick, entries.contains(p) {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { withAnimation(.easeInOut(duration: 1.2)) { proxy.scrollTo(p, anchor: .center) } }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { withAnimation { selected = p } }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 5.2) { onPick(p) }
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 ScrollView {
@@ -1425,7 +1438,7 @@ struct NationPickerSheet: View {
     }
     @ViewBuilder private func icon(_ key: String, _ rs: Ruleset) -> some View {
         if let n = rs.nations[key] { NationBadge(nation: n, size: 46) }
-        else { Text("?").font(Theme.title(20)).foregroundStyle(.black).frame(width: 46, height: 46).background(Circle().fill(Color.white)).overlay(Circle().stroke(Color.black, lineWidth: 2)) }
+        else { Text("?").font(Theme.title(22)).foregroundStyle(.black).frame(width: 46, height: 46).background(Circle().fill(Color.white)).overlay(Circle().stroke(Color.black, lineWidth: 2)) }
     }
     /// Unciv NationTable(nation, width, minHeight, ruleset): the title - Nation.getLeaderDisplayName ("[leader] of [nation]",
     /// a city-state's name; Random and Spectator their name) - over the nation's Civilopedia lines without the header-3
@@ -1443,7 +1456,7 @@ struct NationPickerSheet: View {
                     else { Text(l.text).font(Theme.small).foregroundStyle(l.text.hasPrefix(" ") ? Theme.creamDim : Theme.cream).fixedSize(horizontal: false, vertical: true) }
                 }
             }
-            .padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Theme.fill))
+            .padding(10).background(RoundedRectangle(cornerRadius: Theme.R.control).fill(Theme.fill))
         } else {
             Text(L(key)).font(Theme.heading(16)).padding(10)
         }
@@ -1482,7 +1495,7 @@ struct RandomNationsPoolSheet: View {
                         pool = nations.map(\.name).filter { selected.contains($0) }
                         if pool.isEmpty { enabled = false }
                         onClose()
-                    } label: { Image(systemName: "checkmark").font(.system(size: 20, weight: .bold)).foregroundStyle(Color.green).frame(width: 50, height: 50).background(Circle().fill(Color.black.opacity(0.67))) }.buttonStyle(.uncivPlain)
+                    } label: { Image(systemName: "checkmark").font(.system(size: 20, weight: .bold)).foregroundStyle(Theme.good).frame(width: 50, height: 50).background(Circle().fill(Color.black.opacity(0.67))) }.buttonStyle(.uncivPlain)
                 }.padding(.horizontal, 20)
             }.padding(12)
         }
@@ -1492,13 +1505,13 @@ struct RandomNationsPoolSheet: View {
 
     private func column(_ title: String, _ list: [NationDef], _ tap: @escaping (String) -> Void) -> some View {
         VStack(spacing: 6) {
-            Text(title).font(Theme.heading(15))
+            Text(title).font(Theme.heading(16))
             ScrollView {
                 VStack(spacing: 6) {
                     ForEach(list) { n in
                         Button { tap(n.name) } label: {
                             HStack(spacing: 8) { NationBadge(nation: n, size: 30); VStack(alignment: .leading, spacing: 1) { Text(verbatim: L(n.name)).font(Theme.caption.bold()); Text(L(n.leaderName ?? "")).font(Theme.small) }; Spacer() }
-                                .padding(6).background(RoundedRectangle(cornerRadius: 8).fill(Theme.fill))
+                                .padding(6).background(RoundedRectangle(cornerRadius: Theme.R.row).fill(Theme.fill))
                         }.buttonStyle(.uncivPlain)
                     }
                 }
@@ -1627,7 +1640,7 @@ struct UncivSliderView: View {
     }
     /// `"-".toLabel(Color.WHITE, plusMinusFontSize).surroundWithCircle(plusMinusCircleSize = 20, true, skin color)`
     private func plusMinus(_ sign: String, enabled: Bool, _ action: @escaping () -> Void) -> some View {
-        Text(sign).font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.cream)
+        Text(sign).font(Theme.font(.l, weight: .bold)).foregroundStyle(Theme.cream)
             .frame(width: 20, height: 20)
             .background(Circle().fill(Theme.panelDark).opacity(enabled ? 1 : 0.5))
             .contentShape(Circle())
@@ -2089,9 +2102,7 @@ struct NewGameMapPreview: View {
                 let x = CGFloat(c.offsetCol) * cell * 0.75
                 let y = (CGFloat(c.offsetRow) + (c.offsetCol & 1 == 1 ? 0.5 : 0)) * cell * 0.866
                 var color = Color.gray
-                if let t = rs.terrains[tile.baseTerrain], t.rgb.count >= 3 {
-                    color = Color(red: (Double(t.rgb[0]) / 255 + 0.5) / 2, green: (Double(t.rgb[1]) / 255 + 0.5) / 2, blue: (Double(t.rgb[2]) / 255 + 0.5) / 2)
-                }
+                if let t = rs.terrains[tile.baseTerrain] { color = MapPicture.color(t) }
                 ctx.fill(Path(CGRect(x: x, y: y, width: cell * 0.95, height: cell * 0.85)), with: .color(color))
             }
         }
@@ -2145,7 +2156,7 @@ struct DurationSelectorRow: View {
             }))
         } label: {
             HStack(spacing: 3) { Text(L(labels[selected])).font(Theme.caption.bold()).lineLimit(1); Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)) }
-                .padding(.horizontal, 8).padding(.vertical, 5).background(RoundedRectangle(cornerRadius: 8).fill(Theme.panelDark)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.gold, lineWidth: 1))
+                .padding(.horizontal, 8).padding(.vertical, 5).background(RoundedRectangle(cornerRadius: Theme.R.row).fill(Theme.panelDark)).overlay(RoundedRectangle(cornerRadius: Theme.R.row).stroke(Theme.gold, lineWidth: 1))
         }.buttonStyle(.uncivPlain)
     }
     /// Unciv DurationSelector box.onChange: preventNullTime, then updateGameParameter
@@ -2177,7 +2188,7 @@ struct PlayerIdControls: View {
                 TextField(L("Please input Player ID!"), text: $text).textFieldStyle(.roundedBorder).font(Theme.caption)
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
                     .onChange(of: text) { _, _ in onPlayerIdTextUpdated() }
-                Text(valid ? "✔" : "✘").font(Theme.heading(15)).foregroundStyle(valid ? Color.green : Color.red)   // U+2714 / U+2718
+                Text(valid ? "✔" : "✘").font(Theme.heading(16)).foregroundStyle(valid ? Theme.good : Theme.danger)   // U+2714 / U+2718
             }
             HStack(spacing: 6) {
                 Button(L("Set current user")) { text = Multiplayer.userId; onPlayerIdTextUpdated() }.buttonStyle(ThemedButtonStyle(compact: true))

@@ -26,8 +26,8 @@ struct CityPickerRow: View {
                 if city.resistanceTurns > 0 { ArtIcon(name: "Resistance", folder: "StatIcons", fallback: "hand.raised.fill", size: 16) }
                 if city.isCapital { tintedArt("Star", folder: "OtherIcons", color: Theme.gold, size: 14) }
                 Button { if controller.isMyTurn && city.civId == s.playerId { controller.showRenameCity = true } } label: {
-                    (Text(verbatim: L(city.name)).font(.system(size: 16, weight: .semibold)).foregroundColor(Theme.cream)
-                     + Text("  " + Translations.shared.numberTr(city.population)).font(.system(size: 13, weight: .medium)).foregroundColor(Theme.creamDim))
+                    (Text(verbatim: L(city.name)).font(Theme.font(.l, weight: .semibold)).foregroundColor(Theme.cream)
+                     + Text("  " + Translations.shared.numberTr(city.population)).font(Theme.font(.m, weight: .medium)).foregroundColor(Theme.creamDim))
                 }.buttonStyle(.uncivPlain)
                 if let garrison = s.units(at: city.coord).first(where: { $0.isMilitary && $0.def.isLand && $0.civId == city.civId }) {   // City.getGarrison: canGarrison() = military and land (MapUnit.kt:566)
                     ArtIcon(name: garrison.name, folder: "UnitIcons", fallback: "shield", size: 18) }
@@ -112,8 +112,24 @@ struct CityMapView: View, Equatable {
             return t.purchaseCost != nil && t.ownerCanBuy
         }
         let cityTile = selectedTile, pick = pickTile
+        // the map units the view shows: `point` turned round
+        let halfH = height / 2 / (scale * tilt), off = (p25 ? 12 / tilt : 0)
+        let ground = NaturalGround.isOn ? model.groundPicture(CGRect(x: center.x - width / 2 / scale, y: center.y + off - halfH, width: width / scale, height: halfH * 2), scale: scale) : nil
         return Canvas { ctx, _ in
             let umT = UIMeasure.start(); defer { UIMeasure.stop("CityMapView.canvas", umT) }
+            if let g = ground {   // the world map's continuous ground under the tiles
+                ctx.drawLayer { c in
+                    // the tiles alone, not the mist past them
+                    var all = Path()
+                    for t in tiles {
+                        let p = point(t.coord)
+                        all.addLines(HexCoord.corners.map { CGPoint(x: p.x + $0.x * scale * 1.02, y: p.y - $0.y * scale * tilt * 1.02) })
+                        all.closeSubpath()
+                    }
+                    c.clip(to: all)
+                    c.draw(Image(uiImage: g).interpolation(.medium), in: CGRect(x: 0, y: 0, width: width, height: height))
+                }
+            }
             // 2.5D: north to south, so a tile's front edge lies over the one behind it as on the world map
             for t in p25 ? tiles.sorted(by: { point($0.coord).y < point($1.coord).y }) : tiles {
                 let p = point(t.coord)
@@ -131,14 +147,15 @@ struct CityMapView: View, Equatable {
                     let w = HexCoord.imageWidth * scale, h = img.size.height * HexCoord.imageWidth / max(1, img.size.width) * scale * tilt
                     if name.hasPrefix("p25:") {
                         // as MapScene.place25DImage: the hex's centre 21 points over the drawing's foot, the water a little lower
+                        let k = NaturalGround.artScale(name)
                         let lift = (s.map[t.coord].map { Art.shared.elevation25D($0) } ?? 0) * scale * tilt
-                        ctx.draw(Image(uiImage: img).interpolation(.medium), in: CGRect(x: p.x - w / 2, y: p.y - lift + 21 * scale * tilt - h, width: w, height: h))
+                        ctx.draw(Image(uiImage: img).interpolation(.medium), in: CGRect(x: p.x - w * k / 2, y: p.y - lift + (21 * scale * tilt - h) * k, width: w * k, height: h * k))
                     } else {
                         ctx.draw(Image(uiImage: img).interpolation(.medium), in: CGRect(x: p.x - w / 2, y: p.y + HexCoord.imageHeight / 2 * scale * tilt - h, width: w, height: h))
                     }
                     drewArt = true
                 }
-                if !drewArt { ctx.fill(path, with: .color(t.fallbackColor)) }
+                if !drewArt, ground == nil { ctx.fill(path, with: .color(t.fallbackColor)) }
                 // CityTileGroup setDimmed: a tile not of our civ darkest (Unciv dim(0.5 × 0.6), brightness 0.3), one of ours
                 // the city cannot work dimmed (dim(0.5)) - both softer here, so our own land still reads as ours on the painted map
                 if !t.sameCiv { ctx.fill(path, with: .color(.black.opacity(0.55))) }
@@ -213,7 +230,7 @@ struct CityMapView: View, Equatable {
             }
         }
         .frame(width: width, height: height)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.panelDark.opacity(0.7)))
+        .background(RoundedRectangle(cornerRadius: Theme.R.row).fill(Theme.panelDark.opacity(0.7)))
         .contentShape(Rectangle())
         // Unciv CityScreen: double tap on the icon works and locks a tile; a tap on the icon works or unworks it (or asks to buy), any tap selects.
         // Each tile is a CityTileGroup with its own onClick and onDoubleClick, so a double tap is two lifts on one tile, and the
@@ -288,7 +305,7 @@ struct CityTileTable: View {
                         let enabled = controller.isMyTurn && buy.enabled
                         // A tap asks to buy the tile; a long press opens the ring menu (addContextMenu { TileBuyMenu })
                         Text(L("Buy for [\(cost)] gold"))
-                            .font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                            .font(Theme.font(.s, weight: .semibold)).lineLimit(1)
                             .foregroundStyle(Theme.panelDark)
                             .padding(.horizontal, 12).padding(.vertical, 7)
                             .background(RoundedRectangle(cornerRadius: Theme.R.control, style: .continuous).fill(Theme.gold))
@@ -615,7 +632,9 @@ struct ForeignCityInfoView: View {
 /// An Unciv image drawn in a single colour (ImageGetter.getImage(...).apply { color = ... })
 @ViewBuilder
 func tintedArt(_ name: String, folder: String, color: Color, size: CGFloat) -> some View {
-    if let img = Art.shared.image(name, folder: folder) {
+    if let img = Art.shared.image(name, folder: folder), Art.shared.isPainted(name, folder: folder) {
+        Image(uiImage: img).resizable().interpolation(.medium).frame(width: size, height: size)   // our painted icon, as drawn
+    } else if let img = Art.shared.image(name, folder: folder) {
         Image(uiImage: img).renderingMode(.template).resizable().interpolation(.medium).foregroundStyle(color).frame(width: size, height: size)
     } else {
         Image(systemName: "questionmark").foregroundStyle(color).frame(width: size, height: size)

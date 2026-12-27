@@ -133,10 +133,11 @@ final class CityScreenModel {
         let disabled = city.disabledConstructions
         let enabledEntries = entries.filter { !disabled.contains($0.0.name) }
         let units = enabledEntries.filter { $0.0.isUnit }
-        let buildings = enabledEntries.filter { e in if case .building(let n) = e.0 { return s.rs.buildings[n].map { !$0.isWonder && !$0.isNationalWonder } ?? false }; return false }
+        let buildings = enabledEntries.filter { e in if case .building(let n) = e.0 { return s.rs.buildings[n]?.isAnyWonder == false }; return false }
         let wonders = enabledEntries.filter { e in if case .building(let n) = e.0 { return s.rs.buildings[n]?.isWonder == true }; return false }
         let national = enabledEntries.filter { e in if case .building(let n) = e.0 { return s.rs.buildings[n]?.isNationalWonder == true }; return false }
-        return [Section(title: "Units", entries: units), Section(title: "Buildings", entries: buildings), Section(title: "Wonders", entries: wonders), Section(title: "National Wonders", entries: national)]
+        let projects = enabledEntries.filter { e in if case .building(let n) = e.0 { return s.rs.buildings[n]?.isInternationalProject == true }; return false }
+        return [Section(title: "Units", entries: units), Section(title: "Buildings", entries: buildings), Section(title: "Wonders", entries: wonders), Section(title: "National Wonders", entries: national), Section(title: "International Projects", entries: projects)]
             .filter { !$0.entries.isEmpty }
     }()
     lazy var blacklisted: [(Production, ConstructionRejection?)] = entries.filter { city.disabledConstructions.contains($0.0.name) }
@@ -387,8 +388,9 @@ final class CityScreenModel {
             if !t.isCityCenter { shown.improvement = s.shownImprovement(t.coord, for: viewerId) }
             let era = t.cityId.flatMap { s.city($0) }.flatMap { s.civ($0.civId)?.eraName }
             // the same layers the map draws, a mod tileset's owner style, numbered variants and edge images included
-            let layers = MapScene.tileArtLayers(shown, at: t.coord, cityEra: era, owner: t.ownerCivId.flatMap { s.civ($0) },
+            var layers = MapScene.tileArtLayers(shown, at: t.coord, cityEra: era, owner: t.ownerCivId.flatMap { s.civ($0) },
                                                 state: s, explored: s.player.explored, frame: uncivFrame)
+            if NaturalGround.isOn, layers.first?.hasPrefix("p25:") == true { layers = Art.shared.naturalLayers(layers, at: t.coord) }   // over the map's one ground (groundPicture)
             var color = Color.gray
             if let td = s.rs.terrains[t.naturalWonder ?? t.baseTerrain] { color = Color(red: Double(td.rgb[0]) / 255, green: Double(td.rgb[1]) / 255, blue: Double(td.rgb[2]) / 255) }
             // Unciv CityTileGroup: a purchasable tile gets the TileIcons/Buy icon and a price label, the price in red when it cannot be afforded -
@@ -403,6 +405,15 @@ final class CityScreenModel {
                            yieldsDimmed: yieldsDimmed, layers: layers, fallbackColor: color, purchaseCost: cost, ownerCanBuy: canBuy)
         }
     }()
+
+    /// The natural ground under the map's tiles (CityMapView), drawn once; `rect` in map units
+    private var groundCache: (CGRect, CGFloat, UIImage?)?
+    func groundPicture(_ rect: CGRect, scale: CGFloat) -> UIImage? {
+        if let g = groundCache, g.0 == rect, g.1 == scale { return g.2 }
+        let img = NaturalGround.picture(s.map, s.rs, tiles: Set(mapTiles.map { $0.coord }), rect: rect, scale: scale)
+        groundCache = (rect, scale, img)
+        return img
+    }
 
     // MARK: - CityScreenTileTable
 
@@ -443,7 +454,7 @@ final class CityScreenModel {
             buy = (cost, city.civId == s.playerId && (s.settings.godMode || s.player.gold >= Double(cost)))
             let maxRing = s.rs.constants.cityWorkRange
             let counts = (0...maxRing).map { s.purchasableTiles(city, inRing: $0).count }
-            if counts.reduce(0, +) >= 2 {
+            if (counts.last ?? 0) >= 2 {   // Unciv 5.0.4 (d7d85b73f): `if (rings.last().size < 2) return null` - the widest ring's list (it was the counts' sum)
                 rings = (0...maxRing).compactMap { r in
                     (counts[r] == 0 || (r > 0 && counts[r] == counts[r - 1])) ? nil : (ring: r, count: counts[r], cost: s.ringPurchaseCost(city, ring: r))
                 }

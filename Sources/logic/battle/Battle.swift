@@ -135,7 +135,7 @@ extension GameState {
 
     // MARK: - Battle.attack
 
-    /// Unciv Battle.attack: interception, withdrawal, the extra ranged attack, the combat triggers, the exchange,
+    /// Unciv Battle.attack: interception, the extra ranged attack, withdrawal, the combat triggers, the exchange,
     /// prize ships, notifications, the barbarian camp, a defeated city, the kill rewards and triggers, wake-up,
     /// self-destruction, the move into the tile, movement and attacks spent, XP - in that order.
     /// BTL trace: "<civ>:<name>@x,y:<health>" as the patched Unciv copy prints a combatant
@@ -183,13 +183,18 @@ extension GameState {
             }
         }
 
-        if hasWithdrawnFromMelee(attacker, defender, attackedTile: attackedTile) {
+        // Unciv 5.0.7: "The extra ranged attack happens before combat starts, so it lands even if the defender withdraws
+        // before the melee attack. A defender killed by it cannot withdraw."
+        let extraRangedAttackDamage = tryExtraRangedAttack(attacker, defender, attackedTile: attackedTile)
+        if !cIsDefeated(defender) && hasWithdrawnFromMelee(attacker, defender, attackedTile: attackedTile) {
+            if extraRangedAttackDamage.attackerDealt != 0 || extraRangedAttackDamage.defenderDealt != 0 {
+                postBattleNotifications(attacker, defender, attackedTile: attackedTile, attackerTile: cCoord(attacker), damageDealt: extraRangedAttackDamage)
+            }
             if let e = event { finishAttackEvent(e, withdrawn: true) }
-            return .none
+            return extraRangedAttackDamage
         }
 
         let isAlreadyDefeatedCity = defender.isCity && cIsDefeated(defender)
-        let extraRangedAttackDamage = tryExtraRangedAttack(attacker, defender, attackedTile: attackedTile)
         triggerCombatUniques(attacker, defender, attackedTile: attackedTile)
         let damageDealt = takeDamage(attacker, defender) + extraRangedAttackDamage
 

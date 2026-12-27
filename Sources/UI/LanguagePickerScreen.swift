@@ -30,7 +30,7 @@ struct LanguagePickerScreen: View {
                                     Spacer()
                                 }
                                 .padding(.horizontal, 12).padding(.vertical, 8)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(chosen == lang ? Theme.panelLight : Theme.panelDark))
+                                .background(RoundedRectangle(cornerRadius: Theme.R.row).fill(chosen == lang ? Theme.panelLight : Theme.panelDark))
                             }.buttonStyle(.uncivPlain)
                         }
                     }.padding(.horizontal, 20)
@@ -74,7 +74,7 @@ struct LoadingOverlay: View {
         ZStack {
             if active && visible {
                 Color.black.opacity(0.35).ignoresSafeArea().bleedIntoCutout()
-                Panel(highlighted: true) { HStack(spacing: 10) { ProgressView().tint(Theme.gold); Text(L("Loading...")).font(Theme.heading(15)).foregroundStyle(Theme.gold) } }
+                Panel(highlighted: true) { HStack(spacing: 10) { ProgressView().tint(Theme.gold); Text(L("Loading...")).font(Theme.heading(16)).foregroundStyle(Theme.gold) } }
             }
         }
         .allowsHitTesting(active)

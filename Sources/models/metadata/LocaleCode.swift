@@ -250,7 +250,7 @@ enum LocaleCode: String, CaseIterable {
         return f
     }()
     /// LocaleCode.find(Locale.getDefault()) without the `unused` filter (getLocale's fallback is the default locale itself).
-    private static var systemLocaleCode: LocaleCode? {
+    static var systemLocaleCode: LocaleCode? {
         guard let pref = Locale.preferredLanguages.first else { return nil }
         let l = Locale(identifier: pref)
         let language = l.language.languageCode?.identifier ?? ""

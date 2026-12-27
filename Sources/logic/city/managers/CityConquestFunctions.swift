@@ -32,8 +32,10 @@ extension GameState {
         guard let ci = cityIndex(cityId), let attackerCiv = civ(civId) else { return }
         let city = cities[ci]
         let humanDecides = attackerCiv.isPlayer && !autoPlayingFullAI   // Battle.kt:717: isHuman() && isAutoPlayingAndFullAutoPlayAI() == false
-        if city.isOriginalCapital && city.originalOwner == civId {
-            // retaking our old capital: no question asked, and no "May not annex cities" check either
+        if city.originalOwner == civId {
+            // Unciv 5.0.4 (d80a76d0a): `if (city.foundingCivObject == attackerCiv)` - "retaking a city we founded, as in Civ V
+            // (CvPlayer::acquireCity asks only when someone else founded it)": no question asked, and no "May not annex
+            // cities" check either. (5.0.1: the original capital alone.)
             puppetCity(cityId: cityId, by: civId)
             annexCity(cityId: cityId)
         } else if humanDecides {
@@ -214,9 +216,10 @@ extension GameState {
         cities[cx].health = cityMaxHealth(cities[cx]) / 2
         cities[cx].avoidGrowth = false
         cities[cx].cityFocus = "NoFocus"   // City.setCityFocus only sets the field
-        // "from 2-4 population, remove 1, from 5-8, remove 2, etc." - addPopulation: unassignExtraPopulation and
-        // cityStats.update on a loss
-        if cities[cx].population > 1 { addPopulation(cityIndex: cx, -1 - cities[cx].population / 4) }
+        // Unciv 5.0.4 (711ce41ec): "as in Civ V (CvPlayer::acquireCity, CITY_CAPTURE_POPULATION_PERCENT = 50): keep half the
+        // population, rounded down, at least 1" - `addPopulation(-population + maxOf(1, population / 2))` (5.0.1 took
+        // `1 + population / 4` away). addPopulation: unassignExtraPopulation and cityStats.update on a loss
+        if cities[cx].population > 1 { addPopulation(cityIndex: cx, -cities[cx].population + max(1, cities[cx].population / 2)) }
         if epochsTradeDbg {
             let h = happinessBreakdown(receivingCiv)
             print("CONQH t=\(turn) \(civ(receivingCiv)?.nation ?? "?") happy=\(happiness(of: receivingCiv)) total=\(h.total) rows=[\(h.rows.map { "\($0.0):\($0.1)" }.joined(separator: ","))]")

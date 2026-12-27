@@ -220,7 +220,7 @@ struct ModManagerView: View {
         ScrollView {
             VStack(spacing: 10) {
                 if let sel = selection {
-                    Text(L(Self.cleanModName(sel.name))).font(Theme.heading(17)).foregroundStyle(Theme.gold)
+                    Text(L(Self.cleanModName(sel.name))).font(Theme.heading(18)).foregroundStyle(Theme.gold)
                         .multilineTextAlignment(.center).frame(maxWidth: .infinity)
                     Button(rightText ?? rightLabel(sel)) { rightAction(sel) }
                         .buttonStyle(ThemedButtonStyle(filled: true, destructive: { if case .installed = sel, rightText == nil { return true }; return false }(), compact: true))

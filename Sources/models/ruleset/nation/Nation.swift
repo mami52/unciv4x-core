@@ -419,7 +419,8 @@ extension GameState {
     }
     func cityCountUnhappinessMultiplier(_ civId: Int) -> Double {
         var m = 1.0
-        for u in civUniques(civId) where u.pattern == "[]% unhappiness from the number of cities" { m *= 1 + u.double(0) / 100 }
+        let ctx = UniqueContext(civId: civId)
+        for u in civUniques(civId) where u.pattern == "[]% unhappiness from the number of cities" && conditionalsHold(u, ctx) { m *= 1 + u.double(0) / 100 }
         return m
     }
     /// "[-15]% maintenance cost for [all] buildings [in all cities]"

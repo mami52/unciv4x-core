@@ -78,7 +78,7 @@ extension GameState {
                 b.isWonder && requiredTechs(requiredTech: b.requiredTech, uniques: b.uniqueObjects).allSatisfy({ m.hasTech($0) })
                     && !isUnavailableBySettings(building: b) && b.uniqueTo == nil && !cities.contains { c in
                     if c.buildings.contains(b.name) { return true }
-                    let done = c.currentProduction == .building(b.name) ? c.productionStored : Double(c.inProgressConstructions[b.name] ?? 0)
+                    let done = Double(workDone(.building(b.name), in: c))
                     return done * 3 > Double(productionCost(.building(b.name), for: c.civId)) - done   // more than a quarter done
                 }
             }

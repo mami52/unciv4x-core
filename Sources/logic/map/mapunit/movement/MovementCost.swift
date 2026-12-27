@@ -21,7 +21,7 @@ extension GameState {
     func isEmbarked(_ unit: Unit) -> Bool { unit.def.isLand && (map[unit.coord]?.isWater ?? false) && !unit.promotionUniques.contains(where: { $0.pattern == "May travel on Water tiles without embarking" }) }
 
     func bridgesKnown(_ civId: Int) -> Bool {
-        civ(civId)?.transientTechs.contains { rs.techs[$0]?.uniques.contains("Roads connect tiles across rivers") == true } ?? false   // Unciv TechManager.roadsConnectAcrossRivers (transient)
+        civ(civId)?.transientTechs.contains { rs.techs[$0]?.uniqueObjects.contains { $0.pattern == "Roads connect tiles across rivers" } == true } ?? false   // Unciv TechManager.roadsConnectAcrossRivers (transient); by pattern - 5.0.4 (76d0bd31e) gives Engineering's unique a <Civilopedia link [Terrain/River]> modifier
     }
 
     /// Unciv TechManager.movementSpeedOnRoads: RoadStatus.Road.movement (0.5f), or movementImproved (1/3f) once the
@@ -42,7 +42,12 @@ extension GameState {
         if me.isBarbarian { return uncivTurns >= difficulty.turnBarbariansCanEnterPlayerTiles }   // Unciv gameInfo.turns
         if hasOpenBorders(civId, in: other) || areAtWar(civId, other) { return true }
         // Players can always pass through city-state tiles
-        return !isAIOrAutoPlaying(me.id) && oc.isCityState
+        guard oc.isCityState else { return false }
+        if !isAIOrAutoPlaying(me.id) { return true }
+        // 5.0.6 (793a65ec0): "AI majors can pass through the tiles of city-states that consider them friends, as in Civ V" -
+        // the city-state's isConsideredFriendlyTerritory()
+        return !me.isCityState && me.metCivs.contains(other) && (isFriend(civId, of: other) || isAlly(civId, of: other)
+            || hasOpenBorders(civId, in: other) || civUniques(civId).contains { $0.pattern == "City-State territory always counts as friendly territory" })
     }
 
     /// Unciv MapUnitCache.canEnterCityStates: CanTradeWithCityStateForGoldAndInfluence, or (4.22.18, d97039db3, Hostile

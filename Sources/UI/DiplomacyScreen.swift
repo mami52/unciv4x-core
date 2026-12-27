@@ -468,10 +468,10 @@ struct DiplomacyScreen: View {
     private func bonusLabels(_ header: String, _ bonuses: [String], bonusLevel: RelationshipLevel, current: RelationshipLevel, s: GameState) -> some View {
         let shown = bonuses.filter { uniqueIsPlayerFacing($0) }
         if !shown.isEmpty {
-            Text(L(header)).font(Theme.body).foregroundStyle(current == bonusLevel ? Color.green : Color.white)
+            Text(L(header)).font(Theme.body).foregroundStyle(current == bonusLevel ? Theme.good : Theme.cream)
             ForEach(shown, id: \.self) { b in
                 let applies = current == bonusLevel && s.conditionalsHold(Unique(b), GameState.UniqueContext(civId: s.playerId))
-                InlineIcons.text(LI(b), size: 12).font(Theme.small).multilineTextAlignment(.center).foregroundStyle(applies ? Color.green : Color.gray)
+                InlineIcons.text(LI(b), size: 12).font(Theme.small).multilineTextAlignment(.center).foregroundStyle(applies ? Theme.good : Theme.creamDim)
             }
         }
     }
@@ -593,7 +593,7 @@ struct DiplomacyScreen: View {
             Text(L("Tribute Willingness")).font(Theme.body)
             VStack(spacing: 2) {
                 ForEach(Array(mods.enumerated()), id: \.offset) { _, m in
-                    HStack { Text(L(m.0)); Spacer(); Text(Translations.shared.numberTr(m.1)) }.font(Theme.small).foregroundStyle(m.1 >= 0 ? Color.green : Color.red)
+                    HStack { Text(L(m.0)); Spacer(); Text(Translations.shared.numberTr(m.1)) }.font(Theme.small).foregroundStyle(m.1 >= 0 ? Theme.good : Theme.danger)
                 }
                 HStack { Text(L("Sum:")); Spacer(); Text(Translations.shared.numberTr(mods.reduce(0) { $0 + $1.1 })) }.font(Theme.small)
             }.frame(maxWidth: 360)

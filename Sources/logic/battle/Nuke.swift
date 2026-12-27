@@ -13,6 +13,9 @@ extension GameState {
         let radius = nukeBlastRadius(nuke)
         func attackable(_ other: Int?) -> Bool {
             guard let other, other != nuke.civId, let c = civ(other), c.isAlive, !isDefeated(c), !c.isBarbarian else { return true }
+            // Unciv 5.0.4 (80ab7f7d6, "Let barbarian nukes pick a target"): `if (attackerCiv.isBarbarian) return` - "Barbarians
+            // have no diplomacy with anyone but are at war with everyone"
+            if civ(nuke.civId)?.isBarbarian == true { return true }
             if civ(nuke.civId)?.metCivs.contains(other) != true { return false }
             return turnsToPeaceTreaty(nuke.civId, other) == 0
         }
@@ -80,12 +83,21 @@ extension GameState {
         // before the explosions (movement-arrow overlay)
         if let ni = unitIndex(unitId) { units[ni].attacksSinceTurnStart.append(target) }
 
+        // Unciv 5.0.6 (d80bcfdf9): "Collect owners of hit units and cities before the blast destroys them"
+        var nukedCivs: [Int] = []
+        func nuked(_ id: Int) { if id != attackingCiv && !nukedCivs.contains(id) { nukedCivs.append(id) } }
+        for c in hitTiles {
+            for u in units(at: c) { nuked(u.civId) }
+            if let hit = city(at: c) { nuked(hit.civId) }
+        }
+
         for c in hitTiles { doNukeExplosionForTile(attacker, c, nukeStrength: nukeStrength, isGroundZero: c == target) }
 
         // Instead of postBattleAction() just destroy the unit, all other functions are not relevant
         if let live = unit(unitId), unitHasUnique(live, "Self-destructs when attacking") { destroyUnit(unitId) }
-        // a penalty with every known civ
-        for known in knownCivs(attackingCiv) { setModifier(known.id, attackingCiv, .UsedNuclearWeapons, -50) }
+        // 5.0.6 (d80bcfdf9): a penalty with the civs hit by the blast - 5.0.5 gave it with every known civ -, where they have
+        // a DiplomacyManager with us (`getDiplomacyManager(attackingCiv)?.`)
+        for id in nukedCivs where civ(id)?.metCivs.contains(attackingCiv) == true { setModifier(id, attackingCiv, .UsedNuclearWeapons, -50) }
         if !cIsDefeated(attacker), let i = unitIndex(unitId) { units[i].attacksThisTurn += 1 }   // the movement is not spent
         return "Nuclear detonation at the target."
     }

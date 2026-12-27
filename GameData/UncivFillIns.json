@@ -1,5 +1,5 @@
 {
- "_comment": "Unciv keys a language's Unciv translation file leaves empty, filled for the screens that show them; read by L10n.fallback after Unciv's own entries. Unciv's .properties files are not edited. Also the 4.22.1 translations of five keys Unciv has since dropped or renamed (\"God of Craftsman\", now \"God of Craftsmen\"; the unused unit type \"Armor\"; three tutorial lines now written with \"a unit\") that this port's rulesets still show, kept since the bundled files became 4.22.18's. Since the bundled files became 5.0.1's: \"Off\" (the automatic promotions setting, a key new in 5.0.1) reads as the language's own \"Disabled\" - the label Unciv showed there until 5.0.1 - where the language has not translated it yet, and the three battle notifications 5.0.1 added for a city that alone lost HP (\"... has captured/raided/destroyed the defence of [city] ([amount2] HP)\") read as the language's own translation of the two-sided line without its \"([amount] HP)\".",
+ "_comment": "Unciv keys a language's Unciv translation file leaves empty, filled for the screens that show them; read by L10n.fallback after Unciv's own entries. Unciv's .properties files are not edited. Also the 4.22.1 translations of five keys Unciv has since dropped or renamed (\"God of Craftsman\", now \"God of Craftsmen\"; the unused unit type \"Armor\"; three tutorial lines now written with \"a unit\") that this port's rulesets still show, kept since the bundled files became 4.22.18's. Since the bundled files became 5.0.1's: \"Off\" (the automatic promotions setting, a key new in 5.0.1) reads as the language's own \"Disabled\" - the label Unciv showed there until 5.0.1 - where the language has not translated it yet, and the three battle notifications 5.0.1 added for a city that alone lost HP (\"... has captured/raided/destroyed the defence of [city] ([amount2] HP)\") read as the language's own translation of the two-sided line without its \"([amount] HP)\". Since the bundled files became 5.0.5's: \"Provides [baseUnitFilter] units every ≈[positiveAmount] turns\" (new in 5.0.5, empty in every language; it replaced \"Provides military units every ≈[positiveAmount] turns\", whose translations Unciv dropped) reads as the language's 5.0.4 translation of the old line, which does not name the unit filter; Turkish names it.",
  "Afrikaans": {
   "Personalities": "Persoonlikhede",
   "Great People": "Groot Mense",
@@ -15,7 +15,8 @@
   "Failed to set password!": "Kon nie die wagwoord stel nie!",
   "Awaiting response...": "Wag vir antwoord...",
   "Authentication failed": "Verifikasie het misluk",
-  "Please enter your server password": "Voer asseblief jou bedienerwagwoord in"
+  "Please enter your server password": "Voer asseblief jou bedienerwagwoord in",
+  "Decide later": "Besluit later"
  },
  "Bangla": {
   "Personalities": "ব্যক্তিত্বসমূহ",
@@ -39,7 +40,8 @@
   "Your current password has been succesfully verified": "Ваш цяперашні пароль паспяхова пацверджаны",
   "Your authentication status could not be determined": "Не ўдалося вызначыць ваш статус аўтэнтыфікацыі",
   "Awaiting response...": "Чакаем адказу...",
-  "Off": "Адключаны"
+  "Off": "Адключаны",
+  "Decide later": "Вырашыць пазней"
  },
  "Bosnian": {
   "Personalities": "Ličnosti",
@@ -56,7 +58,8 @@
   "Failed to set password!": "Postavljanje lozinke nije uspjelo!",
   "Awaiting response...": "Čeka se odgovor...",
   "Authentication failed": "Autentifikacija nije uspjela",
-  "Please enter your server password": "Unesite lozinku za server"
+  "Please enter your server password": "Unesite lozinku za server",
+  "Decide later": "Odluči kasnije"
  },
  "Bulgarian": {
   "Personalities": "Личности",
@@ -68,7 +71,8 @@
   "Your current password has been succesfully verified": "Текущата ви парола е потвърдена успешно",
   "Your authentication status could not be determined": "Статусът на удостоверяването ви не може да бъде определен",
   "Awaiting response...": "Изчакване на отговор...",
-  "Armor": "Брониран"
+  "Armor": "Брониран",
+  "Decide later": "Реши по-късно"
  },
  "Croatian": {
   "Personalities": "Osobnosti",
@@ -81,7 +85,9 @@
   "Off": "Onemogućeno",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Neprijateljski [unit] je zauzeo [cityName/ourNamedUnit] ([amount2] Životnih Bodova)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Neprijateljski [unit] je izvršio prepad na [cityName] ([amount2] Životnih Bodova)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Neprijateljski [RangedUnit] uništio je obranu [cityName] ([amount2] Životnih Bodova)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Neprijateljski [RangedUnit] uništio je obranu [cityName] ([amount2] Životnih Bodova)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Osigurava vojne jedinice svakih ≈[positiveAmount] poteza",
+  "Decide later": "Odluči kasnije"
  },
  "Czech": {
   "Personalities": "Osobnosti",
@@ -96,7 +102,9 @@
   "Off": "Vypnuta",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Nepřátelská jednotka [unit] zajala město [cityName/ourNamedUnit] ([amount2] zdraví)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Nepřátelská jednotka [unit] podnikla nájezd na město [cityName] ([amount2] zdraví)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Nepřátelská jednotka [RangedUnit] zničila obranu města [cityName] ([amount2] zdraví)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Nepřátelská jednotka [RangedUnit] zničila obranu města [cityName] ([amount2] zdraví)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Poskytuje vojenskou jednotku každých ≈[positiveAmount] tahů",
+  "Decide later": "Rozhodnout později"
  },
  "Dutch": {
   "Personalities": "Persoonlijkheden",
@@ -258,7 +266,9 @@
   "Off": "Uitgeschakeld",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Een vijandelijke [unit] heeft [cityName/ourNamedUnit] ([amount2] HP) ingenomen",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Een vijandige [unit] heeft [cityName] ([amount2] HP) geplunderd",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Een vijandelijke [RangedUnit] heeft de verdediging van [cityName] ([amount2] HP) vernietigd"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Een vijandelijke [RangedUnit] heeft de verdediging van [cityName] ([amount2] HP) vernietigd",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Levert militaire eenheden elke ≈[positiveAmount] beurten",
+  "Decide later": "Later beslissen"
  },
  "Esperanto": {
   "Personalities": "Personecoj",
@@ -270,7 +280,9 @@
   "Off": "Malebligita",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Malamika [unit] kaptis [cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Malamika [unit] trudenrabis [cityName] ([amount2] HP)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Malamika [RangedUnit] detruis la defendon de [cityName] ([amount2] HP)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Malamika [RangedUnit] detruis la defendon de [cityName] ([amount2] HP)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Provizas militajn unuojn proksimume ĉiujn [positiveAmount] vicojn",
+  "Decide later": "Decidi poste"
  },
  "Filipino": {
   "Personalities": "Mga Personalidad",
@@ -285,7 +297,9 @@
   "Off": "Hindi gumagana",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Isang kalaban na [unit] ang sumakop sa [cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Isang kalaban na [unit] ang lumusob sa [cityName] ([amount2] HP)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Winasak ng kalaban na [RangedUnit] ang depensa ng [cityName] ([amount2] HP)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Winasak ng kalaban na [RangedUnit] ang depensa ng [cityName] ([amount2] HP)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Nagbibigay ng mga yunit-militar kada ≈[positiveAmount] na tira",
+  "Decide later": "Magpasya mamaya"
  },
  "Finnish": {
   "Personalities": "Luonteet",
@@ -303,7 +317,8 @@
   "Awaiting response...": "Odotetaan vastausta...",
   "Authentication failed": "Tunnistautuminen epäonnistui",
   "Please enter your server password": "Anna palvelimen salasana",
-  "Armor": "Panssaroidut"
+  "Armor": "Panssaroidut",
+  "Decide later": "Päätä myöhemmin"
  },
  "Galician": {
   "Personalities": "Personalidades",
@@ -315,7 +330,9 @@
   "Off": "Desactivadas",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Un [unit] inimigo capturou [cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Un [unit] inimigo saqueou [cityName] ([amount2] HP)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Un [RangedUnit] inimigo esnaquizou as defensas de [cityName] ([amount2] HP)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Un [RangedUnit] inimigo esnaquizou as defensas de [cityName] ([amount2] HP)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Proporciona unidades militares cada ≈[positiveAmount] quendas",
+  "Decide later": "Decidir máis tarde"
  },
  "Greek": {
   "Personalities": "Προσωπικότητες",
@@ -332,7 +349,8 @@
   "Failed to set password!": "Ο ορισμός του κωδικού πρόσβασης απέτυχε!",
   "Awaiting response...": "Αναμονή απάντησης...",
   "Authentication failed": "Η ταυτοποίηση απέτυχε",
-  "Please enter your server password": "Εισαγάγετε τον κωδικό πρόσβασης του διακομιστή"
+  "Please enter your server password": "Εισαγάγετε τον κωδικό πρόσβασης του διακομιστή",
+  "Decide later": "Απόφαση αργότερα"
  },
  "Hindi": {
   "Personalities": "व्यक्तित्व",
@@ -349,7 +367,8 @@
   "Failed to set password!": "पासवर्ड सेट नहीं हो सका!",
   "Awaiting response...": "उत्तर की प्रतीक्षा है...",
   "Authentication failed": "प्रमाणीकरण विफल रहा",
-  "Please enter your server password": "कृपया अपना सर्वर पासवर्ड दर्ज करें"
+  "Please enter your server password": "कृपया अपना सर्वर पासवर्ड दर्ज करें",
+  "Decide later": "बाद में तय करें"
  },
  "Korean": {
   "Personalities": "성향",
@@ -792,7 +811,11 @@
   "Off": "비활성화",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "적 [unit]이(가) [cityName/ourNamedUnit] ([amount2] HP)을(를) 점령했습니다.",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "적 [unit]이(가) [cityName] ([amount2] HP)을(를) 습격했습니다.",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "적 [RangedUnit]이(가) [cityName] ([amount2] HP)의 방어선을 파괴했습니다."
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "적 [RangedUnit]이(가) [cityName] ([amount2] HP)의 방어선을 파괴했습니다.",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "약 [positiveAmount] 턴마다 군사 유닛 제공",
+  "Decide later": "나중에 결정",
+  "International Project": "국제 프로젝트",
+  "International Projects": "국제 프로젝트"
  },
  "Latin": {
   "Personalities": "Personae",
@@ -809,7 +832,8 @@
   "Off": "Debilitatum",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Centuria hostilis, quæ erat [unit], cepit [cityName/ourNamedUnit](m/um) ([amount2] salus)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Centuria hostilis, quæ erat [unit], est deprædata [cityName](m/um) ([amount2] salus)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Centuria hostilis, quæ erat [RangedUnit], interfecit defensionem urbis, quæ erat [cityName] ([amount2] salus)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Centuria hostilis, quæ erat [RangedUnit], interfecit defensionem urbis, quæ erat [cityName] ([amount2] salus)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Præbet centurias militares ≈[positiveAmount]-nis gressibus"
  },
  "Lithuanian": {
   "Personalities": "Charakteriai",
@@ -828,7 +852,9 @@
   "God of Craftsman": "Amatininkų dievas",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Priešo: [unit] užgrobė: [cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Priešo: [unit] apiplėšė: [cityName] ([amount2] HP)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Priešo [RangedUnit] pralaužė: [cityName] ([amount2] HP) gynybą"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Priešo [RangedUnit] pralaužė: [cityName] ([amount2] HP) gynybą",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Duoda ♮Karių per ≈[positiveAmount] \\nėjimų",
+  "Decide later": "Nuspręsti vėliau"
  },
  "Malay": {
   "Personalities": "Personaliti",
@@ -845,7 +871,8 @@
   "Please enter your server password": "Sila masukkan kata laluan pelayan anda",
   "Armor": "Perisai",
   "God of Craftsman": "Dewa Pertukangan",
-  "Off": "Batalkan"
+  "Off": "Batalkan",
+  "Decide later": "Putuskan kemudian"
  },
  "Maltese": {
   "Personalities": "Personalitajiet",
@@ -857,7 +884,8 @@
   "Off": "Diżattivata",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "L-unità tal-għadu, [unit] ħa lil [cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "L-unità tal-għadu, [unit] rrejdja l-belt ta' [cityName] ([amount2] HP)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "L-unità tal-għadu, [RangedUnit] kisser id-difiża ta' [cityName] ([amount2] HP)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "L-unità tal-għadu, [RangedUnit] kisser id-difiża ta' [cityName] ([amount2] HP)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Tipprovdi militar kull ≈[positiveAmount] dawriet"
  },
  "Navajo": {
   "Personalities": "Ádaatʼéhígíí",
@@ -882,7 +910,8 @@
   "Armor": "Panser",
   "God of Craftsman": "Handverksgud",
   "Clicking 'Next unit' moves to the next idle unit in the queue (as listed in Overview -> Units). After issuing an order to an unit, if 'Auto Unit Cycle' in Options -> Gameplay is enabled, you will automatically select the next idle unit.": "Ved å trykkja på 'Neste tropp' ser ein på den neste ventande troppen i køen (som vist i Oversyn -> Troppar). Etter å ha gjeve ordre til ein tropp, og om 'Sjølvstyrt troppsyklus' i Innstillingar -> Spel er slege på, går ein med ein gong til den neste ventande troppen.",
-  "Off": "Av"
+  "Off": "Av",
+  "Decide later": "Bestem senere"
  },
  "Persian_(Pinglish-DIN)": {
   "Personalities": "Šaxsiyathā",
@@ -1041,7 +1070,11 @@
   "Off": "Wyłączone",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Wroga jednostka [unit] zdobyła nasze miasto [cityName/ourNamedUnit] ([amount2] PŻ)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Wroga jednostka [unit] splądrowała [cityName] ([amount2] PŻ)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Wroga jednostka [RangedUnit] przełamała obronę miasta [cityName] ([amount2] PŻ)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Wroga jednostka [RangedUnit] przełamała obronę miasta [cityName] ([amount2] PŻ)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Zapewnia jednostki militarne co ≈[positiveAmount] ⏳tur",
+  "Decide later": "Zdecyduj później",
+  "International Project": "Projekt międzynarodowy",
+  "International Projects": "Projekty międzynarodowe"
  },
  "Portuguese": {
   "Personalities": "Personalidades",
@@ -1317,7 +1350,9 @@
   "Off": "Desativado",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Um(a) [unit] inimigo(a) capturou [cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Um(a) [unit] inimigo(a) saqueou [cityName] ([amount2] HP)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Um(a) [RangedUnit] inimigo(a) destruiu a defesa de [cityName] ([amount2] HP)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Um(a) [RangedUnit] inimigo(a) destruiu a defesa de [cityName] ([amount2] HP)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Fornece unidades militares a cada ≈[positiveAmount] de turnos",
+  "Decide later": "Decidir mais tarde"
  },
  "Romanian": {
   "Personalities": "Personalități",
@@ -1330,7 +1365,8 @@
   "Your authentication status could not be determined": "Starea autentificării tale nu a putut fi stabilită",
   "Armor": "Armură",
   "God of Craftsman": "Zeul meșteșugarilor",
-  "Off": "Dezactivat"
+  "Off": "Dezactivat",
+  "Decide later": "Decide mai târziu"
  },
  "Rusyn": {
   "Personalities": "Характеры",
@@ -1348,7 +1384,8 @@
   "Authentication failed": "Автентифікація ся не подарила",
   "Please enter your server password": "Уведьте, просиме, паролу до сервера",
   "Armor": "Панцирьноє машинство",
-  "God of Craftsman": "Буг ремеселникув"
+  "God of Craftsman": "Буг ремеселникув",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Пудтримат воєнными формованями кажджі ≈[positiveAmount]⏳"
  },
  "Spanish": {
   "Personalities": "Personalidades",
@@ -1450,7 +1487,11 @@
   "Off": "Desactivadas",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Un [unit] enemigo capturó [cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Un [unit] enemigo saqueó [cityName] ([amount2] HP)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Un [RangedUnit] enemigo destrozó las defensas de [cityName] ([amount2] HP)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Un [RangedUnit] enemigo destrozó las defensas de [cityName] ([amount2] HP)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Proporciona unidades militares cada ≈[positiveAmount] ⏳turnos",
+  "Decide later": "Decidir más tarde",
+  "International Project": "Proyecto internacional",
+  "International Projects": "Proyectos internacionales"
  },
  "Thai": {
   "Personalities": "บุคลิกภาพ",
@@ -1466,7 +1507,8 @@
   "Set a password to secure your userId": "ตั้งรหัสผ่านเพื่อปกป้องรหัสผู้ใช้ของคุณ",
   "Awaiting response...": "กำลังรอการตอบกลับ...",
   "Authentication failed": "การยืนยันตัวตนล้มเหลว",
-  "Please enter your server password": "โปรดป้อนรหัสผ่านเซิร์ฟเวอร์ของคุณ"
+  "Please enter your server password": "โปรดป้อนรหัสผ่านเซิร์ฟเวอร์ของคุณ",
+  "Decide later": "ตัดสินใจภายหลัง"
  },
  "Toki_Pona": {
   "Personalities": "nasin pilin",
@@ -1478,7 +1520,8 @@
   "Off": "ken ala",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "[unit] pi jan utala ante li kama jo e [cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "[unit] pi jan utala ante li pakala esun e [cityName] ([amount2] HP)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "[RangedUnit] pi jan utala ante li pakala e awen pi [cityName] ([amount2] HP)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "[RangedUnit] pi jan utala ante li pakala e awen pi [cityName] ([amount2] HP)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "li pana e tawa utala ale ≈[positiveAmount] tenpo musi"
  },
  "Traditional_Chinese": {
   "Personalities": "個性",
@@ -1616,7 +1659,11 @@
   "Off": "已關閉",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "敵方的[unit]佔領了[cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "敵方的[unit]劫掠了[cityName] ([amount2] HP)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "敵方的[RangedUnit]摧毀了[cityName]([amount2] HP)的防禦"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "敵方的[RangedUnit]摧毀了[cityName]([amount2] HP)的防禦",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "每經過≈[positiveAmount]回合提供一個軍事單位",
+  "Decide later": "稍後決定",
+  "International Project": "國際計畫",
+  "International Projects": "國際計畫"
  },
  "Turkish": {
   "Personalities": "Kişilikler",
@@ -1809,7 +1856,15 @@
   "Off": "Devre dışı",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Bir düşman [unit], [cityName/ourNamedUnit] ([amount2] can) şehrini ele geçirdi",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Bir düşman [unit], [cityName] ([amount2] can) şehrini yağmaladı",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Bir düşman [RangedUnit], [cityName] ([amount2] can) şehrinin savunmasını yok etti"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Bir düşman [RangedUnit], [cityName] ([amount2] can) şehrinin savunmasını yok etti",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Her ≈[positiveAmount] turda [baseUnitFilter] birim sağlıyor",
+  "Golden Age points": "Altın Çağ puanı",
+  "Stored Food": "Depolanan Yiyecek",
+  "Decide later": "Sonra karar ver",
+  "International Project": "Uluslararası Proje",
+  "International Projects": "Uluslararası Projeler",
+  "if our contribution is the highest": "en yüksek katkı bizimse",
+  "if contribution is above [countable]%": "katkımız %[countable] üzerindeyse"
  },
  "Ukrainian": {
   "Personalities": "Характери",
@@ -2024,7 +2079,11 @@
   "Off": "Вимкнені",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Ворожий підрозділ [unit] захопив місто [cityName/ourNamedUnit] ([amount2] ОЗ)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Ворожий підрозділ [unit] здійснив напад на місто [cityName] ([amount2] ОЗ)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Ворожий підрозділ [RangedUnit] знищив оборону міста [cityName] ([amount2] ОЗ)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Ворожий підрозділ [RangedUnit] знищив оборону міста [cityName] ([amount2] ОЗ)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Забезпечує військовими підрозділами кожні ≈[positiveAmount]⏳",
+  "Decide later": "Вирішити пізніше",
+  "International Project": "Міжнародний проєкт",
+  "International Projects": "Міжнародні проєкти"
  },
  "Zulu": {
   "Personalities": "Izinhlobo zobuntu",
@@ -2124,7 +2183,8 @@
   "In the Units overview, the same upgrade menu is available by clicking the unit icon in the \"Upgrade\" column. When an unit is upgradeable, the icon is lit if conditions are met (enough gold and/or resources), otherwise it is dimmed.": "In der Einheitenübersicht ist das gleiche Aufrüstungsmenü durch Anklicken des Einheitensymbols in der Spalte „Aufrüstung“ verfügbar. Wenn eine Einheit aufrüstbar ist, leuchtet das Symbol, wenn die Bedingungen erfüllt sind (genügend Gold und/oder Ressourcen), andernfalls ist es abgedunkelt.",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Eine feindliche [unit] Einheit hat [cityName/ourNamedUnit] ([amount2] LP) eingenommen",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Eine feindliche [unit] Einheit hat [cityName] ([amount2] LP) überfallen",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Eine feindliche [RangedUnit] Einheit hat die Verteidigung der Stadt [cityName] ([amount2] LP) zerstört"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Eine feindliche [RangedUnit] Einheit hat die Verteidigung der Stadt [cityName] ([amount2] LP) zerstört",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Liefert militärische Einheiten alle ≈[positiveAmount] Runden"
  },
  "French": {
   "An enemy [unit] ([amount] HP) has attacked  [cityName2]": "[unit] ennemi(e) ([amount] PV) a attaqué [cityName2]",
@@ -2207,7 +2267,11 @@
   "In the Units overview, the same upgrade menu is available by clicking the unit icon in the \"Upgrade\" column. When an unit is upgradeable, the icon is lit if conditions are met (enough gold and/or resources), otherwise it is dimmed.": "Dans la Vue d'ensemble des Unités, le même menu d'amélioration est disponible en cliquant sur l'icône d'unité se trouvant dans la colonne \"Améliorer\". Lorsqu'une unité peut être améliorée, l'icône est allumée si les conditions sont remplies (suffisamment d'or et/ou de ressources), ou dans le cas contraire, éteinte.",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "[unit] ennemi(e) a conquis [cityName/ourNamedUnit] ([amount2] PV)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "[unit] ennemi(e) a mis à sac [cityName] ([amount2] PV)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "[RangedUnit] ennemi(e) a détruit l'unité défensive de [cityName] ([amount2] PV)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "[RangedUnit] ennemi(e) a détruit l'unité défensive de [cityName] ([amount2] PV)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Fournit des unités militaires tous les ≈[positiveAmount] tours",
+  "Decide later": "Décider plus tard",
+  "International Project": "Projet international",
+  "International Projects": "Projets internationaux"
  },
  "Italian": {
   "GlobalUniques": "Abilità uniche globali",
@@ -2294,7 +2358,8 @@
   "In the Units overview, the same upgrade menu is available by clicking the unit icon in the \"Upgrade\" column. When an unit is upgradeable, the icon is lit if conditions are met (enough gold and/or resources), otherwise it is dimmed.": "Nella panoramica unità, lo stesso menu di aggiornamento è disponibile cliccando l'icona dell'unità nella colonna \"Aggiorna\". L'icona è illuminata se si incontrano i requisiti sia tecnologici che in termini di oro (e spesso risorse), altrimenti è scurita.",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "L'unità nemica [unit] ha conquistato [cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "L'unità nemica [unit] ha raso al suolo [cityName] ([amount2] HP)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "L'unità nemica [RangedUnit] ha distrutto le difese di [cityName] ([amount2] HP)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "L'unità nemica [RangedUnit] ha distrutto le difese di [cityName] ([amount2] HP)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Dona unità militari ogni ≈[positiveAmount] turni"
  },
  "Brazilian_Portuguese": {
   "An enemy [unit] ([amount] HP) has attacked  [cityName2]": "Um(a) [unit] inimigo(a) ([amount] HP) atacou [cityName2]",
@@ -2377,7 +2442,8 @@
   "In the Units overview, the same upgrade menu is available by clicking the unit icon in the \"Upgrade\" column. When an unit is upgradeable, the icon is lit if conditions are met (enough gold and/or resources), otherwise it is dimmed.": "Na visão geral das Unidades, o mesmo menu de melhoria está disponível clicando no ícone da unidade na coluna \"Melhorar\". Quando uma unidade é melhorável, o ícone acende se as condições forem atendidas (ouro e/ou recursos suficientes), caso contrário, ele fica esmaecido.",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Uma unidade inimiga [unit] capturou [cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Uma unidade inimiga [unit] invadiu [cityName] ([amount2] HP)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Uma unidade inimiga [RangedUnit] destruiu a defesa de [cityName] ([amount2] HP)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Uma unidade inimiga [RangedUnit] destruiu a defesa de [cityName] ([amount2] HP)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Fornece unidades militares a cada [positiveAmount] turnos"
  },
  "Russian": {
   "Disabled items are set for the current game only and are carried over when founding a new city.": "Запреты действуют только в текущей игре и переносятся на новые основанные города.",
@@ -2466,7 +2532,8 @@
   "In the Units overview, the same upgrade menu is available by clicking the unit icon in the \"Upgrade\" column. When an unit is upgradeable, the icon is lit if conditions are met (enough gold and/or resources), otherwise it is dimmed.": "Модернизация юнитов доступна также в Обзоре юнитов при нажатии на значок юнита в столбце Модернизация. Когда юниту доступна модернизация, значок загорается если достаточно золота или ресурсов, иначе он затемняется.",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "[unit] врага захватывает город [cityName/ourNamedUnit] ([amount2] ОЗ)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "[unit] врага грабит город [cityName] ([amount2] ОЗ)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "[RangedUnit] врага прорывает оборону города [cityName] ([amount2] ОЗ)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "[RangedUnit] врага прорывает оборону города [cityName] ([amount2] ОЗ)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Даёт военных юнитов каждые ≈[positiveAmount] ходов"
  },
  "Japanese": {
   "'...the location is one of the most beautiful to be found, holy and unapproachable, a worthy temple for the divine friend who has brought salvation and true blessing to the world.' - King Ludwig II of Bavaria": "「……その場所は見つけうる中で最も美しいもののひとつであり、神聖にして近寄りがたく、世界に救済と真の祝福をもたらした神なる友にふさわしい神殿である。」 - バイエルン王ルートヴィヒ2世",
@@ -2720,7 +2787,11 @@
   "Off": "無効",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "敵の[unit]が[cityName/ourNamedUnit]([amount2] HP)を占領しました",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "敵の[unit]が[cityName]([amount2] HP)を襲撃しました",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "敵の[RangedUnit]が[cityName]([amount2] HP)の防御を破壊しました"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "敵の[RangedUnit]が[cityName]([amount2] HP)の防御を破壊しました",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "約[positiveAmount]ターンごとの軍事ユニットの贈呈",
+  "Decide later": "後で決める",
+  "International Project": "国際プロジェクト",
+  "International Projects": "国際プロジェクト"
  },
  "Simplified_Chinese": {
   "'The Scourge of God' united the Hunnic tribes, and led them to great wealth and glory, antagonizing the Romans across his borders relentlessly.": "“上帝之鞭”统一了匈人各部落，带领他们获得了巨大的财富与荣耀，并对边境另一侧的罗马人无休止地发动进攻。",
@@ -2828,7 +2899,11 @@
   "Off": "已关闭",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "敌方的[unit]占领了[cityName/ourNamedUnit]([amount2]HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "敌方的[unit]劫掠了[cityName]([amount2]HP)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "敌方的[RangedUnit]摧毁了[cityName]的防御([amount2]HP)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "敌方的[RangedUnit]摧毁了[cityName]的防御([amount2]HP)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "每经过约[positiveAmount]回合提供一个军事单位",
+  "Decide later": "稍后决定",
+  "International Project": "国际项目",
+  "International Projects": "国际项目"
  },
  "Indonesian": {
   "An enemy [unit] ([amount] HP) has attacked  [cityName2]": "[unit] musuh ([amount] HP) telah menyerang kota [cityName2]",
@@ -2911,7 +2986,8 @@
   "In the Units overview, the same upgrade menu is available by clicking the unit icon in the \"Upgrade\" column. When an unit is upgradeable, the icon is lit if conditions are met (enough gold and/or resources), otherwise it is dimmed.": "Di gambaran Unit, menu peningkatan yang sama tersedia dengan mengeklik ikon unit di kolom \"Peningkatan\". Saat unit dapat ditingkatkan, ikonnya menyala jika kondisi-kondisi sudah terpenuhi (emas dan/atau sumber daya yang cukup), jika tidak ikonnya mati.",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "[unit] musuh telah merebut [cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "[unit] musuh telah menyerang [cityName] ([amount2] HP)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "[RangedUnit] musuh telah menghancurkan pertahanan [cityName] ([amount2] HP)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "[RangedUnit] musuh telah menghancurkan pertahanan [cityName] ([amount2] HP)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Memberikan unit militer setiap ≈[positiveAmount] giliran"
  },
  "Catalan": {
   "Armor": "blindades",
@@ -2922,7 +2998,9 @@
   "Off": "Desactivats",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Un/una [unit] enemic/ga ha capturat [cityName/ourNamedUnit] ([amount2] PV).",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Un/una [unit] enemic/ga ha saquejat [cityName] ([amount2] PV).",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Un [RangedUnit] enemic ha destruït la defensa de [cityName] ([amount2] PV)."
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Un [RangedUnit] enemic ha destruït la defensa de [cityName] ([amount2] PV).",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Proporciona unitats militars més o menys cada [positiveAmount] torns.",
+  "Decide later": "Decideix més tard"
  },
  "Hungarian": {
   "Armor": "Páncélozott",
@@ -2932,7 +3010,8 @@
   "In the Units overview, the same upgrade menu is available by clicking the unit icon in the \"Upgrade\" column. When an unit is upgradeable, the icon is lit if conditions are met (enough gold and/or resources), otherwise it is dimmed.": "Az egységek áttekintésében ugyanez a korszerűsítési menü érhető el a „Korszerűsítés” oszlopban található egységikonra kattintva. Ha egy egység fejleszthető, az ikon világít, ha a feltételek teljesülnek (elég arany és/vagy nyersanyag), egyébként elhomályosul.",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Egy ellenséges [unit] elfoglalta [cityName/ourNamedUnit] ([amount2] ÉP) városát",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Egy ellenséges [unit] kifosztotta [cityName] ([amount2] ÉP) városát",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Egy ellenséges [RangedUnit] megsemmisítette [cityName] ([amount2] ÉP) védelmét"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Egy ellenséges [RangedUnit] megsemmisítette [cityName] ([amount2] ÉP) védelmét",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Katonai egységeket biztosít körülbelül minden [positiveAmount]. körben"
  },
  "Swedish": {
   "Armor": "Pansar",
@@ -2943,7 +3022,9 @@
   "Off": "Inaktiverad",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "En fientlig [unit] har erövrat [cityName/ourNamedUnit] ([amount2] KP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "En fientlig [unit] har plundrat [cityName] ([amount2] KP)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "En fientlig [RangedUnit] har slagit ut försvaret i [cityName] ([amount2] KP)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "En fientlig [RangedUnit] har slagit ut försvaret i [cityName] ([amount2] KP)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Ger militära enheter med ungefär [positiveAmount] drags mellanrum",
+  "Decide later": "Bestäm senare"
  },
  "Vietnamese": {
   "Armor": "giáp",
@@ -2954,6 +3035,10 @@
   "Off": "Vô hiệu hóa",
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "[unit] địch đã chiếm giữ [cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Một [unit] địch đã đột kích vào [cityName] ([amount2] HP)",
-  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Một [RangedUnit] địch đã phá hủy hàng phòng thủ của [cityName] ([amount2] HP)"
+  "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Một [RangedUnit] địch đã phá hủy hàng phòng thủ của [cityName] ([amount2] HP)",
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Cung cấp các đơn vị quân mỗi ≈ [positiveAmount] lượt",
+  "Decide later": "Quyết định sau",
+  "International Project": "Dự án quốc tế",
+  "International Projects": "Dự án quốc tế"
  }
 }

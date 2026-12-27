@@ -783,14 +783,6 @@ extension GameState {
         }
         return path.reversed()
     }
-
-    func isHighlyDesirableTile(_ c: HexCoord, civId: Int, city: City) -> Bool {
-        guard let t = map[c], t.ownerCivId == nil, visibleTiles(for: civId).contains(c), map.neighbors(of: c).contains(where: { city.tiles.contains($0) }) else { return false }
-        if t.naturalWonder != nil { return true }
-        if let r = t.resource, canSeeResource(r, civId: civId), rs.resources[r]?.resourceType == "Luxury", (resourceCounts(civId)[r] ?? 0) < 2 { return true }
-        let y = yields(of: t, for: civId)
-        return y.food + y.production >= 3
-    }
 }
 
 // MARK: - Unciv TradeAutomation.getCounteroffer / DiplomacyAutomation.checkMilitaryPresenceNearBorder / NextTurnAutomation.freeUpSpaceResources

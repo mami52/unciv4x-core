@@ -10,7 +10,7 @@ import Foundation
 enum UniqueTarget: String {
     case global = "Global", nation = "Nation", personality = "Personality", era = "Era", tech = "Tech"
     case policy = "Policy", founderBelief = "FounderBelief", followerBelief = "FollowerBelief"
-    case building = "Building", wonder = "Wonder"
+    case building = "Building", wonder = "Wonder", internationalProject = "InternationalProject"
     case unit = "Unit", unitType = "UnitType", promotion = "Promotion"
     case terrain = "Terrain", improvement = "Improvement", resource = "Resource", ruins = "Ruins"
     case globalUniques = "GlobalUniques", speed = "Speed", difficulty = "Difficulty"

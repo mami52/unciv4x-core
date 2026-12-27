@@ -9,8 +9,9 @@ import Foundation
 extension GameState {
     // MARK: - ReligiousUnitAutomation
 
-    /// Unciv ReligiousUnitAutomation.automateMissionary
-    func automateMissionary(_ unitId: Int) {
+    /// Unciv ReligiousUnitAutomation.automateMissionary. 5.0.6 (39a09fb01): `dangerousTiles` are never chosen as a
+    /// destination, and where every reachable tile of a city is dangerous the next best city is tried, five at most
+    func automateMissionary(_ unitId: Int, dangerousTiles: Set<HexCoord>) {
         guard let unit = unit(unitId), let civ = civ(unit.civId) else { return }
         guard let religion = unit.religion, religion == civ.religionName else { disband(unitId: unitId); return }
         let ourWithout = cities(of: unit.civId).filter { majorityReligion(of: $0) != religion }
@@ -22,22 +23,28 @@ extension GameState {
             return true
         }
         func rank(_ city: City) -> Int { city.coord.distance(to: unit.coord) + (hasFlag(unit.civId, city.civId, "AgreedToNotSpreadReligion") ? 10 : 0) }
-        let city: City?
-        if !ourWithout.isEmpty { city = ourWithout.min { $0.coord.distance(to: unit.coord) < $1.coord.distance(to: unit.coord) } }
+        /// Kotlin sortedBy: stable
+        func sorted(_ list: [City], by key: (City) -> Int) -> [City] {
+            list.enumerated().map { (key($0.element), $0.offset, $0.element) }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map { $0.2 }
+        }
+        let candidates: [City]
+        if !ourWithout.isEmpty { candidates = sorted(ourWithout) { $0.coord.distance(to: unit.coord) } }
         else {
             // Unciv 4.22.15: `civ.getKnownCivs().filterNot { it.isAtWarWith(civ) }.flatMap { it.cities() }` - known civs in
             // diplomacy order, each its cities whose centre we have explored - then majority, the inquisitor estimate
-            // and the agreement; minByOrNull keeps the first of equal ranks, so that walk is the tie-break.
-            city = knownCivs(unit.civId).filter { !areAtWar(unit.civId, $0.id) }.flatMap { cities(of: $0.id).filter { civ.explored.contains($0.coord) } }
-                .filter { majorityReligion(of: $0) != religion && !isProbablyProtectedByInquisitor($0, fromReligion: religion, viewer: unit.civId) && validTarget($0) }.min { rank($0) < rank($1) }
+            // and the agreement; the sort keeps the first of equal ranks, so that walk is the tie-break.
+            candidates = sorted(knownCivs(unit.civId).filter { !areAtWar(unit.civId, $0.id) }.flatMap { cities(of: $0.id).filter { civ.explored.contains($0.coord) } }
+                .filter { majorityReligion(of: $0) != religion && !isProbablyProtectedByInquisitor($0, fromReligion: religion, viewer: unit.civId) && validTarget($0) }) { rank($0) }
         }
-        guard let target = city else { return }
         // Unciv `city.getTiles()` walks the city's HashSet<Vector2>, and `sortedBy { aerialDistance }` is stable: two
         // tiles at the same distance keep that walk's order (fresh turn 159: Persia's prophet took 0,2, not 1,3).
-        let destination = uncivTileWalk(target).filter { canUnitEnter(unit, $0) || $0 == unit.coord }.enumerated()
-            .sorted { ($0.element.distance(to: unit.coord), $0.offset) < ($1.element.distance(to: unit.coord), $1.offset) }
-            .map { $0.element }.first { canReach(unit, $0) }
-        guard let d = destination else { return }
+        var found: (city: City, tile: HexCoord)? = nil
+        for c in candidates.prefix(5) {
+            if let d = uncivTileWalk(c).filter({ (canUnitEnter(unit, $0) || $0 == unit.coord) && !dangerousTiles.contains($0) }).enumerated()
+                .sorted(by: { ($0.element.distance(to: unit.coord), $0.offset) < ($1.element.distance(to: unit.coord), $1.offset) })
+                .map({ $0.element }).first(where: { canReach(unit, $0) }) { found = (c, d); break }
+        }
+        guard let (target, d) = found else { return }
         if epochsDebug, epochsTraceUnit == "\(civ.nation)/\(unit.name)" {
             print("TRACEM t=\(turn) at=\(uncivPosition(unit.coord)) target=\(target.name) maj=\(majorityReligion(of: target) ?? "-") ours=\(ourWithout.map { $0.name }) dest=\(uncivPosition(d)) fol=\(followers(of: target).sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" })")
         }
@@ -53,17 +60,22 @@ extension GameState {
                 && unitHasUnique(u, Self.preventSpreadingReligion) }
         }
     }
-    /// Unciv ReligiousUnitAutomation.automateInquisitor
-    func automateInquisitor(_ unitId: Int) {
+    /// Unciv ReligiousUnitAutomation.automateInquisitor (5.0.6, 39a09fb01: never towards one of `dangerousTiles`)
+    func automateInquisitor(_ unitId: Int, dangerousTiles: Set<HexCoord>) {
         guard let unit = unit(unitId), let civ = civ(unit.civId) else { return }
         guard let religion = unit.religion, religion == civ.religionName else { disband(unitId: unitId); return }
         let holyCity = holyCityOfOwnReligion(civ)
         let cityToConvert = determineBestInquisitorCityToConvert(unit)
         let deficit = cityToConvert.map { pressureDeficit(of: $0, religion: religion) } ?? 0
-        let toProtect = cities(of: unit.civId).filter { majorityReligion(of: $0) == religion && (!isProtectedByInquisitor($0) || map.neighbors(of: $0.coord).contains(unit.coord)) }.max { $0.population < $1.population }
+        let toProtect = cities(of: unit.civId).filter { majorityReligion(of: $0) == religion && (!isProtectedByInquisitor($0) || $0.coord.distance(to: unit.coord) <= 1) }.max { $0.population < $1.population }   // Unciv 5.0.4 (f9e588a86): `it.getCenterTile().aerialDistanceTo(unitTile) <= 1` - the city's own tile too (it was `unitTile in getNeighbors()`)
         var destination: City? = nil
         if let c = cityToConvert, (c.id == holyCity?.id || deficit > 3000 /* Constants.aiPreferInquisitorOverMissionaryPressureDifference */ || (c.holyCityOf == religion && !c.isHolyCity)), unitHasUnique(unit, Self.canRemoveHeresy) { destination = c }
-        else if let p = toProtect, unitHasUnique(unit, Self.preventSpreadingReligion) { destination = (holyCity != nil && !isProtectedByInquisitor(holyCity!)) ? holyCity : p }
+        else if let p = toProtect, unitHasUnique(unit, Self.preventSpreadingReligion) { 
+            // Unciv 5.0.4 (f9e588a86): "if we are the ones protecting the holy city, stay there instead of leaving it
+            // unprotected" - `holyCity != null && (!holyCity.isProtectedByInquisitor() || holyCity.getCenterTile()
+            // .aerialDistanceTo(unitTile) <= 1)`; 5.0.1 left a holy city it protected itself every other turn
+            destination = (holyCity != nil && (!isProtectedByInquisitor(holyCity!) || holyCity!.coord.distance(to: unit.coord) <= 1)) ? holyCity : p
+        }
         else if let c = cityToConvert { destination = c }
         guard let dest = destination else { return }
         // Unciv `.sortedBy { it.aerialDistanceTo(unit.currentTile) }` - stable, and the six neighbours of a
@@ -72,7 +84,7 @@ extension GameState {
         // neighbours we have explored, in the same order (4.22.18 read Tile.neighbors, every one of them). The
         // `unitView.getTile() in it.getCenterTile().getNeighbors()` above reads the same list, but the unit's own tile is
         // always explored.
-        let tile = map.neighbors(of: dest.coord).filter { civ.explored.contains($0) }.filter { canUnitEnter(unit, $0) || $0 == unit.coord }
+        let tile = map.neighbors(of: dest.coord).filter { civ.explored.contains($0) }.filter { (canUnitEnter(unit, $0) || $0 == unit.coord) && !dangerousTiles.contains($0) }
             .enumerated().sorted { ($0.element.distance(to: unit.coord), $0.offset) < ($1.element.distance(to: unit.coord), $1.offset) }.map { $0.element }.first { canReach(unit, $0) }
         guard let t = tile else { return }
         // INQTRACE=1: the decision's inputs, beside the reference's own (measurement only)

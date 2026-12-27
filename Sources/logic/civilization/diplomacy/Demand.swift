@@ -28,9 +28,10 @@ extension GameState {
         }
     }
 
-    /// Unciv NextTurnAutomation.respondToDemandAlert
+    /// Unciv NextTurnAutomation.respondToDemandAlert. 5.0.4 (0c74fe302): `isRelationshipLevelGE(RelationshipLevel.Ally)` -
+    /// "AI agrees to an ally's demands"; it was isRelationshipLevelGT(Ally), which nothing is.
     func respondToDemand(_ demand: Demand, from civId: Int, to other: Int) {
-        if threatAssessment(other, civId) >= .high || relationshipLevel(other, civId) > .ally { agreeToDemand(demand, from: civId, by: other) }
+        if threatAssessment(other, civId) >= .high || relationshipLevel(other, civId) >= .ally { agreeToDemand(demand, from: civId, by: other) }
         else { refuseDemand(demand, from: civId, by: other) }
     }
 

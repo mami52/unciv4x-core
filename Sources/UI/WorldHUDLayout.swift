@@ -38,10 +38,16 @@ struct WorldHUDLayout: Layout {
 
     /// Unciv's stage height (the world screen's, the top bar included): the tile info's height cap is a share of it
     var stageHeight: CGFloat
+    /// The notch at one side of the widened stage (CutoutZone, on the stage's height) and the minimap's top edge there: the
+    /// bottom right corner moves in off the strip beside the notch only when the minimap reaches up to it
+    var cutout: CutoutZone? = nil
+    var minimapTop: CGFloat? = nil
 
     /// The inset of the bottom corners: the unit table, the minimap and the tile info 10 from the edges. Ours - Unciv puts
     /// the bottomUnitTable at (0, 0) and the minimapWrapper at `x = stage.width - width`, y = 0, in the corners themselves
     static let pad: CGFloat = 10
+    /// The minimap's bottom inset on the side of the notch
+    static let padBesideCutout: CGFloat = 4
     /// Unciv `bottomTileInfoTable.y = minimapWrapper.height + 5f`: the gap between the tile info and its neighbours (Theme.stage)
     static let gap: CGFloat = Theme.stage(5)
     /// Unciv WorldScreen.updateGameplayButtons: `statusButtons.setPosition(stage.width - statusButtons.width - 10, topBar.y -
@@ -165,6 +171,11 @@ struct WorldHUDLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         func slot(_ s: Slot) -> LayoutSubview? { subviews.first { $0[SlotKey.self] == s } }
         let w = bounds.width, h = bounds.height
+        // what stands level with the notch keeps the stage's own edge: `pad` of the strip is already left free
+        let insetLeading = max(0, (cutout?.leading ?? 0) - Self.pad), insetTrailing = max(0, (cutout?.trailing ?? 0) - Self.pad)
+        let clusterInset = cutout.map { (minimapTop ?? .infinity) < $0.bottom } == true ? insetTrailing : 0
+        // beside the notch the corner stands a little lower, so the usual minimap ends just below the Dynamic Island
+        let clusterPad = (cutout?.trailing ?? 0) > 0 ? Self.padBesideCutout : Self.pad
         var tutorial: CGRect? = nil, status: CGRect? = nil, unit: CGRect? = nil, battle: CGRect? = nil, cluster: CGRect? = nil
         var tileInfoRect: CGRect? = nil
         // Unciv WorldScreen.displayTutorialTaskOnUpdate: `tutorialTaskTable.centerX(stage)` hanging from the top bar
@@ -186,8 +197,8 @@ struct WorldHUDLayout: Layout {
         if let v = slot(.cluster) {
             let p = ProposedViewSize(width: w - 2 * Self.pad, height: h - Self.pad)
             let s = v.sizeThatFits(p)
-            cluster = CGRect(x: bounds.maxX - Self.pad - s.width, y: bounds.maxY - Self.pad - s.height, width: s.width, height: s.height)
-            v.place(at: CGPoint(x: bounds.maxX - Self.pad, y: bounds.maxY - Self.pad), anchor: .bottomTrailing, proposal: p)
+            cluster = CGRect(x: bounds.maxX - Self.pad - clusterInset - s.width, y: bounds.maxY - clusterPad - s.height, width: s.width, height: s.height)
+            v.place(at: CGPoint(x: bounds.maxX - Self.pad - clusterInset, y: bounds.maxY - clusterPad), anchor: .bottomTrailing, proposal: p)
         }
         // Unciv bottomUnitTable (x = 0, y = 0) with the unitActionsTable standing on it: offered the half of the room left of
         // the minimap that the HStack it stood in shared with the Spacer pushing the minimap right
@@ -197,6 +208,8 @@ struct WorldHUDLayout: Layout {
             let s = v.sizeThatFits(p)
             unit = CGRect(x: bounds.minX + Self.pad, y: bounds.maxY - Self.pad - s.height, width: s.width, height: s.height)
             v.place(at: CGPoint(x: bounds.minX + Self.pad, y: bounds.maxY - Self.pad), anchor: .bottomLeading, proposal: p)
+            // the action rows level with the notch are drawn that much further in (clearOfCutout)
+            if let c = cutout, bounds.maxY - stageHeight + c.bottom > bounds.maxY - Self.pad - s.height { unit?.size.width += insetLeading }
         }
         // Unciv BattleTable: `setPosition(stage.width / 2 - width / 2, 5f)`, Theme.stage - moved right of the unit table where
         // it would lie over it (battleTableX)
@@ -220,7 +233,8 @@ struct WorldHUDLayout: Layout {
         }
         if let v = slot(.tileInfo) {
             let natural = v.sizeThatFits(ProposedViewSize(width: Self.tileInfoMaxWidth, height: nil))
-            let at = Self.placeTileInfo(bounds: bounds, natural: natural, stageHeight: max(stageHeight, h), statusButtons: status,
+            let safe = CGRect(x: bounds.minX + insetLeading, y: bounds.minY, width: w - insetLeading - insetTrailing, height: h)
+            let at = Self.placeTileInfo(bounds: safe, natural: natural, stageHeight: max(stageHeight, h), statusButtons: status,
                                         tutorialTask: tutorial, unitTable: unit, battle: battle, cluster: cluster)
             Self.lastTileInfo = TileInfoRecord(placement: at, cluster: cluster)
             // as wide as its lines in the room there, as high as they are up to the cap (TileInfoTableView scrolls beyond it)

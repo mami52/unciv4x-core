@@ -291,6 +291,11 @@ final class DevConsole {
     static let civWideStats: Set<String> = ["Gold", "Science", "Culture", "Faith", "Happiness"]
     /// Unciv RiverGenerator.RiverDirections: the six clock positions a river edge can be named by.
     static let riverDirections: [(String, Int)] = [("North", HexCoord.dirN), ("NorthEast", HexCoord.dirNE), ("SouthEast", HexCoord.dirSE), ("South", HexCoord.dirS), ("SouthWest", HexCoord.dirSW), ("NorthWest", HexCoord.dirNW)]
+    /// Unciv UnitActionType.entries but TriggerUnique, in order
+    static let unitActionTypes = ["StopEscortFormation", "EscortFormation", "Automate", "StopAutomation", "StopMovement", "Sleep", "SleepUntilHealed", "Fortify",
+        "FortifyUntilHealed", "Guard", "Explore", "StopExploration", "Upgrade", "Transform", "Pillage", "Paradrop", "AirSweep", "SetUp", "FoundCity", "Repair",
+        "CreateImprovement", "HurryResearch", "HurryPolicy", "HurryWonder", "HurryBuilding", "ConductTradeMission", "FoundReligion", "SpreadReligion", "RemoveHeresy",
+        "EnhanceReligion", "GiftUnit", "Skip", "AddInCapital"]
     /// Unciv DiplomacyFlags.entries, in order
     static let diplomacyFlags = ["DeclinedLuxExchange", "DeclinedPeace", "DeclinedResearchAgreement", "DeclinedEmbassy", "DeclinedOpenBorders", "DeclaredWar", "DeclarationOfFriendship", "DeclinedDeclarationOfFriendship", "DefensivePact", "DeclinedDefensivePact", "DeclinedJoinWarOffer", "ResearchAgreement", "BorderConflict", "TilesStolen", "SettledCitiesNearUs", "AgreedToNotSettleNearUs", "IgnoreThemSettlingNearUs", "SpreadReligionInOurCities", "AgreedToNotSpreadReligion", "IgnoreThemSpreadingReligion", "DiscoveredSpiesInOurCities", "AgreedToNotSendSpies", "IgnoreThemSendingSpies", "AgreedToNotAttackUs", "MilitaryPresenceNearBorderOrAttackedUsDespitePromise", "IgnoreMilitaryPresenceNearBorder", "ProvideMilitaryUnit", "MarriageCooldown", "NotifiedAfraid", "RecentlyPledgedProtection", "RecentlyWithdrewProtection", "AngerFreeIntrusion", "RememberDestroyedProtectedMinor", "RememberAttackedProtectedMinor", "RememberBulliedProtectedMinor", "RememberSidedWithProtectedMinor", "Denunciation", "WaryOf", "Bullied", "RecentlyAttacked", "ResourceTradesCutShort"]
 
@@ -405,6 +410,7 @@ final class DevConsole {
         case "gpName": return rs.unitOrder.filter { rs.units[$0]?.isGreatPerson == true }
         case "quest": return rs.quests.map { $0.name }
         case "cityState": return state.civs.filter { $0.isCityState }.map { $0.nation }
+        case "unitAction": return DevConsole.unitActionTypes   // Unciv 5.0.6 (505c83314)
         default: return []
         }
     }
@@ -511,6 +517,18 @@ final class DevConsole {
                 return .ok
             },
             "activatetrigger": triggerAction("unit"),
+            // Unciv 5.0.6 (505c83314): `unit action <unitAction>` - UnitActions.invokeUnitAction: the first enabled action of
+            // that type, of a unit of any civ; the autocomplete offers the types the unit has now
+            "action": ConsoleAction("unit action <unitAction>", autocomplete: { c, p in
+                let u = try c.selectedUnit()
+                let types = UnitPanel.actions(c.state, unit: u, controller: c.controller).compactMap { UnitPanel.uncivType($0.id) }.filter { DevConsole.unitActionTypes.contains($0) }
+                return CliInput.autocomplete(p.last ?? .empty, types.map { CliInput($0) }, c)
+            }) { c, p in
+                let type = try p[0].enumValue("UnitActionType", DevConsole.unitActionTypes)
+                let u = try c.selectedUnit()
+                guard c.controller.invokeUnitAction(u, type) else { return .error("\(u.name) did not perform \(type) successfully") }
+                return .ok
+            },
         ])
     }
 
@@ -1189,7 +1207,7 @@ extension GameState {
         if bonusUniques.contains("Provides a unique luxury") {   // UniqueType.CityStateUniqueLuxury
             civ.cityStateResource = allMercantileResources.isEmpty ? nil : allMercantileResources[Int(rng.nextInt(until: Int32(allMercantileResources.count)))]
         }
-        if bonusUniques.contains(where: { $0.hasPrefix("Provides military units every") }) {   // UniqueType.CityStateMilitaryUnits
+        if bonusUniques.contains(where: { GameState.isCityStateMilitaryUnitsUnique($0) }) {   // UniqueType.CityStateMilitaryUnits / CityStateMilitaryUnitsOld (5.0.5)
             let startEraIndex = rs.eraIndex(settings.startingEra)
             let possibleUnits = rs.unitOrder.compactMap { rs.units[$0] }.filter { u in
                 // unit.availableInEra(ruleset, startingEra): no tech, or a tech of the starting era or before
@@ -1291,8 +1309,8 @@ extension GameState {
     }
 }
 
-/// Unciv UniqueType.entries (4.22.1, read off the jar; the four types of Unciv 5.0.1 - fcbde4152, 8a7c16ee8 - added by hand
-/// in their place): each type's placeholder text, and for the (unit) triggerable
+/// Unciv UniqueType.entries (4.22.1, read off the jar; the four types of Unciv 5.0.1 - fcbde4152, 8a7c16ee8 - and 5.0.4's
+/// "Cannot upgrade" - ad2ba56ff - added by hand in their place; 5.0.5's unit gift of a city-state - 2831b215d - likewise): each type's placeholder text, and for the (unit) triggerable
 /// ones the flags and the text - what `activatetrigger` looks a unique up in and offers as templates.
 enum ConsoleUniqueTypes {
     struct Entry {
@@ -1341,7 +1359,7 @@ enum ConsoleUniqueTypes {
 0	[]% Production towards any buildings that already exist in the Capital
 0	[]% Yield from pillaging tiles
 0	[]% Health from pillaging tiles
-0	Provides military units every ≈[] turns
+0	Provides [] units every ≈[] turns
 0	Provides a unique luxury
 0	Military Units gifted from City-States start with [] XP
 0	Militaristic City-States grant units [] times as fast when you are at war with a common nation
@@ -1594,6 +1612,7 @@ enum ConsoleUniqueTypes {
 0	Can see invisible [] units
 0	May upgrade to [] through ruins-like effects
 0	Can upgrade to []
+0	Cannot upgrade
 0	Destroys tile improvements when attacking
 0	Cannot move
 0	Double movement in []

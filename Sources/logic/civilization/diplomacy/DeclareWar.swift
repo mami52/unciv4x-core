@@ -136,7 +136,7 @@ extension GameState {
             addAlert(b, .WarDeclaration, "\(a)")
             notify(b, "[\(an)] has declared war on us!", category: .Diplomacy, icons: [bn, "War", an])
             for t in onlookers { notify(t, "[\(an)] has declared war on [\(bn)]!", category: .Diplomacy, icons: [bn, "War", an]) }
-        case .defensivePactWar, .cityStateAllianceWar, .joinWar:
+        case .defensivePactWar, .cityStateAllianceWar, .protectedCityStateWar, .joinWar:
             guard let al = allyCiv, let aln = civ(al)?.nation else { return }
             addAlert(b, .WarDeclaration, "\(a)")
             let pact = warType == .defensivePactWar
@@ -189,7 +189,8 @@ extension GameState {
         // If we attacked, then we need to end all of our defensive pacts according to Civ 5
         if isOffensiveWar { removeDefensivePacts(x, atWarWith: y) }
         if let xi = civIndex(x) {
-            let evNew = civs[xi].atWarWith.insert(y).inserted
+            var evNew = false
+            withCityStateBonusCacheUpdate(x, y) { evNew = civs[xi].atWarWith.insert(y).inserted }
             civs[xi].warStartTurn[y] = turn
             if GameState.evlogOn, evNew { ev(x, "WAR", EvLog.name(civ(y)?.nation ?? "civ\(y)"), "war") }   // EVLOG: diplomaticStatus = War
         }
@@ -207,7 +208,8 @@ extension GameState {
         if civ(x)?.isCityState == true, let yi = civIndex(y) { civs[yi].protectedCityStates.remove(x) }
         removeModifier(x, y, .YearsOfPeace)
         setFlag(x, y, "DeclinedPeace", rs.constants.minimumWarDuration)   // AI won't propose peace for 10 turns
-        setFlag(x, y, "DeclaredWar", rs.constants.minimumWarDuration)     // AI won't agree to trade for 10 turns
+        // 5.0.6 (a40eab4a2): "A city-state joining its ally's war chose nothing, so neither side is held to the minimum war duration"
+        if warType != .cityStateAllianceWar { setFlag(x, y, "DeclaredWar", rs.constants.minimumWarDuration) }   // AI won't agree to trade for 10 turns
         removeFlag(x, y, "BorderConflict")
         removeEmbassies(x, y)   // war results in removal of embassies for both sides
     }
@@ -277,19 +279,28 @@ extension GameState {
             // Spectator, whose file got "WarMongerer":-5 toward Persia and France in scen deity played with a human seat
             for third in knownCivs(a) where !third.isSpectator {
                 // `thirdCiv.getDiplomacyManager(otherCiv)?.isRelationshipLevelGT(Competitor) != false`: true when unknown
-                let notEnemies = third.id == b || !third.metCivs.contains(b) || relationshipLevel(third.id, b) > .competitor
+                let notEnemies = third.id == b || !third.metCivs.contains(b) || isRelationshipLevelGT(third.id, b, .competitor)
                 if !areAtWar(third.id, b) && notEnemies && third.id != allyCiv { addModifier(third.id, a, .WarMongerer, -5) }
             }
         }
         // Apply shared enemy modifiers - weighed by the DECLARER's loyalty
         let loyal = personality(of: a).modifierFocus(.loyal, 0.3)
+        // Unciv 5.0.4 (309d4a779) addSharedEnemyInfluence: "a city-state gains 10 influence per declaration against its
+        // enemy, but only up to Friend (30), so a chain of declarations in one turn cannot stack it into an alliance" -
+        // `val roomBelowFriend = 30f - cityStateDiplomacy.influence; if (roomBelowFriend <= 0f) return;
+        // addInfluence(minOf(10f, roomBelowFriend))`, on the stored influence
+        func addSharedEnemyInfluence(_ cityState: Int, _ major: Int) {
+            let roomBelowFriend = Float(30) - Float(civ(cityState)?.influence[major] ?? 0)
+            if roomBelowFriend <= 0 { return }
+            addInfluence(cityState: cityState, major: major, Double(min(Float(10), roomBelowFriend)))
+        }
         for third in commonKnownCivIds(a, b) {
             guard let t = civ(third) else { continue }
             if (areAtWar(third, b) || third == allyCiv) && !areAtWar(third, a) {
-                if t.isCityState { addInfluence(cityState: third, major: a, 10) }   // improve our relations
+                if t.isCityState { addSharedEnemyInfluence(third, a) }   // improve our relations
                 else { addModifier(third, a, .SharedEnemy, Double(Float(5) * Float(loyal))) }
             } else if areAtWar(third, a) {
-                if t.isCityState { addInfluence(cityState: third, major: b, 10) }   // improve their relations
+                if t.isCityState { addSharedEnemyInfluence(third, b) }   // improve their relations
                 else { addModifier(third, b, .SharedEnemy, Double(Float(5) * Float(loyal))) }
             }
         }
@@ -386,7 +397,8 @@ extension GameState {
     /// with a treaty, and the other city-states at war with them hold it against us.
     private func makePeaceOneSide(_ x: Int, _ y: Int) {
         guard let xi = civIndex(x) else { return }
-        let evWasAtWar = civs[xi].atWarWith.remove(y) != nil
+        var evWasAtWar = false
+        withCityStateBonusCacheUpdate(x, y) { evWasAtWar = civs[xi].atWarWith.remove(y) != nil }
         civs[xi].lastPeaceTurn[y] = turn
         if GameState.evlogOn, evWasAtWar { ev(x, "WAR", EvLog.name(civ(y)?.nation ?? "civ\(y)"), "peace") }   // EVLOG: diplomaticStatus = Peace
         for id in units(of: x).filter({ map[$0.coord]?.ownerCivId == y }).map({ $0.id }) { teleportToClosestMoveableTile(id) }
@@ -414,13 +426,17 @@ extension GameState {
         let aggro = Double(10 + Float(Stats.roundToInt(Double(pct))))
         // "How can you conquer a city but not know the civ you conquered it from?!"
         if civ(conqueror)?.metCivs.contains(oldCiv) != true { makeCivilizationsMeet(conqueror, oldCiv) }
-        addModifier(oldCiv, conqueror, .CapturedOurCities, -aggro)
+        // Unciv 5.0.4 (d80a76d0a): "Civ V awards no warmongering for retaking a city one founded (CvPlayer::acquireCity)" -
+        // `val retaking = city.foundingCivObject == conqueringCiv`: no CapturedOurCities and no WarMongerer then
+        // (SharedEnemy still)
+        let retaking = city.originalOwner == conqueror
+        if !retaking { addModifier(oldCiv, conqueror, .CapturedOurCities, -aggro) }
         let forOthers = Double(Stats.roundToInt(Double(Float(aggro) / 10)))
         // `conqueringCiv.getKnownCivs().filter { it.isMajorCiv() }`: neither lists the spectator (Civilization.kt:396-397,
         // Nation.isMajorCiv)
         for third in knownCivs(conqueror) where third.isMajor && !third.isSpectator {   // Unciv: the old owner is NOT excluded
             if third.isAtWar(with: oldCiv) { addModifier(third.id, conqueror, .SharedEnemy, forOthers) }
-            else { addModifier(third.id, conqueror, .WarMongerer, -forOthers) }
+            else if !retaking { addModifier(third.id, conqueror, .WarMongerer, -forOthers) }
         }
     }
 
