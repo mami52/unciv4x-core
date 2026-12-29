@@ -95,8 +95,8 @@ extension GameState {
             if let c = city { enemy = cityUniques(c).filter { $0.pattern == "[]% enemy spy effectiveness []" } }
         }
         var total = 1.0
-        total *= (100 + friendly.filter { u in city.map { cityMatchesFilter(u.param(1), city: $0, viewer: civId) } ?? true }.reduce(0.0) { $0 + $1.double(0) }) / 100
-        total *= (100 + enemy.filter { u in city.map { cityMatchesFilter(u.param(1), city: $0, viewer: $0.civId) } ?? false }.reduce(0.0) { $0 + $1.double(0) }) / 100
+        total *= (100 + friendly.filter { u in city.map { cityMatchesInFilter(u.param(1), city: $0, viewer: civId) } ?? true }.reduce(0.0) { $0 + $1.double(0) }) / 100
+        total *= (100 + enemy.filter { u in city.map { cityMatchesInFilter(u.param(1), city: $0, viewer: $0.civId) } ?? false }.reduce(0.0) { $0 + $1.double(0) }) / 100
         return max(0, total)
     }
 
@@ -304,9 +304,9 @@ extension GameState {
         var catchPercent = 0
         let cityCtx = UniqueContext(civId: city.civId, city: city)
         for u in cityUniquesCivFirst(city) where u.pattern == "[]% counterintelligence effectiveness []" && conditionalsHold(u, cityCtx)
-            && cityMatchesFilter(u.param(1), city: city, viewer: city.civId) { catchPercent += u.int(0) }   // `city.matchesFilter(it.params[1])`: the city's own civ views
+            && cityMatchesInFilter(u.param(1), city: city, viewer: city.civId) { catchPercent += u.int(0) }   // `city.matchesFilter(it.params[1])`: the city's own civ views
         for u in civUniques(civId) where u.pattern == "[]% enemy counterintelligence effectiveness []" && conditionalsHold(u, UniqueContext(civId: civId))
-            && cityMatchesFilter(u.param(1), city: city, viewer: civId) { catchPercent += u.int(0) }
+            && cityMatchesInFilter(u.param(1), city: city, viewer: civId) { catchPercent += u.int(0) }
         if let d = defendingIndex { roll += spySkill(civs[oi].spies[d]) - rs.constants.spyRankSkillPercentBonus }   // (effective rank - 1) x bonus
         roll = roll * (100 + catchPercent) / 100
         let killed = defendingIndex != nil && roll >= 200

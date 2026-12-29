@@ -192,10 +192,6 @@ final class GameState: Codable {
     /// (computeCityBaseline, getStatDifferenceFromBuilding). The clone is a new object, never a key of
     /// civ.cache.citiesConnectedToCapitalToMediums, so its City.isConnectedToCapital() (City.kt:237) is false.
     var hypotheticalCityId: Int? = nil
-    /// Unciv Religion.buildingsPurchasableByBeliefs (`by lazy`, per religion name): fixed at the first read after a
-    /// load or after the last human Next Turn (WorldScreen.nextTurn clones GameInfo, which makes new Religion objects -
-    /// uncivNextTurnTransients), so a belief added since (enhancing, free beliefs) does not show in it. Not saved.
-    var religionBuildingsPurchasableCache: [String: [String]] = [:]
     /// Unciv TechManager.researchedTechnologies (transient, per civ id): addTechnology appends the tech every time,
     /// so a continually researched one (Future Tech) repeats in it, while setTransients rebuilds it from the
     /// techsResearched set - one each - after a load, and after WorldScreen.nextTurn's clone (uncivNextTurnTransients).
@@ -791,7 +787,6 @@ extension GameState {
         // plays: every saved default promotion freezes as its unit stands now.
         freezeSavedUnitPromotions()
         destroyedCitySnapshots = [:]                                // fresh City objects
-        religionBuildingsPurchasableCache = [:]                     // Religion.buildingsPurchasableByBeliefs (by lazy): Religion.clone()
         happinessCache = [:]                                        // CivInfoStatsForNextTurn: `var happiness = 0`
         for i in civs.indices { civs[i].statsForNextTurn = Stats() } // ...and `var statsForNextTurn = Stats()`
         storedCityStats = [:]                                       // City.cityStats = CityStats(this): stats and happinessList empty

@@ -364,7 +364,7 @@ extension GameState {
             let relativeAmount = (Float(u.param(0)) ?? Float(u.double(0))) / 100
             extra[stat] = Stats.f32(extra[stat] + Stats.f32(sfn[stat] * Double(relativeAmount)))
         }
-        for u in matching("[]% Food is carried over after population increases []") where cityMatchesFilter(u.param(1), city: city, viewer: city.civId) && u.double(0) != 0 {
+        for u in matching("[]% Food is carried over after population increases []") where cityMatchesInFilter(u.param(1), city: city, viewer: city.civId) && u.double(0) != 0 {
             // Unciv ConstructionAutomation.getBuildingStatsFromUniques:
             //     val foodGain = cityStats.currentCityStats.food + buildingStats.food
             // The city's LIVE food, not the growthModifiers-off baseline the stat difference is measured

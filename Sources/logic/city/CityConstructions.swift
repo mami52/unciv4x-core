@@ -147,18 +147,11 @@ extension GameState {
     /// founder, follower, enhancer), each belief's "May buy [] buildings with [] []", then "... for [] [] []", then the
     /// increasing-price form - mapped to our equivalent building, kept when `isPurchasable` and it has a price. This is
     /// the list ReligionAutomation.tryBuyAnyReligiousBuilding picks the cheapest from.
-    /// `lazyReligionList`: ReligionAutomation reads `Religion.buildingsPurchasableByBeliefs`, which is `by lazy` - the
-    /// names are fixed at the first read after the game was loaded or after the last human Next Turn (per religion:
-    /// WorldScreen.nextTurn clones GameInfo, which makes new Religion objects), so a follower belief added by enhancing
-    /// is missing from it until then. Other callers get the live list.
-    func beliefPurchasableBuildings(for city: City, stat: String = "Faith", lazyReligionList: Bool = false) -> [(BuildingDef, Int)] {
+    /// 5.0.10: `Religion.buildingsPurchasableByBeliefs` is remade with every change of the beliefs (updateUniqueMaps) - it was
+    /// `by lazy`, so a follower belief added by enhancing was missing from it until the next clone.
+    func beliefPurchasableBuildings(for city: City, stat: String = "Faith") -> [(BuildingDef, Int)] {
         guard let r = majorityReligion(of: city), let owner = religionOwner(r) else { return [] }
-        let names: [String]
-        if lazyReligionList, let cached = religionBuildingsPurchasableCache[r] { names = cached }
-        else {
-            names = unlockedBuildingsPurchasable(owner)
-            if lazyReligionList { religionBuildingsPurchasableCache[r] = names }
-        }
+        let names = unlockedBuildingsPurchasable(owner)
         var out: [(BuildingDef, Int)] = []
         for name in names where rs.buildings[name] != nil {
             guard let def = rs.buildings[equivalentBuilding(city.civId, name)], !out.contains(where: { $0.0.name == def.name }) else { continue }
@@ -219,7 +212,7 @@ extension GameState {
     func faithPurchasableUnits(for city: City) -> [UnitDef] { statPurchasableUnits(for: city) }
 
     /// Unciv ReligionAutomation.tryBuyAnyReligiousBuilding's candidates: the majority religion's belief buildings only
-    func faithPurchasableBuildings(for city: City, lazyReligionList: Bool = false) -> [(BuildingDef, Int)] { beliefPurchasableBuildings(for: city, lazyReligionList: lazyReligionList) }
+    func faithPurchasableBuildings(for city: City) -> [(BuildingDef, Int)] { beliefPurchasableBuildings(for: city) }
 
     func faithCost(_ unit: UnitDef, for civId: Int, in city: City? = nil) -> Int { statBuyCost(unit, for: civId, in: city) }
 
@@ -306,7 +299,7 @@ extension GameState {
                 case .building(let n): matches = rs.buildings[n].map { buildingMatchesFilter($0, u.param(0), cityCtx) } ?? false
                 default: matches = false
                 }
-                return matches && cityMatchesFilter(u.param(3), city: cities[cix], viewer: civId) && u.param(2) == stat
+                return matches && cityMatchesInFilter(u.param(3), city: cities[cix], viewer: civId) && u.param(2) == stat
             }
             if increasing {
                 if case .unit(let u) = p, rs.units[u]?.greatPersonType != nil { civs[civIdx].faithGreatPeopleBought += 1 }   // legacy counter
@@ -371,10 +364,10 @@ extension GameState {
         guard let spawned = heldUnit(held) else { return }
         var xp = 0
         for u in cityMatchingUniques(city, "New [] units start with [] XP []")
-            where unitMatches(spawned, u.param(0)) && cityMatchesFilter(u.param(2), city: city, viewer: city.civId) { xp += u.int(1) }
+            where unitMatches(spawned, u.param(0)) && cityMatchesInFilter(u.param(2), city: city, viewer: city.civId) { xp += u.int(1) }
         updateHeld(held) { $0.xp = xp }
         for u in cityMatchingUniques(city, "All newly-trained [] units [] receive the [] promotion") {
-            guard cityMatchesFilter(u.param(1), city: city, viewer: city.civId) else { continue }
+            guard cityMatchesInFilter(u.param(1), city: city, viewer: city.civId) else { continue }
             let filter = u.param(0)
             let promotion = u.params.last ?? ""
             // "relevant" is not a unit filter - it means the promotion itself lists this unit's type, which is how
@@ -699,7 +692,7 @@ extension GameState {
         // over [] tiles []" or "[] units gain the [] promotion".
         let newBuildingUniques = def.uniqueObjects.filter { !hasTriggerConditional($0) }
         triggerUniques(multiplied(newBuildingUniques, UniqueContext(civId: civId, city: city)), civId: civId, cityId: cityId, triggerText: "due to constructing [\(name)]")
-        triggerConditionalUniques(civId: civId, cityId: cityId, triggerText: "due to constructing [\(name)]") { u in (u.pattern == "upon constructing []" && self.buildingMatches(name, u.param(0))) || (u.pattern == "upon constructing [] []" && self.buildingMatches(name, u.param(0)) && self.cityMatchesFilter(u.param(1), city: city, viewer: civId)) }
+        triggerConditionalUniques(civId: civId, cityId: cityId, triggerText: "due to constructing [\(name)]") { u in (u.pattern == "upon constructing []" && self.buildingMatches(name, u.param(0))) || (u.pattern == "upon constructing [] []" && self.buildingMatches(name, u.param(0)) && self.cityMatchesInFilter(u.param(1), city: city, viewer: civId)) }
         // Unciv: `if (building.hasUnique(EnemyUnitsSpendExtraMovement)) civ.cache.updateHasActiveEnemyMovementPenalty()`
         if def.uniqueObjects.contains(where: { $0.pattern == GameState.enemyMovementPenaltyPattern }) { updateHasActiveEnemyMovementPenalty(civId) }
         if let cityNow = self.city(cityId) { techBoostForCapitalBuilding(civId: civId, city: cityNow, building: def) }   // Unciv applyKoreanUnique

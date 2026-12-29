@@ -190,7 +190,7 @@ extension GameState {
                 + religionUniques(for: here).filter { $0.pattern == "Gain a free [] []" }
             let ctx = UniqueContext(civId: civId, city: here)
             // "When adding a building, the list of applicable free buildings can change! Hence, toList()"
-            let applicable = (fromCiv + fromCity).filter { cityMatchesFilter($0.param(1), city: here, viewer: civId) && conditionalsHold($0, ctx) && !hasTriggerConditional($0) }
+            let applicable = (fromCiv + fromCity).filter { cityMatchesInFilter($0.param(1), city: here, viewer: civId) && conditionalsHold($0, ctx) && !hasTriggerConditional($0) }
             for u in applicable {
                 guard rs.buildings[u.param(0)] != nil, let cx = cityIndex(c.id) else { continue }
                 let free = equivalentBuilding(civId, u.param(0))

@@ -224,7 +224,7 @@ extension GameState {
                     // each one multiplied, the filter read as a city filter - a GlobalUniques "[5]% ... [in this city]" counts
                     // (Civ6-mod; ours dropped it: Washington 2 food stored after growing, Unciv 3)
                     for u in cityUniques(cities[idx]).filter({ $0.pattern == "[]% Food is carried over after population increases []" && conditionalsHold($0, growthCtx) })
-                    where cityMatchesFilter(u.param(1), city: cities[idx], viewer: civId) { carry += Double(Int(u.param(0)) ?? Int(u.double(0))) }
+                    where cityMatchesInFilter(u.param(1), city: cities[idx], viewer: civId) { carry += Double(Int(u.param(0)) ?? Int(u.double(0))) }
                     cities[idx].foodStored += (needed * min(95, carry) / 100).rounded(.towardZero)   // Unciv caps carry-over at 95%, truncated
                     addPopulation(cityIndex: idx, 1)   // Unciv addPopulation(1) with the religion pressure update
                     cities[idx].shouldReassignPopulation = true   // Unciv CityPopulationManager.nextTurn, after addPopulation(1)

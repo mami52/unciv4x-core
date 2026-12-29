@@ -217,7 +217,12 @@ struct OverviewScreen: View {
                 if !b.uniqueObjects.isEmpty {
                     Divider2()
                     Text(L("Rewards / Effects:")).font(Theme.caption).foregroundStyle(Color(white: 0.75))
-                    ForEach(b.uniqueObjects, id: \.text) { u in Text("• " + L(ObjectDescriptions.displayText(u.text))).font(Theme.caption) }
+                    // FormattedLineListBuilder.addUniques: only what a player should read, a line's link opens its entry
+                    ForEach(Array(ObjectDescriptions.uniqueFLines(b.uniques, rs: s.rs, s: s, leading: false).enumerated()), id: \.offset) { _, line in
+                        if let link = line.link {
+                            Button { push("civilopedia"); close(); controller.civilopediaEntry = link; controller.showCivilopedia = true } label: { Text("• " + line.text).font(Theme.caption).multilineTextAlignment(.leading) }.buttonStyle(.uncivPlain)
+                        } else { Text("• " + line.text).font(Theme.caption) }
+                    }
                 }
             }.padding(12).background(Color.black.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
         }
@@ -1691,7 +1696,7 @@ extension GameState {
         var popSupply = Double(myCities.reduce(0) { $0 + $1.population }) * rs.constants.unitSupplyPerPopulation
         for u in civUniques(civId) where u.pattern == "[] Unit Supply per [] population []" && conditionalsHold(u, ctx) {
             let per = max(1, u.int(1))
-            popSupply += u.double(0) * Double(myCities.filter { cityMatchesFilter(u.param(2), city: $0, viewer: civId) }.reduce(0) { $0 + $1.population / per })
+            popSupply += u.double(0) * Double(myCities.filter { cityMatchesInFilter(u.param(2), city: $0, viewer: civId) }.reduce(0) { $0 + $1.population / per })
         }
         return Int(popSupply)
     }

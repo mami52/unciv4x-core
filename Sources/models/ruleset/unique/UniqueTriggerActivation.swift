@@ -73,6 +73,48 @@ extension GameState {
         return candidates.min(by: { $0.cost < $1.cost })
     }
 
+    /// Unciv UniqueTriggerActivation.isUnitTriggerTargetRadiusForm
+    static func isUnitTriggerTargetRadiusForm(_ param: String) -> Bool { param.hasPrefix("Every [") && Unique(param).pattern == "Every [] unit within [] tiles" }
+
+    /// Unciv getUnitsInRadiusForTrigger: the units matching the filter - seen from `unit`'s civ - within the radius of
+    /// `unit`, its own tile (and itself) included
+    func unitsInRadiusForTrigger(_ unit: Unit, _ target: String) -> [Unit] {
+        let u = Unique(target)
+        return map.tilesInDistanceUncivOrder(unit.coord, radius: u.int(1)).flatMap { units(at: $0) }
+            .filter { unitMatches($0, u.param(0), viewer: unit.civId, asking: unit.id) }
+    }
+
+    /// Unciv getTriggerFunction != null for a unit's own action, where it can be told without firing it: a heal needs a
+    /// wounded target. Everything else is taken to act.
+    private func triggerWouldAct(_ u: Unique, unit: Unit) -> Bool {
+        let targets = u.params.first.map { Self.isUnitTriggerTargetRadiusForm($0) ? unitsInRadiusForTrigger(unit, $0) : [unit] } ?? [unit]
+        if targets.isEmpty { return false }
+        return u.pattern != "[] heals [] HP" || targets.contains { $0.health != 100 }
+    }
+
+    /// Unciv UnitActionsFromUniques.getTriggerUniqueActions: the unit's own uniques with a unit action modifier that trigger
+    /// something - all but the golden age, which has its action of its own here (goldenAgeActionUnique) - and whether
+    /// each can be used now. 5.0.10 gives the Great Admiral one: "Repair Fleet".
+    func triggerUniqueActions(_ unit: Unit) -> [(unique: Unique, enabled: Bool)] {
+        let state = UniqueContext(civId: unit.civId, unit: unit, tile: map[unit.coord])
+        return unit.promotionUniques.compactMap { u in
+            guard hasActionModifiers(u), u.pattern != "Empire enters a []-turn Golden Age", u.pattern != "Empire enters golden age",
+                  u.conditional("[] additional time(s)") == nil, let info = UniqueTypeInfo.byPlaceholder[u.pattern], !info.targets.contains(.unitAction),
+                  u.timedTurns != nil || info.targets.contains(where: { $0.canAccept(.triggerable) || $0.canAccept(.unitTriggerable) }),
+                  conditionalsHold(u, state), actionUsagesLeft(unit, u).map({ $0 > 0 }) ?? true else { return nil }
+            return (u, unit.hasMovement && canActivateActionSideEffects(unit, u) && triggerWouldAct(u, unit: unit))
+        }
+    }
+
+    /// The action itself: `repeat(getUniqueMultiplier) { triggerFunction() }`, then activateSideEffects
+    func performTriggerUniqueAction(unitId: Int, uniqueText: String) {
+        guard let unit = unit(unitId), let action = triggerUniqueActions(unit).first(where: { $0.unique.text == uniqueText && $0.enabled }) else { return }
+        for one in multiplied([action.unique], UniqueContext(civId: unit.civId, unit: unit, tile: map[unit.coord])) {
+            triggerUniques([one], civId: unit.civId, cityId: nil, unitId: unitId)
+        }
+        activateActionSideEffects(unitId: unitId, unique: action.unique)
+    }
+
     /// Unciv TileMap.getTilesAtDistance: the ring in Unciv's own order (the centre for 0).
     private func uncivTilesAtDistance(_ c: HexCoord, _ d: Int) -> [HexCoord] {
         if d <= 0 { return [c] }
@@ -177,7 +219,7 @@ extension GameState {
         let relevantCity: City? = explicitCity ?? triggerTile.flatMap { owningCity($0) }
         let chosenCity: City? = relevantCity ?? cities(of: civId).first { $0.isCapital }
         func applicableCities(_ filter: String) -> [City] {
-            filter == "in this city" ? (relevantCity.map { [$0] } ?? []) : cities(of: civId).filter { cityMatchesFilter(filter, city: $0, viewer: civId) }
+            filter == "in this city" ? (relevantCity.map { [$0] } ?? []) : cities(of: civId).filter { cityMatchesInFilter(filter, city: $0, viewer: civId) }
         }
         var ctx = triggerCallerContext(civId: civId, city: explicitCity, unit: triggerUnit)
         ctx.sourceTech = sourceTech; ctx.sourcePolicy = sourcePolicy
@@ -205,6 +247,16 @@ extension GameState {
             }
             // Unciv's callers check the conditionals against their own state before triggering; ours hand the lists over.
             guard conditionalsHold(u, conditionState ?? ctx) else { continue }
+            // Unciv 5.0.10: "Every [mapUnitFilter] unit within [nonNegativeAmount] tiles" as the target - the effect for each such
+            // unit in turn, as "This Unit" (the conditionals, judged once, judged again in the same state)
+            if let target = u.params.first, Self.isUnitTriggerTargetRadiusForm(target), let asking = triggerUnit {
+                let derived = u.replacingFirstParam(with: "This Unit")
+                for t in unitsInRadiusForTrigger(asking, target) {
+                    fired = triggerUniques([derived], civId: civId, cityId: cityId, unitId: t.id, notification: notification, triggerText: triggerText,
+                                           sourceTech: sourceTech, sourcePolicy: sourcePolicy, tile: t.coord, conditionState: conditionState ?? ctx) || fired
+                }
+                continue
+            }
             var ok = true
             switch u.pattern {
             case "Triggers a [] event": ok = triggerEvent(u.param(0), civId: civId, unitId: unitId, triggerUniqueText: u.uncivText, context: ctx)

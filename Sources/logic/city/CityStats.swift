@@ -138,7 +138,7 @@ final class CityStats {
         for u in uniques where patterns.contains(u.pattern) { out.append(u) }   // order preserved across patterns
         return out
     }
-    private func matchesFilter(_ filter: String) -> Bool { state.cityMatchesFilter(filter, city: city, viewer: city.civId) }
+    private func matchesFilter(_ filter: String) -> Bool { state.cityMatchesInFilter(filter, city: city, viewer: city.civId) }
 
     // MARK: - Pure Functions
 
@@ -759,7 +759,7 @@ extension GameState {
         for u in cityUniques(city) where conditionalsHold(u, ctx) {
             switch u.pattern {
             case "[] from every specialist []":
-                if cityMatchesFilter(u.param(1), city: city, viewer: city.civId) { stats += u.stats ?? Stats() }
+                if cityMatchesInFilter(u.param(1), city: city, viewer: city.civId) { stats += u.stats ?? Stats() }
             case "[] from every specialist": stats += u.stats ?? Stats()
             case "[] from every []":
                 if u.param(1) == name { stats += u.stats ?? Stats() }

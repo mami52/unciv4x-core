@@ -199,7 +199,7 @@ extension GameState {
     func pressureToAdjacentCity(from source: City, religion: String, to target: City) -> Int {
         var pressure = Float(speed.religiousPressureAdjacentCity)   // Unciv: pressureFromAdjacentCities.toFloat(), Float *= toPercent()
         let ctx = UniqueContext(civId: source.civId, city: source)
-        func applies(_ u: Unique) -> Bool { u.pattern == "[]% Natural religion spread" || (u.pattern == "[]% Natural religion spread []" && cityMatchesFilter(u.param(1), city: target, viewer: target.civId)) }
+        func applies(_ u: Unique) -> Bool { u.pattern == "[]% Natural religion spread" || (u.pattern == "[]% Natural religion spread []" && cityMatchesInFilter(u.param(1), city: target, viewer: target.civId)) }
         for u in cityUniquesCivFirst(source) where applies(u) && conditionalsHold(u, ctx) { pressure *= Float(Stats.toPercent(u.double(0))) }
         if let owner = religionOwner(religion) { for u in founderUniques(for: owner.id) where applies(u) && conditionalsHold(u, UniqueContext(civId: owner.id)) { pressure *= Float(Stats.toPercent(u.double(0))) } }
         return Int(pressure)
@@ -245,7 +245,7 @@ extension GameState {
     func globalFollowers(of religion: String) -> Int { cities.reduce(0) { $0 + (followers(of: $1)[religion] ?? 0) } }
 
     /// Unciv StatsFromGlobalFollowers: only followers in cities matching the belief's cityFilter (viewer = founder) count.
-    func globalFollowers(of religion: String, filter: String, viewer: Int) -> Int { cities.reduce(0) { $0 + (cityMatchesFilter(filter, city: $1, viewer: viewer) ? (followers(of: $1)[religion] ?? 0) : 0) } }
+    func globalFollowers(of religion: String, filter: String, viewer: Int) -> Int { cities.reduce(0) { $0 + (cityMatchesInFilter(filter, city: $1, viewer: viewer) ? (followers(of: $1)[religion] ?? 0) : 0) } }
 
     /// Unciv CityPopulationManager.addPopulation → updatePressureOnPopulationChange: +100 pressure per new citizen for the majority religion (or noReligionName)
     func addPopulation(cityIndex idx: Int, _ count: Int) {

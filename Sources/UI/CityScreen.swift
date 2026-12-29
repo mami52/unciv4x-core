@@ -802,9 +802,7 @@ struct CityScreen: View {
 
     /// Unciv 4.22.15 ConstructionInfoTable.tryAddShowMissingCities (beaea33df): for each "Requires a [X] in all [filter]
     /// cities" rejection, a small button under the description - "Show [city]" opens that city's screen when one city is
-    /// missing it, "Show cities missing requirements" otherwise. Unciv first asks `"require" in description` of the
-    /// translated description, a shortcut that in English only lets a building through (its "[X] required:" line);
-    /// here the building test stands for it, in every language.
+    /// missing it, "Show cities missing requirements" otherwise - in every language (since 5.0.11 in Unciv too).
     @ViewBuilder
     private func showMissingCitiesButtons(_ sel: Production, city: City, s: GameState) -> some View {
         if case .building(let name) = sel, let def = s.rs.buildings[name] {

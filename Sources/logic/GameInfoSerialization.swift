@@ -13,8 +13,8 @@ import zlib
 struct UncivVersionStamp: Codable, Equatable {
     var text: String
     var number: Int
-    /// UncivGame.VERSION - the 5.0.9 this port mirrors
-    static let current = UncivVersionStamp(text: "5.0.9", number: 1294)
+    /// UncivGame.VERSION - the 5.0.11 this port mirrors
+    static let current = UncivVersionStamp(text: "5.0.11", number: 1297)
 }
 
 enum UncivSave {
@@ -26,9 +26,9 @@ enum UncivSave {
         var errorDescription: String? { switch self { case .notUnciv: return "Not an Unciv save."; case .badData(let m): return "Unciv save: \(m)" } }
     }
     static let compatibilityNumber = 4
-    /// Unciv CompatibilityVersion.CURRENT_COMPATIBILITY_VERSION: number 4, createdWith UncivGame.VERSION - the 5.0.9 this port
-    /// mirrors (Version("5.0.9", 1294), UncivGame.kt), which UncivFiles.gameInfoToString stamps on every game it writes.
-    static let createdWith = ["text": "5.0.9", "number": 1294] as [String: Any]
+    /// Unciv CompatibilityVersion.CURRENT_COMPATIBILITY_VERSION: number 4, createdWith UncivGame.VERSION - the 5.0.11 this port
+    /// mirrors (Version("5.0.11", 1297), UncivGame.kt), which UncivFiles.gameInfoToString stamps on every game it writes.
+    static let createdWith = ["text": "5.0.11", "number": 1297] as [String: Any]
 
     /// Unciv IncompatibleGameInfoVersionException (UncivFiles.kt:577-584), an UncivShowableException: the save's
     /// CompatibilityVersion is above CURRENT_COMPATIBILITY_NUMBER (UncivFiles.kt:441-444) - a newer Unciv wrote it.

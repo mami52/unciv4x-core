@@ -87,7 +87,7 @@ extension GameState {
     private func tryBuyAnyReligiousBuilding(_ civId: Int) {
         guard let civ = civ(civId) else { return }
         for city in cities(of: civId) where majorityReligion(of: city) != nil {
-            let options = faithPurchasableBuildings(for: city, lazyReligionList: true).filter { Double($0.1) <= civ.faithStored }
+            let options = faithPurchasableBuildings(for: city).filter { Double($0.1) <= civ.faithStored }
             guard let best = options.min(by: { $0.1 < $1.1 }) else { continue }
             buyWithFaith(cityId: city.id, building: best.0.name, automated: true)
             return
@@ -209,7 +209,7 @@ extension GameState {
                     else if resourceMatchesOrImprovedBy(resource, f) { bonus += uncivStatsSum(u.stats) }
                 } else if resourceMatchesOrImprovedBy(resource, f) { bonus += uncivStatsSum(u.stats) }
             case "[] from [] tiles without [] []":
-                if cityMatchesFilter(u.param(3), city: city, viewer: city.civId) && tileMatches(tile, u.param(1), civId: -1) && !tileMatches(tile, u.param(2), civId: -1) { bonus += uncivStatsSum(u.stats) }
+                if cityMatchesInFilter(u.param(3), city: city, viewer: city.civId) && tileMatches(tile, u.param(1), civId: -1) && !tileMatches(tile, u.param(2), civId: -1) { bonus += uncivStatsSum(u.stats) }
             default: break
             }
         }
@@ -235,7 +235,7 @@ extension GameState {
             // Unciv city.isConnectedToCapital(): the city's own civ's stored connection map, which holds the capital
             case "[] from each Trade Route": v = uncivStatsSum(u.stats) * (cityIsConnectedToCapital(city) ? 1 : 0)   // City.isConnectedToCapital: the owner's stored map, false before its first update
             case "[]% [] from every follower, up to []%": v = min(pf(u, 0) * Float(city.population), pf(u, 2))
-            case "[] []": v = cityMatchesFilter(u.param(1), city: city, viewer: city.civId) ? uncivStatsSum(u.stats) * 1 : 0
+            case "[] []": v = cityMatchesInFilter(u.param(1), city: city, viewer: city.civId) ? uncivStatsSum(u.stats) * 1 : 0
             default: v = 0
             }
             score += modifier * v

@@ -1,5 +1,5 @@
 {
- "_comment": "Unciv keys a language's Unciv translation file leaves empty, filled for the screens that show them; read by L10n.fallback after Unciv's own entries. Unciv's .properties files are not edited. Also the 4.22.1 translations of five keys Unciv has since dropped or renamed (\"God of Craftsman\", now \"God of Craftsmen\"; the unused unit type \"Armor\"; three tutorial lines now written with \"a unit\") that this port's rulesets still show, kept since the bundled files became 4.22.18's. Since the bundled files became 5.0.1's: \"Off\" (the automatic promotions setting, a key new in 5.0.1) reads as the language's own \"Disabled\" - the label Unciv showed there until 5.0.1 - where the language has not translated it yet, and the three battle notifications 5.0.1 added for a city that alone lost HP (\"... has captured/raided/destroyed the defence of [city] ([amount2] HP)\") read as the language's own translation of the two-sided line without its \"([amount] HP)\". Since the bundled files became 5.0.5's: \"Provides [baseUnitFilter] units every ≈[positiveAmount] turns\" (new in 5.0.5, empty in every language; it replaced \"Provides military units every ≈[positiveAmount] turns\", whose translations Unciv dropped) reads as the language's 5.0.4 translation of the old line, which does not name the unit filter; Turkish names it.",
+ "_comment": "Unciv keys a language's Unciv translation file leaves empty, filled for the screens that show them; read by L10n.fallback after Unciv's own entries. Unciv's .properties files are not edited. Also the 4.22.1 translations of five keys Unciv has since dropped or renamed (\"God of Craftsman\", now \"God of Craftsmen\"; the unused unit type \"Armor\"; three tutorial lines now written with \"a unit\") that this port's rulesets still show, kept since the bundled files became 4.22.18's. Since the bundled files became 5.0.1's: \"Off\" (the automatic promotions setting, a key new in 5.0.1) reads as the language's own \"Disabled\" - the label Unciv showed there until 5.0.1 - where the language has not translated it yet, and the three battle notifications 5.0.1 added for a city that alone lost HP (\"... has captured/raided/destroyed the defence of [city] ([amount2] HP)\") read as the language's own translation of the two-sided line without its \"([amount] HP)\". Since the bundled files became 5.0.5's: \"Provides [baseUnitFilter] units every ≈[positiveAmount] turns\" (new in 5.0.5, empty in every language; it replaced \"Provides military units every ≈[positiveAmount] turns\", whose translations Unciv dropped) reads as the language's 5.0.4 translation of the old line, which does not name the unit filter; Turkish names it. Since the bundled files became 5.0.11's: the International Projects tab, its \"has been completed\" notification and the mod manager's \"Branch: [branch]\", new keys most languages have not translated yet.",
  "Afrikaans": {
   "Personalities": "Persoonlikhede",
   "Great People": "Groot Mense",
@@ -104,7 +104,12 @@
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Nepřátelská jednotka [unit] podnikla nájezd na město [cityName] ([amount2] zdraví)",
   "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Nepřátelská jednotka [RangedUnit] zničila obranu města [cityName] ([amount2] zdraví)",
   "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Poskytuje vojenskou jednotku každých ≈[positiveAmount] tahů",
-  "Decide later": "Rozhodnout později"
+  "Decide later": "Rozhodnout později",
+  "The International Project [building] has been completed": "Mezinárodní projekt [building] byl dokončen",
+  "Projects": "Projekty",
+  "In Progress": "Probíhá",
+  "Rewards / Effects:": "Odměny / Účinky:",
+  "Branch: [branch]": "Větev: [branch]"
  },
  "Dutch": {
   "Personalities": "Persoonlijkheden",
@@ -268,7 +273,12 @@
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Een vijandige [unit] heeft [cityName] ([amount2] HP) geplunderd",
   "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Een vijandelijke [RangedUnit] heeft de verdediging van [cityName] ([amount2] HP) vernietigd",
   "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Levert militaire eenheden elke ≈[positiveAmount] beurten",
-  "Decide later": "Later beslissen"
+  "Decide later": "Later beslissen",
+  "The International Project [building] has been completed": "Het internationale project [building] is voltooid",
+  "Projects": "Projecten",
+  "In Progress": "Bezig",
+  "Rewards / Effects:": "Beloningen / Effecten:",
+  "Branch: [branch]": "Branch: [branch]"
  },
  "Esperanto": {
   "Personalities": "Personecoj",
@@ -815,7 +825,12 @@
   "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "약 [positiveAmount] 턴마다 군사 유닛 제공",
   "Decide later": "나중에 결정",
   "International Project": "국제 프로젝트",
-  "International Projects": "국제 프로젝트"
+  "International Projects": "국제 프로젝트",
+  "The International Project [building] has been completed": "국제 프로젝트 [building]이(가) 완료되었습니다",
+  "Projects": "프로젝트",
+  "In Progress": "진행 중",
+  "Rewards / Effects:": "보상 / 효과:",
+  "Branch: [branch]": "브랜치: [branch]"
  },
  "Latin": {
   "Personalities": "Personae",
@@ -1074,7 +1089,12 @@
   "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Zapewnia jednostki militarne co ≈[positiveAmount] ⏳tur",
   "Decide later": "Zdecyduj później",
   "International Project": "Projekt międzynarodowy",
-  "International Projects": "Projekty międzynarodowe"
+  "International Projects": "Projekty międzynarodowe",
+  "The International Project [building] has been completed": "Projekt międzynarodowy [building] został ukończony",
+  "Projects": "Projekty",
+  "In Progress": "W toku",
+  "Rewards / Effects:": "Nagrody / Efekty:",
+  "Branch: [branch]": "Gałąź: [branch]"
  },
  "Portuguese": {
   "Personalities": "Personalidades",
@@ -1352,7 +1372,12 @@
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Um(a) [unit] inimigo(a) saqueou [cityName] ([amount2] HP)",
   "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Um(a) [RangedUnit] inimigo(a) destruiu a defesa de [cityName] ([amount2] HP)",
   "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Fornece unidades militares a cada ≈[positiveAmount] de turnos",
-  "Decide later": "Decidir mais tarde"
+  "Decide later": "Decidir mais tarde",
+  "The International Project [building] has been completed": "O Projeto Internacional [building] foi concluído",
+  "Projects": "Projetos",
+  "In Progress": "Em curso",
+  "Rewards / Effects:": "Recompensas / Efeitos:",
+  "Branch: [branch]": "Ramo: [branch]"
  },
  "Romanian": {
   "Personalities": "Personalități",
@@ -1491,7 +1516,12 @@
   "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Proporciona unidades militares cada ≈[positiveAmount] ⏳turnos",
   "Decide later": "Decidir más tarde",
   "International Project": "Proyecto internacional",
-  "International Projects": "Proyectos internacionales"
+  "International Projects": "Proyectos internacionales",
+  "The International Project [building] has been completed": "El proyecto internacional [building] se ha completado",
+  "Projects": "Proyectos",
+  "In Progress": "En curso",
+  "Rewards / Effects:": "Recompensas / Efectos:",
+  "Branch: [branch]": "Rama: [branch]"
  },
  "Thai": {
   "Personalities": "บุคลิกภาพ",
@@ -1663,7 +1693,12 @@
   "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "每經過≈[positiveAmount]回合提供一個軍事單位",
   "Decide later": "稍後決定",
   "International Project": "國際計畫",
-  "International Projects": "國際計畫"
+  "International Projects": "國際計畫",
+  "The International Project [building] has been completed": "國際計畫[building]已完成",
+  "Projects": "計畫",
+  "In Progress": "進行中",
+  "Rewards / Effects:": "獎勵/效果：",
+  "Branch: [branch]": "分支：[branch]"
  },
  "Turkish": {
   "Personalities": "Kişilikler",
@@ -1864,7 +1899,12 @@
   "International Project": "Uluslararası Proje",
   "International Projects": "Uluslararası Projeler",
   "if our contribution is the highest": "en yüksek katkı bizimse",
-  "if contribution is above [countable]%": "katkımız %[countable] üzerindeyse"
+  "if contribution is above [countable]%": "katkımız %[countable] üzerindeyse",
+  "The International Project [building] has been completed": "Uluslararası Proje [building] tamamlandı",
+  "Projects": "Projeler",
+  "In Progress": "Devam ediyor",
+  "Rewards / Effects:": "Ödüller / Etkiler:",
+  "Branch: [branch]": "Dal: [branch]"
  },
  "Ukrainian": {
   "Personalities": "Характери",
@@ -2083,7 +2123,12 @@
   "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Забезпечує військовими підрозділами кожні ≈[positiveAmount]⏳",
   "Decide later": "Вирішити пізніше",
   "International Project": "Міжнародний проєкт",
-  "International Projects": "Міжнародні проєкти"
+  "International Projects": "Міжнародні проєкти",
+  "The International Project [building] has been completed": "Міжнародний проєкт [building] завершено",
+  "Projects": "Проєкти",
+  "In Progress": "Триває",
+  "Rewards / Effects:": "Нагороди / Ефекти:",
+  "Branch: [branch]": "Гілка: [branch]"
  },
  "Zulu": {
   "Personalities": "Izinhlobo zobuntu",
@@ -2184,7 +2229,9 @@
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Eine feindliche [unit] Einheit hat [cityName/ourNamedUnit] ([amount2] LP) eingenommen",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Eine feindliche [unit] Einheit hat [cityName] ([amount2] LP) überfallen",
   "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Eine feindliche [RangedUnit] Einheit hat die Verteidigung der Stadt [cityName] ([amount2] LP) zerstört",
-  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Liefert militärische Einheiten alle ≈[positiveAmount] Runden"
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Liefert militärische Einheiten alle ≈[positiveAmount] Runden",
+  "The International Project [building] has been completed": "Das Internationale Projekt [building] wurde abgeschlossen",
+  "Branch: [branch]": "Branch: [branch]"
  },
  "French": {
   "An enemy [unit] ([amount] HP) has attacked  [cityName2]": "[unit] ennemi(e) ([amount] PV) a attaqué [cityName2]",
@@ -2271,7 +2318,12 @@
   "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Fournit des unités militaires tous les ≈[positiveAmount] tours",
   "Decide later": "Décider plus tard",
   "International Project": "Projet international",
-  "International Projects": "Projets internationaux"
+  "International Projects": "Projets internationaux",
+  "The International Project [building] has been completed": "Le projet international [building] est terminé",
+  "Projects": "Projets",
+  "In Progress": "En cours",
+  "Rewards / Effects:": "Récompenses / Effets :",
+  "Branch: [branch]": "Branche : [branch]"
  },
  "Italian": {
   "GlobalUniques": "Abilità uniche globali",
@@ -2359,7 +2411,12 @@
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "L'unità nemica [unit] ha conquistato [cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "L'unità nemica [unit] ha raso al suolo [cityName] ([amount2] HP)",
   "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "L'unità nemica [RangedUnit] ha distrutto le difese di [cityName] ([amount2] HP)",
-  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Dona unità militari ogni ≈[positiveAmount] turni"
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Dona unità militari ogni ≈[positiveAmount] turni",
+  "The International Project [building] has been completed": "Il Progetto Internazionale [building] è stato completato",
+  "Projects": "Progetti",
+  "In Progress": "In corso",
+  "Rewards / Effects:": "Ricompense / Effetti:",
+  "Branch: [branch]": "Branch: [branch]"
  },
  "Brazilian_Portuguese": {
   "An enemy [unit] ([amount] HP) has attacked  [cityName2]": "Um(a) [unit] inimigo(a) ([amount] HP) atacou [cityName2]",
@@ -2443,7 +2500,9 @@
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Uma unidade inimiga [unit] capturou [cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Uma unidade inimiga [unit] invadiu [cityName] ([amount2] HP)",
   "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Uma unidade inimiga [RangedUnit] destruiu a defesa de [cityName] ([amount2] HP)",
-  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Fornece unidades militares a cada [positiveAmount] turnos"
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Fornece unidades militares a cada [positiveAmount] turnos",
+  "The International Project [building] has been completed": "O Projeto Internacional [building] foi concluído",
+  "Branch: [branch]": "Ramificação: [branch]"
  },
  "Russian": {
   "Disabled items are set for the current game only and are carried over when founding a new city.": "Запреты действуют только в текущей игре и переносятся на новые основанные города.",
@@ -2533,7 +2592,9 @@
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "[unit] врага захватывает город [cityName/ourNamedUnit] ([amount2] ОЗ)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "[unit] врага грабит город [cityName] ([amount2] ОЗ)",
   "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "[RangedUnit] врага прорывает оборону города [cityName] ([amount2] ОЗ)",
-  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Даёт военных юнитов каждые ≈[positiveAmount] ходов"
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Даёт военных юнитов каждые ≈[positiveAmount] ходов",
+  "The International Project [building] has been completed": "Международный проект [building] завершён",
+  "Branch: [branch]": "Ветка: [branch]"
  },
  "Japanese": {
   "'...the location is one of the most beautiful to be found, holy and unapproachable, a worthy temple for the divine friend who has brought salvation and true blessing to the world.' - King Ludwig II of Bavaria": "「……その場所は見つけうる中で最も美しいもののひとつであり、神聖にして近寄りがたく、世界に救済と真の祝福をもたらした神なる友にふさわしい神殿である。」 - バイエルン王ルートヴィヒ2世",
@@ -2791,7 +2852,12 @@
   "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "約[positiveAmount]ターンごとの軍事ユニットの贈呈",
   "Decide later": "後で決める",
   "International Project": "国際プロジェクト",
-  "International Projects": "国際プロジェクト"
+  "International Projects": "国際プロジェクト",
+  "The International Project [building] has been completed": "国際プロジェクト「[building]」が完了しました",
+  "Projects": "プロジェクト",
+  "In Progress": "進行中",
+  "Rewards / Effects:": "報酬 / 効果:",
+  "Branch: [branch]": "ブランチ: [branch]"
  },
  "Simplified_Chinese": {
   "'The Scourge of God' united the Hunnic tribes, and led them to great wealth and glory, antagonizing the Romans across his borders relentlessly.": "“上帝之鞭”统一了匈人各部落，带领他们获得了巨大的财富与荣耀，并对边境另一侧的罗马人无休止地发动进攻。",
@@ -2903,7 +2969,12 @@
   "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "每经过约[positiveAmount]回合提供一个军事单位",
   "Decide later": "稍后决定",
   "International Project": "国际项目",
-  "International Projects": "国际项目"
+  "International Projects": "国际项目",
+  "The International Project [building] has been completed": "国际项目[building]已完成",
+  "Projects": "项目",
+  "In Progress": "进行中",
+  "Rewards / Effects:": "奖励/效果：",
+  "Branch: [branch]": "分支：[branch]"
  },
  "Indonesian": {
   "An enemy [unit] ([amount] HP) has attacked  [cityName2]": "[unit] musuh ([amount] HP) telah menyerang kota [cityName2]",
@@ -2987,7 +3058,12 @@
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "[unit] musuh telah merebut [cityName/ourNamedUnit] ([amount2] HP)",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "[unit] musuh telah menyerang [cityName] ([amount2] HP)",
   "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "[RangedUnit] musuh telah menghancurkan pertahanan [cityName] ([amount2] HP)",
-  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Memberikan unit militer setiap ≈[positiveAmount] giliran"
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Memberikan unit militer setiap ≈[positiveAmount] giliran",
+  "The International Project [building] has been completed": "Proyek Internasional [building] telah selesai",
+  "Projects": "Proyek",
+  "In Progress": "Sedang berlangsung",
+  "Rewards / Effects:": "Hadiah / Efek:",
+  "Branch: [branch]": "Cabang: [branch]"
  },
  "Catalan": {
   "Armor": "blindades",
@@ -3000,7 +3076,12 @@
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Un/una [unit] enemic/ga ha saquejat [cityName] ([amount2] PV).",
   "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Un [RangedUnit] enemic ha destruït la defensa de [cityName] ([amount2] PV).",
   "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Proporciona unitats militars més o menys cada [positiveAmount] torns.",
-  "Decide later": "Decideix més tard"
+  "Decide later": "Decideix més tard",
+  "The International Project [building] has been completed": "S'ha completat el projecte internacional [building]",
+  "Projects": "Projectes",
+  "In Progress": "En curs",
+  "Rewards / Effects:": "Recompenses / Efectes:",
+  "Branch: [branch]": "Branca: [branch]"
  },
  "Hungarian": {
   "Armor": "Páncélozott",
@@ -3011,7 +3092,9 @@
   "An enemy [unit] has captured [cityName/ourNamedUnit] ([amount2] HP)": "Egy ellenséges [unit] elfoglalta [cityName/ourNamedUnit] ([amount2] ÉP) városát",
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "Egy ellenséges [unit] kifosztotta [cityName] ([amount2] ÉP) városát",
   "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "Egy ellenséges [RangedUnit] megsemmisítette [cityName] ([amount2] ÉP) védelmét",
-  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Katonai egységeket biztosít körülbelül minden [positiveAmount]. körben"
+  "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Katonai egységeket biztosít körülbelül minden [positiveAmount]. körben",
+  "The International Project [building] has been completed": "A(z) [building] nemzetközi projekt elkészült",
+  "Branch: [branch]": "Ág: [branch]"
  },
  "Swedish": {
   "Armor": "Pansar",
@@ -3024,7 +3107,12 @@
   "An enemy [unit] has raided [cityName] ([amount2] HP)": "En fientlig [unit] har plundrat [cityName] ([amount2] KP)",
   "An enemy [RangedUnit] has destroyed the defence of [cityName] ([amount2] HP)": "En fientlig [RangedUnit] har slagit ut försvaret i [cityName] ([amount2] KP)",
   "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Ger militära enheter med ungefär [positiveAmount] drags mellanrum",
-  "Decide later": "Bestäm senare"
+  "Decide later": "Bestäm senare",
+  "The International Project [building] has been completed": "Det internationella projektet [building] har slutförts",
+  "Projects": "Projekt",
+  "In Progress": "Pågår",
+  "Rewards / Effects:": "Belöningar / Effekter:",
+  "Branch: [branch]": "Gren: [branch]"
  },
  "Vietnamese": {
   "Armor": "giáp",
@@ -3039,6 +3127,11 @@
   "Provides [baseUnitFilter] units every ≈[positiveAmount] turns": "Cung cấp các đơn vị quân mỗi ≈ [positiveAmount] lượt",
   "Decide later": "Quyết định sau",
   "International Project": "Dự án quốc tế",
-  "International Projects": "Dự án quốc tế"
+  "International Projects": "Dự án quốc tế",
+  "The International Project [building] has been completed": "Dự án quốc tế [building] đã hoàn thành",
+  "Projects": "Dự án",
+  "In Progress": "Đang thực hiện",
+  "Rewards / Effects:": "Phần thưởng / Hiệu ứng:",
+  "Branch: [branch]": "Nhánh: [branch]"
  }
 }

@@ -35,8 +35,8 @@ extension UniqueTypeInfo {
         "CounterIntelligenceSpyRankBonus": "Temporary effective rank change ([relativeAmount] added to rank, e.g. +1) for spies doing the given action in a matching city. Does not permanently level the spy. Stacks additively, capped by maxSpyRank.",
         "StartBias": "Same effect as a Nation startBias field entry. Merged with the startBias field and, for city-states, with matching uniques on their CityStateType. Conditionals run against GameInfo only during map generation / start placement (no Civilization — it may be only partially initialized). Do not use conditionals that require tiles, cities, or units.",
         "GoldenAgeLength": "Multiple bonuses stack multiplicatively: +50% + +50% = x1.5 * x1.5 = +125%",
-        // Unciv 5.0.1 (a4a7b29fa): the docDescription says what "Unbuildable" does to purchasing and visibility
-        "Unbuildable": "Blocks from being built and from the default Gold purchase, possibly by conditional. It is then hidden from the menu, unless a unique allows buying it, such as \"Can be purchased with [stat] [cityFilter]\" on the object or a civ's \"May buy [buildingFilter] buildings with [stat] [cityFilter]\"; in that case it is shown and can be bought",
+        "OnlyFirstAvailableChoiceIsChosen": "When triggered, only the first choice (in declaration order) whose conditionals apply is offered. This makes the event equivalent to a `when`/`case` statement.",
+        "Unbuildable": "Blocks from being built and from the default Gold purchase, possibly by conditional. It is then hidden from the menu, unless a unique allows buying it, such as \"Can be purchased with [stat] [inCityFilter]\" on the object or a civ's \"May buy [buildingFilter] buildings with [stat] [inCityFilter]\"; in that case it is shown and can be bought",
         "OnlyAvailable": "Meant to be used together with conditionals, like \"Only available <after adopting [policy]> <while the empire is happy>\". Only allows Building when ALL conditionals are met. Will also block Upgrade and Transform actions. See also CanOnlyBeBuiltWhen",
         "Unavailable": "Meant to be used together with conditionals, like \"Unavailable <after generating a Great Prophet>\".",
         "CostPercentageChange": "Intended to be used with conditionals to dynamically alter construction costs. Multiple bonuses stack multiplicatively: +50% + +50% = x1.5 * x1.5 = +125%",
@@ -47,10 +47,14 @@ extension UniqueTypeInfo {
         "FlankAttackBonus": "Multiple bonuses stack multiplicatively: +50% + +50% = x1.5 * x1.5 = +125%",
         "SpreadReligionStrength": "Multiple bonuses stack multiplicatively: +50% + +50% = x1.5 * x1.5 = +125%",
         "CanDestroyCities": "The unit will destroy [cityFilter] cities instead of capturing them, also allows non-melee units to destroy cities.Capital cities (including city states) are immune to this effect.",
+        "HealingEffectsDoubled": "Does not stack",
         "CarryAirUnits": "Using several of these uniques with complex overlapping filters is supported.",
         "CarryExtraAirUnits": "For buildings, supports using `Air` for `mapUnitFilter` to increase city air unit capacity.",
         "UnitMaintenanceDiscount": "Multiple bonuses stack multiplicatively: +50% + +50% = x1.5 * x1.5 = +125%",
         "UnitUpgradeCost": "Multiple bonuses stack multiplicatively: +50% + +50% = x1.5 * x1.5 = +125%",
+        "KillUnitPlunder": "Does not apply to units destroyed by nuclear explosions, which do not count as combat defeats.",
+        "KillUnitPlunderNearCity": "Does not apply to units destroyed by nuclear explosions, which do not count as combat defeats.",
+        "KillUnitCapture": "Does not apply to units destroyed by nuclear explosions, which do not count as combat defeats.",
         "PercentageXPGain": "Multiple bonuses stack multiplicatively: +50% + +50% = x1.5 * x1.5 = +125%",
         "GPPointPool": "Great people in the same group increase teach other's costs when gained. Gaining one will make all others in the same group cost more GPP.",
         "UnitActionMovementCost": "Will consume up to [amount] of Movement to execute",
@@ -70,9 +74,7 @@ extension UniqueTypeInfo {
         "IsBarbarianCampEquivalent": "When several barbarian camp improvements are available, each new camp chooses one randomly.",
         "ImprovesResources": "This is offered as an alternative to the improvedBy field of a resource. The result will be cached within the resource definition when loading a game, without knowledge about terrain, cities, civs, units or time. Therefore, most conditionals will not work, only those **not** dependent on game state.",
         "ConditionalWhileResearching": "This condition is fulfilled while the technology is actively being researched (it is the one research points are added to)",
-        "ConditionalWhenAboveAmountStatResource": "Stats refers to the accumulated stat, not stat-per-turn. Therefore, does not support Happiness - for that use 'when above [amount] Happiness'",
-        "ConditionalWhenBelowAmountStatResource": "Stats refers to the accumulated stat, not stat-per-turn. Therefore, does not support Happiness - for that use 'when below [amount] Happiness'",
-        "ConditionalWhenBetweenStatResource": "Stats refers to the accumulated stat, not stat-per-turn. Therefore, does not support Happiness. 'Between' is inclusive - so 'between 1 and 5' includes 1 and 5.",
+        "ConditionalWhenBetweenStatResource": "'Between' is inclusive - so 'between 1 and 5' includes 1 and 5.",
         "ConditionalBetweenPopulationFilter": "'Between' is inclusive - so 'between 1 and 5' includes 1 and 5.",
         "ConditionalUnitWithPromotion": "Also applies to units with temporary status",
         "ConditionalUnitWithoutPromotion": "Also applies to units with temporary status",
@@ -82,7 +84,10 @@ extension UniqueTypeInfo {
         "PlaySound": "See [Images and Audio](Images-and-Audio.md#sounds) for a list of available sounds.",
         "ChooseMusic": "Parameters are unchecked, strings not matching existing tracks or flags are ignored.\nSee [Context-sensitive music](Images-and-Audio.md#context-sensitive-music-overview)\nThe first parameter is the track name prefix, e.g. a Civilization name or \"this civ\".\nThe second parameter is a list of zero or more suffixes, comma-separated, used to specify a \"mood\", like Peace, War, Ambient etc. First track that matches wins.\nThe third parameter is a list of zero or more flags: PrefixMustMatch, SuffixMustMatch, SlowFade, PlaySingle, PlayDefaultFile.",
         "OneTimeUnitGainStatus": "Statuses are temporary promotions. They do not stack, and reapplying a specific status take the highest number - so reapplying a 3-turn on a 1-turn makes it 3, but doing the opposite will have no effect. Turns left on the status decrease at the *start of turn*, so bonuses applied for 1 turn are stll applied during other civ's turns.",
+        "OneTimeUnitTakeOverCityState": "Only allows taking over City-States not at war with the unit's root nation. Does not require a friendship or an alliance with the target City-State.",
         "TriggerUponDamagingUnit": "Can apply triggers to to damaged unit by setting the first parameter to 'Target Unit'",
+        "TriggerUponDefeatingUnit": "Does not apply to units destroyed by nuclear explosions, which do not count as combat defeats.",
+        "TriggerUponDefeat": "Does not apply to units destroyed by nuclear explosions, which do not count as combat defeats.",
         "ConditionalTimedUnique": "Turns this unique into a trigger, activating this unique as a *global* unique for a number of turns",
         "UnitActionPriority": "How often this action is used, a higher value means more often and that it should be on an earlier page. 100 is very frequent, 50 is somewhat frequent, less than 25 is press one time for multi-turn movement. A Rare case is > 100 if a button is something like add in capital, promote or something, we need to inform the player that taking the action is an option.",
         "HiddenFromCivilopedia": "Supports conditionals that need only a Game as context and nothing else.\nMost conditionals require at least a Civilization and will **not** work.\nNote that when Civilopedia runs from main menu, conditionals will be ignored.",
@@ -102,5 +107,5 @@ extension UniqueTypeInfo {
         "ModMapPreselection": "Only meaningful for Mods containing several maps. When this mod is selected on the new game screen's custom maps mod dropdown, the named map will be selected on the map dropdown. Also disables selection by recently modified. Case insensitive.",
     ]
     /// The entries whose getDeprecationAnnotation() is not null (UniqueType's @Deprecated ones)
-    static let deprecatedNames: Set<String> = ["FoodConsumptionBySpecialists"]
+    static let deprecatedNames: Set<String> = ["CityStateMilitaryUnitsOld"]
 }

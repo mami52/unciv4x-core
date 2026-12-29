@@ -1405,10 +1405,10 @@ enum ConsoleUniqueTypes {
 0	No Maintenance costs for improvements in [] tiles
 0	[]% construction time for [] improvements
 0	Can build [] improvements at a []% rate
-1110	Gain a free [] []	Gain a free [buildingName] [cityFilter]
+1110	Gain a free [] []	Gain a free [buildingName] [inCityFilter]
 0	[]% maintenance cost for [] buildings []
-1110	Remove [] []	Remove [buildingFilter] [cityFilter]
-1110	Sell [] buildings []	Sell [buildingFilter] buildings [cityFilter]
+1110	Remove [] []	Remove [buildingFilter] [inCityFilter]
+1110	Sell [] buildings []	Sell [buildingFilter] buildings [inCityFilter]
 0	[]% Culture cost of natural border growth []
 0	[]% Gold cost of acquiring tiles []
 0	Each city founded increases culture cost of policies []% less than normal
@@ -1844,7 +1844,7 @@ enum ConsoleUniqueTypes {
 1110	Empire enters golden age	Empire enters golden age
 1110	Empire enters a []-turn Golden Age	Empire enters a [positiveAmount]-turn Golden Age
 1110	Free Great Person	Free Great Person
-1110	[] population []	[amount] population [cityFilter]
+1110	[] population []	[amount] population [inCityFilter]
 1110	[] population in a random city	[amount] population in a random city
 1110	Discover []	Discover [tech]
 1110	Adopt []	Adopt [policy/belief]
@@ -1866,7 +1866,7 @@ enum ConsoleUniqueTypes {
 1110	Gain enough Faith for []% of a Great Prophet	Gain enough Faith for [positiveAmount]% of a Great Prophet
 1110	Research []% of []	Research [relativeAmount]% of [tech]
 1110	Gain control over [] tiles in a []-tile radius	Gain control over [tileFilter] tiles in a [nonNegativeAmount]-tile radius
-1110	Gain control over [] tiles []	Gain control over [positiveAmount] tiles [cityFilter]
+1110	Gain control over [] tiles []	Gain control over [positiveAmount] tiles [inCityFilter]
 1110	Reveal up to [] [] within a [] tile radius	Reveal up to [positiveAmount/'all'] [tileFilter] within a [positiveAmount] tile radius
 0	From a randomly chosen tile [] tiles away from the ruins, reveal tiles up to [] tiles away with []% chance
 1110	Triggers the following global alert: []	Triggers the following global alert: [comment]

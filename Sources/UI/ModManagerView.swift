@@ -350,7 +350,7 @@ struct ModManagerView: View {
                     } else if !builtin, let img = UIImage(contentsOfFile: folder.appendingPathComponent("preview.jpg").path) ?? UIImage(contentsOfFile: folder.appendingPathComponent("preview.png").path) {
                         previewView(img)
                     }
-                    infoLines(author: ModDownloader.installedAuthor(m), size: ModDownloader.installedModSize(m), url: ModDownloader.installedModUrl(m), updated: ModDownloader.installedLastUpdated(m))
+                    infoLines(branch: ModDownloader.installedBranch(m), author: ModDownloader.installedAuthor(m), size: ModDownloader.installedModSize(m), url: ModDownloader.installedModUrl(m), updated: ModDownloader.installedLastUpdated(m))
                     if !builtin { moderationButtons(name: m, url: ModDownloader.installedModUrl(m), author: ModDownloader.installedAuthor(m), online: false) }
                     if Ruleset.isAudioVisualMod(m) {
                         Toggle(L("Permanent audiovisual mod"), isOn: Binding(get: { UserSettings.visualMods.contains(m) }, set: { on in
@@ -370,7 +370,7 @@ struct ModManagerView: View {
                         // addPreviewImage: the repository's preview.jpg/png or the owner's avatar, fetched once per url
                         if let cached = previewImages[r.html_url], let img = cached { previewView(img) }
                         // the search result's own `size` until getRepoSize answers (updateSize)
-                        infoLines(author: r.owner?.login ?? "", size: repoSizes[r.name] ?? r.size, url: r.html_url, updated: r.pushed_at ?? "")
+                        infoLines(branch: r.default_branch, author: r.owner?.login ?? "", size: repoSizes[r.name] ?? r.size, url: r.html_url, updated: r.pushed_at ?? "")
                         moderationButtons(name: r.name, url: r.html_url, author: r.owner?.login ?? "", online: true)
                     }
                 }
@@ -396,7 +396,9 @@ struct ModManagerView: View {
         let largest = max(img.size.width, img.size.height), ratio = largest > 200 ? 200 / largest : 1
         return Image(uiImage: img).resizable().frame(width: img.size.width * ratio, height: img.size.height * ratio)
     }
-    @ViewBuilder private func infoLines(author: String, size: Int, url: String, updated: String) -> some View {
+    @ViewBuilder private func infoLines(branch: String, author: String, size: Int, url: String, updated: String) -> some View {
+        // 5.0.11: the branch is told where it is not the usual one
+        if !["", "master", "main"].contains(branch) { Text(L("Branch: [\(branch)]")).font(Theme.small) }
         if !author.isEmpty { Text(L("Author: [\(author)]")).font(Theme.small) }
         let sizeText = ModDownloader.sizeText(size)
         Text(sizeText.isEmpty ? "" : L(sizeText)).font(Theme.small).padding(.bottom, 15)
@@ -572,7 +574,11 @@ struct ModManagerView: View {
     /// then the online button says "Downloaded!" (setFinishedDownload) and the installed one is rebuilt
     private func install(_ r: ModDownloader.Repo, key: String) {
         buttonText[key] = L("Downloading...")
-        Task { @MainActor in
+        // 5.0.10: an installed mod is updated from the branch it came from, not from the repository's default one
+        var r = r
+        let branch = ModDownloader.installedBranch(r.name)
+        if !branch.isEmpty { r.default_branch = branch }
+        Task { @MainActor [r] in
             await downloadMod(r) { msg in buttonText[key] = msg }   // state.message(progress) on the button
             buttonText[key] = nil   // refreshInstalledModActions(mod) rebuilds it
         }

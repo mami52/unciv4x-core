@@ -102,6 +102,15 @@ extension GameState {
         // fixed "[30]" text (or any other duration) of that button means the same button.
         let option = a.type == .DeclarationOfFriendship && rawOption.hasPrefix("Declare Friendship (") ? declareFriendshipOption : rawOption
         guard alertOptions(a, for: civId).enabled.contains(option) else { return false }
+        guard performAlertAction(civId, a, option: option) else { return true }
+        dismissAlert(civId, a)
+        return true
+    }
+
+    /// Unciv AlertType.getActions: what `option` of this alert does - for the popup's button and for the automation
+    /// (AlertPopupAutomation) alike. False: the alert stays queued (a trade request put off).
+    @discardableResult
+    func performAlertAction(_ civId: Int, _ a: PopupAlert, option: String) -> Bool {
         let other = Int(a.value)
         switch a.type {
         case .CityConquered:
@@ -129,8 +138,15 @@ extension GameState {
             }
         case .DeclarationOfFriendship:
             guard let o = other else { break }
-            if option == declareFriendshipOption { declareFriendship(civId, o) }   // playerDiploManager.signDeclarationOfFriendship()
-            else { setFlag(o, civId, "DeclinedDeclarationOfFriendship", 20) }              // otherCivDiplomacy().setFlag(Declined.., 20)
+            let me = civ(civId)?.nation ?? "?"
+            // 5.0.10: a human's answer notifies the requester as an AI's always did, and an AI's refusal lasts 20 turns as a human's (it was 10)
+            if option == declareFriendshipOption {
+                declareFriendship(civId, o)   // diploManager.signDeclarationOfFriendship()
+                notify(o, "We have signed a Declaration of Friendship with [\(me)]!", category: .Diplomacy, icons: ["Diplomacy", me])
+            } else {
+                setFlag(o, civId, "DeclinedDeclarationOfFriendship", 20)   // otherCivDiplomacy().setFlag(Declined.., 20)
+                notify(o, "[\(me)] has denied our Declaration of Friendship!", category: .Diplomacy, icons: ["Diplomacy", me])
+            }
         case .Denounced:
             if option == "THIS MEANS WAR! (Declare war)", let o = other { declareWar(civId, on: o) }
         case .DemandToStopSettlingCitiesNear, .DemandToStopSpreadingReligion, .DemandToStopSpyingOnUs, .DemandToNotAttackUs:
@@ -177,7 +193,7 @@ extension GameState {
             }
         case .TradeRequest:
             guard let id = other else { break }
-            if option == "Decide later" { return true }   // the request stays queued
+            if option == "Decide later" { return false }   // the request stays queued
             switch option {
             case "Sounds good!": respondToOffer(id, accept: true)
             case "Not this time.": respondToOffer(id, accept: false)
@@ -185,7 +201,6 @@ extension GameState {
             }
         default: break   // close buttons with nothing else to do ("Victory status" pushes a screen)
         }
-        dismissAlert(civId, a)
         return true
     }
 

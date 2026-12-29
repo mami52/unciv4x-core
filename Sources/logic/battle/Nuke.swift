@@ -201,7 +201,7 @@ extension GameState {
     /// Unciv City.getAggregateModifier: the product of every matching unique's percentage, as a Float
     private func cityAggregateModifier(_ city: City, _ pattern: String) -> Float {
         var modifier: Float = 1
-        for u in cityUniquesCivFirst(city) where u.pattern == pattern && u.conditionals.isEmpty && cityMatchesFilter(u.param(1), city: city, viewer: city.civId) {
+        for u in cityUniquesCivFirst(city) where u.pattern == pattern && u.conditionals.isEmpty && cityMatchesInFilter(u.param(1), city: city, viewer: city.civId) {
             modifier *= Float(Stats.toPercent(u.double(0)))
         }
         return modifier

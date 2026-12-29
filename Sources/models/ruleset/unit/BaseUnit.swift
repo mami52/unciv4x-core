@@ -164,6 +164,8 @@ extension UnitDef {
             case "[]% Strength":
                 let amount = unique.int(0)
                 if amount <= 0 { continue }
+                // 5.0.10: embarked strength bonuses only apply while embarked (ConditionalOurUnitOnUnit / ConditionalOurUnit)
+                if unique.conditionals.contains(where: { ($0.pattern == "for [] units" || $0.pattern == "when []") && $0.param(0) == "Embarked" }) { continue }
                 if unique.conditionals.contains(where: { $0.pattern == "vs [] units" }) {   // ConditionalVsUnits: a quarter of the bonus
                     highestConditionalPowerBonus = 1 + (Float(amount) / 4) / 100
                 } else if unique.conditionals.contains(where: { ["vs cities", "when attacking", "when defending", "when fighting in [] tiles"].contains($0.pattern) }) {

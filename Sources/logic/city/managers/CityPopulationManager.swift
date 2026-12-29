@@ -100,10 +100,10 @@ extension GameState {
         // - GreatPersonPointsBreakdown.getPercentagesApplyingToAllGP, Int. Written on the copy the loop ranks with,
         // which goes back into `cities` at the end.
         let assigning = city
-        let gppBonus = Int(civPercent(assigning.civId, pattern: "[]% Great Person generation []", city: assigning, filterParamIndex: 1, filterMatches: { self.cityMatchesFilter($0, city: assigning, viewer: assigning.civId) })) + Int(friendshipGreatPersonBoost(assigning.civId))
+        let gppBonus = Int(civPercent(assigning.civId, pattern: "[]% Great Person generation []", city: assigning, filterParamIndex: 1, filterMatches: { self.cityMatchesInFilter($0, city: assigning, viewer: assigning.civId) })) + Int(friendshipGreatPersonBoost(assigning.civId))
         city.currentGPPBonus = gppBonus
         let ranking = cityWorkRankingContext(city)   // Unciv 5.0.7 Automation.CityWorkRankingContext: one per pass
-        let specialistFoodBonus = 2.0 - cityUniquesCivFirst(city).filter { $0.pattern == "[]% Food consumption by specialists []" && scopeIncludes($0, city: city) }.reduce(2.0) { $0 * (1 + $1.double(0) / 100) }
+        let specialistFoodBonus = 0.0   // Unciv: `2f - specialistFoodBonus`, 2 since FoodConsumptionBySpecialists is gone (a DeprecatedUniqueType)
         // Unciv compareBy(value, longitude, latitude) and takes the maximum, so a tie goes to the largest of those.
         let uncivFrame = UncivSave.Frame.forMap(map)
         func uncivKey(_ c: HexCoord) -> (Int, Int) {

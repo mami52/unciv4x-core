@@ -55,8 +55,9 @@ enum HolidayDates {
 
     static let calendar: Calendar = { var c = Calendar(identifier: .gregorian); c.timeZone = .current; return c }()
     private static func closestWeekday(_ d: Date, weekday: Int) -> Date {
+        // days since the last such weekday; 5.0.10 (HolidayDates.kt:170) turns the sign around: the date it gave was no such weekday
         let delta = (7 + calendar.component(.weekday, from: d) - weekday) % 7
-        return calendar.date(byAdding: .day, value: delta < 4 ? delta : delta - 7, to: d)!
+        return calendar.date(byAdding: .day, value: delta < 4 ? -delta : 7 - delta, to: d)!
     }
     /// Diwali dates (theholidayspot.com), lunar new year as day-of-year, Passover as days after April 1 — Unciv's tables.
     static let diwali: [Int: (Int, Int)] = [2024: (11, 1), 2025: (10, 21), 2026: (11, 8), 2027: (10, 29), 2028: (10, 17), 2029: (11, 5), 2030: (10, 26), 2031: (11, 14), 2032: (11, 2), 2033: (10, 22), 2034: (11, 10), 2035: (10, 20), 2036: (10, 19), 2037: (11, 7), 2038: (10, 27), 2039: (10, 17)]

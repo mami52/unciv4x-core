@@ -41,7 +41,7 @@ extension GameState {
             for (name, n) in city.specialists where n > 0 { for (gp, pts) in rs.specialists[name]?.greatPersonPoints ?? [:] { base[gp, default: 0] += pts * n } }
             for b in city.builtBuildingObjects { for (gp, pts) in rs.buildings[b]?.greatPersonPoints ?? [:] { base[gp, default: 0] += pts } }
             guard !base.isEmpty else { continue }
-            let allGP = Int(civPercent(civId, pattern: "[]% Great Person generation []", city: city, filterParamIndex: 1, filterMatches: { self.cityMatchesFilter($0, city: city, viewer: civId) })) + Int(friendshipGreatPersonBoost(civId))
+            let allGP = Int(civPercent(civId, pattern: "[]% Great Person generation []", city: city, filterParamIndex: 1, filterMatches: { self.cityMatchesInFilter($0, city: city, viewer: civId) })) + Int(friendshipGreatPersonBoost(civId))
             let ctx = UniqueContext(civId: civId, city: city)
             for (gp, pts) in base {
                 var bonus = allGP
@@ -71,7 +71,7 @@ extension GameState {
         let ctx = UniqueContext(civId: city.civId, city: city)
         func link(_ u: Unique) -> String? { guard let n = u.sourceObjectName, let t = u.sourceObjectType else { return nil }; return "\(t.rawValue)/\(n)" }
         for u in cityUniques(city) where u.pattern == "[]% Great Person generation []" {
-            guard scopeIncludes(u, city: city), conditionalsHold(u, ctx), cityMatchesFilter(u.param(1), city: city, viewer: city.civId) else { continue }
+            guard scopeIncludes(u, city: city), conditionalsHold(u, ctx), cityMatchesInFilter(u.param(1), city: city, viewer: city.civId) else { continue }
             percent.append(GPPEntry(source: u.sourceObjectName ?? "Bonus", link: link(u), isAllGP: true, counter: Dictionary(uniqueKeysWithValues: allNames.map { ($0, u.int(0)) })))
         }
         if let civ = civ(city.civId) {

@@ -114,10 +114,10 @@ extension GameState {
                 else if let road, road.matchesFilter(tileType) { roadStats = GameState.addF(roadStats, st) }
             }
             let pools = cityUniquePools(city, ["[] from [] tiles []", "[] from every []", "[] from [] tiles without [] []"], ctx)
-            for u in pools.matching("[] from [] tiles []", self, ctx) where cityMatchesFilter(u.param(2), city: city, viewer: city.civId) { addStats(u) }
+            for u in pools.matching("[] from [] tiles []", self, ctx) where cityMatchesInFilter(u.param(2), city: city, viewer: city.civId) { addStats(u) }
             for u in pools.matching("[] from every []", self, ctx) { addStats(u) }
             for u in pools.matching("[] from [] tiles without [] []", self, ctx)
-                where cityMatchesFilter(u.param(3), city: city, viewer: city.civId) && !tileMatches(tile, u.param(2), civId: -1) { addStats(u) }
+                where cityMatchesInFilter(u.param(3), city: city, viewer: city.civId) && !tileMatches(tile, u.param(2), civId: -1) { addStats(u) }
         }
 
         if tile.riverAdjacent {

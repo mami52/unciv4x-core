@@ -47,71 +47,78 @@ extension GameState {
         tryVoteForDiplomaticVictory(civId)
     }
 
-    /// Unciv NextTurnAutomation.respondToPopupAlerts: every popup waiting for us, in the order it was queued -
-    /// demands (respondToDemandAlert) and Declarations of Friendship (respondToDeclarationOfFriendship) mixed - and
-    /// then `popupAlerts.clear()`. Ours keeps the two kinds in `pendingDemands` and `pendingOffers`; both take their
-    /// id from `newId()` when they are queued, so the id order is the queue order. A friendship offer is answered
-    /// here, before respondToTradeRequests, and whatever `tradeAndChangeState` says.
-    /// The order respondToPopupAlerts answered in ("demand:<civ>", "friendship:<civ>"), recorded while not nil - for
+    /// Unciv 5.0.10 AlertPopupAutomation.respondToPopupAlerts (NextTurnAutomation's until 5.0.9): every alert waiting for us,
+    /// in the order it was queued, is answered with one of its own popup's buttons or dismissed. An alert is looked up by
+    /// its TYPE there (CivView.activateAlertAction / dismissAlert take `alertView.name`): the first one of that type is the
+    /// one answered and removed. The queue is no longer cleared: a demand or a friendship from a civ defeated since, and a
+    /// CityConquered (whose dismissal needs an answer), stay in it.
+    /// Ours keeps a demand in `pendingDemands` and an AI's friendship offer in `pendingOffers` beside its alert; one waiting
+    /// without an alert (a save from before) is answered too, after the queue, in the order it was made. Our TradeRequest
+    /// alerts are Unciv's separate tradeRequests (respondToTradeRequests) - but a friendship offered to the headless run's
+    /// player waits as one.
+    /// The order the alerts were answered in ("demand:<civ>", "friendship:<civ>"), recorded while not nil - for
     /// popupOrderSelfTest only.
     static var popupAnswerTrace: [String]? = nil
     func respondToPopupAlerts(_ civId: Int) {
-        guard let me = civ(civId) else { return }
-        // A human (under AutoPlay - automateCivMoves runs for no other human) keeps Unciv's own queue, `popupAlerts`: each
-        // alert in the order it came, a demand answered by respondToDemandAlert, a Declaration of Friendship by
-        // respondToDeclarationOfFriendship, and then every alert is gone - the ones nobody answers (a war declared, a
-        // tech researched, a wonder built...) with them. (Our trade requests sit in the same list: Unciv's tradeRequests,
-        // which respondToTradeRequests answers and clears.)
-        if me.isPlayer && !epochsAutoplay, let ci = civIndex(civId) {
-            for alert in me.popupAlerts {
-                if let demand = Demand.allCases.first(where: { $0.demandAlert == alert.type }) {
-                    GameState.popupAnswerTrace?.append("demand:\(alert.value)")
-                    // respondToDemandAlert: `if (demandingCiv.isDefeated()) return`
-                    guard let from = Int(alert.value), civ(from)?.isAlive == true else { continue }
-                    respondToDemand(demand, from: from, to: civId)
-                } else if alert.type == .DeclarationOfFriendship, let from = Int(alert.value) {
-                    GameState.popupAnswerTrace?.append("friendship:\(from)")
-                    respondToDeclarationOfFriendship(civId, from: from)
-                }
-            }
-            civs[ci].popupAlerts.removeAll { $0.type != .TradeRequest }
-            pendingDemands.removeAll { $0.to == civId }
-            return
+        guard let ci = civIndex(civId) else { return }
+        // the queue as Unciv's popupAlerts
+        var queue: [PopupAlert] = civs[ci].popupAlerts.map { a in
+            guard a.type == .TradeRequest, let o = Int(a.value).flatMap({ id in pendingOffers.first { $0.id == id } }), o.isFriendshipRequest else { return a }
+            return PopupAlert(type: .DeclarationOfFriendship, value: "\(o.from)")
         }
-        enum Alert { case demand(DemandRequest), friendship(TradeOffer) }
-        var alerts: [(id: Int, alert: Alert)] = pendingDemands.filter { $0.to == civId }.map { ($0.id, .demand($0)) }
-        alerts += pendingOffers.filter { $0.to == civId && $0.give.friendship && $0.want.friendship }.map { ($0.id, .friendship($0)) }
-        alerts.sort { $0.id < $1.id }
-        for (_, alert) in alerts {
-            switch alert {
-            case .demand(let request):
-                GameState.popupAnswerTrace?.append("demand:\(request.from)")
-                // respondToDemandAlert: `if (demandingCiv.isDefeated()) return` - the alert is dropped with the rest
-                guard civ(request.from)?.isAlive == true else { pendingDemands.removeAll { $0.id == request.id }; continue }
-                respondToDemand(request.demand, from: request.from, to: civId)
-            case .friendship(let offer):
-                GameState.popupAnswerTrace?.append("friendship:\(offer.from)")
-                pendingOffers.removeAll { $0.id == offer.id }
-                respondToDeclarationOfFriendship(civId, from: offer.from)
-            }
+        var waiting: [(id: Int, alert: PopupAlert)] = pendingDemands.filter { $0.to == civId }.map { ($0.id, PopupAlert(type: $0.demand.demandAlert, value: "\($0.from)")) }
+        waiting += pendingOffers.filter { $0.to == civId && $0.isFriendshipRequest }.map { ($0.id, PopupAlert(type: .DeclarationOfFriendship, value: "\($0.from)")) }
+        var placed = queue
+        for w in waiting.sorted(by: { $0.id < $1.id }) {
+            if let k = placed.firstIndex(of: w.alert) { placed.remove(at: k) } else { queue.append(w.alert) }
         }
-        // `civInfo.popupAlerts.clear()`: AIs don't care about popups - a demand left over is gone too, and so is every alert
-        // a save brought in for this civ (the importer keeps them in its popupAlerts; an export would write them again)
+        civs[ci].popupAlerts = queue
+        pendingOffers.removeAll { $0.to == civId && $0.isFriendshipRequest }   // from here on the alert alone
+        for alert in queue where alert.type != .TradeRequest { respondToAlert(civId, alert) }   // `getPopupAlerts().toList()`: answers can bring new ones
         pendingDemands.removeAll { $0.to == civId }
-        if let i = civIndex(civId) { civs[i].popupAlerts.removeAll() }
     }
 
-    /// Unciv NextTurnAutomation.respondToDeclarationOfFriendship
-    func respondToDeclarationOfFriendship(_ civId: Int, from requester: Int) {
-        guard let me = civ(civId), civ(requester)?.isAlive == true else { return }   // `if (requestingCiv.isDefeated()) return`
-        if canDeclareFriendship(civId, requester) && wantsToSignDeclarationOfFriendship(civId, requester) {
-            declareFriendship(civId, requester)   // diploManager (ours, towards the requester).signDeclarationOfFriendship()
-            notify(requester, "We have signed a Declaration of Friendship with [\(me.nation)]!", category: .Diplomacy, icons: ["Diplomacy", me.nation])
-        } else {
-            // `diploManager.otherCivDiplomacy().setFlag(DeclinedDeclarationOfFriendship, 10)` - the requester's side
-            setFlag(requester, civId, "DeclinedDeclarationOfFriendship", 10)
-            notify(requester, "[\(me.nation)] has denied our Declaration of Friendship!", category: .Diplomacy, icons: ["Diplomacy", me.nation])
+    /// Unciv AlertPopupAutomation.respondToAlert
+    private func respondToAlert(_ civId: Int, _ a: PopupAlert) {
+        switch a.type {
+        case .DemandToStopSettlingCitiesNear, .DemandToStopSpreadingReligion, .DemandToStopSpyingOnUs, .DemandToNotAttackUs:
+            GameState.popupAnswerTrace?.append("demand:\(a.value)")
+            guard let demand = Demand.forDemandAlert(a.type), let from = Int(a.value), civ(from)?.isAlive == true else { return }   // `if (demandingCivView.isDefeated()) return`
+            // 5.0.4 (0c74fe302): "AI agrees to an ally's demands" - since 5.0.10 the DEMANDER's opinion of us is asked
+            // (`demandingCivView.getDiplomacyManagerWith(civView)`)
+            let accept = threatAssessment(civId, from) >= .high || relationshipLevel(from, civId) >= .ally
+            activateAlertAction(civId, a.type, accept ? demand.acceptDemandText : demand.refuseDemandText)
+        case .DeclarationOfFriendship:
+            GameState.popupAnswerTrace?.append("friendship:\(a.value)")
+            guard let from = Int(a.value), civ(from)?.isAlive == true else { return }   // `if (requestingCivView.isDefeated()) return`
+            let accept = canDeclareFriendship(civId, from) && wantsToSignDeclarationOfFriendship(civId, from)
+            activateAlertAction(civId, a.type, accept ? declareFriendshipOption : "We are not interested.")
+        case .CityTraded: activateAlertAction(civId, a.type, "Keep it")
+        case .DiplomaticMarriage: activateAlertAction(civId, a.type, isOneCityChallenger(civId) ? "Destroy" : mayNotAnnexCities(civId) ? "Puppet" : "Annex")
+        case .Denounced: activateAlertAction(civId, a.type, "Very well.")
+        case .BulliedProtectedMinor, .AttackedProtectedMinor, .AttackedAllyMinor: activateAlertAction(civId, a.type, "You'll pay for this!")   // sides with the city-state, no war, the pledge kept
+        case .RecapturedCivilian: activateAlertAction(civId, a.type, "No")
+        case .GameHasBeenWon: activateAlertAction(civId, a.type, GameState.alertClose)
+        case .CityConquered, .TradeRequest: break   // dismissAlert refuses one that needs an answer
+        case .Defeated, .WonderBuilt, .TechResearched, .WarDeclaration, .FirstContact, .BorderConflict, .TilesStolen,
+             .CitySettledNearOtherCivDespiteOurPromise, .ReligionSpreadDespiteOurPromise, .SpyingOnUsDespiteOurPromise, .AttackedUsDespitePromise,
+             .AcceptingDemand, .RejectingDemand, .GoldenAge, .StartIntro, .Event:
+            // CivView.dismissAlert(alertView.name)
+            if let first = civ(civId)?.popupAlerts.first(where: { $0.type == a.type }) { removeAlert(civId, first) }
         }
+    }
+
+    /// Unciv CivView.activateAlertAction(alertName, actionName): the first alert of the type runs the action, and is removed.
+    /// It asks nothing of AlertPopup's shouldOpen; an alert that has no such action (its city or unit is gone) stays.
+    private func activateAlertAction(_ civId: Int, _ type: AlertType, _ option: String) {
+        guard let a = civ(civId)?.popupAlerts.first(where: { $0.type == type }) else { return }
+        switch type {
+        case .RecapturedCivilian: guard let u = Int(a.value).flatMap({ unit($0) }), u.originalCiv >= 0 else { return }
+        case .CityTraded, .DiplomaticMarriage: guard Int(a.value).flatMap({ city($0) }) != nil else { return }
+        default: break
+        }
+        performAlertAction(civId, a, option: option)
+        removeAlert(civId, a)
     }
 
     /// Unciv NextTurnAutomation.valueCityStateAlliance

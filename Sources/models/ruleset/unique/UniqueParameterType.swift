@@ -5,43 +5,61 @@
 import Foundation
 /// Mirror of Unciv `models/ruleset/unique/UniqueParameterType.kt`: what each filter parameter of a unique matches.
 extension GameState {
-    /// Unciv City.matchesSingleFilter: the cityFilter vocabulary, evaluated for `viewer` (the civ whose unique is being applied).
-    func cityMatchesFilter(_ scope: String, city: City, viewer: Int) -> Bool {
-        // Unciv MultiFilter: `non-[X]` is the negation, and `{a} {b}` requires every part to match.
-        // Unciv 5.0.8 City.matchesFilter: the "in [cityFilter] cities" wrapper is stripped and its inner filter asked
-        if scope.hasPrefix("in ["), scope.hasSuffix("] cities") { return cityMatchesFilter(String(scope.dropFirst(4).dropLast(8)), city: city, viewer: viewer) }
-        return MultiFilter.multiFilter(scope) { self.cityMatchesSingleFilter($0, city: city, viewer: viewer) }
+    /// Unciv City.matchesFilter, the basic city filter (UniqueParameterType.CityFilter), evaluated for `viewer`. Since 5.0.10
+    /// it knows the short forms alone ("Coastal", "Capital"...), whose terms combine (`{a} {b}`, `non-[x]`); the "in ..." forms are
+    /// cityMatchesInFilter's. Only the "in [cityFilter] cities" wrapper is still stripped here (5.0.8).
+    func cityMatchesFilter(_ filter: String, city: City, viewer: Int) -> Bool {
+        if filter.hasPrefix("in ["), filter.hasSuffix("] cities") { return cityMatchesFilter(String(filter.dropFirst(4).dropLast(8)), city: city, viewer: viewer) }
+        return MultiFilter.multiFilter(filter) { self.cityMatchesSingleFilter($0, city: city, viewer: viewer) }
     }
 
-    func cityMatchesSingleFilter(_ scope: String, city: City, viewer: Int) -> Bool {
-        switch scope {
-        case "", "in this city", "in all cities", "all", "All": return true
-        case "in your cities", "Your": return viewer == city.civId
-        case "in all non-occupied cities", "Non-occupied":
-            // Unciv: !hasExtraAnnexUnhappiness() || isPuppet — the courthouse unique ends the occupation.
-            // Same test as CityStats.hasExtraAnnexUnhappiness: a city with no known founder (`foundingCiv` that
-            // matches no civ) is occupied there, and ours read it as the owner's own here - long t_194 Genoa.
-            if city.isPuppet || city.originalOwner == city.civId { return true }
-            return city.buildings.contains { rs.buildings[$0]?.uniques.contains("Removes extra unhappiness from annexed cities") == true }
-        case "in capital", "Capital": return city.isCapital
-        case "in all coastal cities", "Coastal": return map.isAdjacentToCoast(city.coord)   // Unciv City.isCoastal: centerTile.isAdjacentToCoast()
-        case "in [Holy] cities", "in Holy cities", "in holy cities", "Holy": return city.isHolyCity
+    /// Unciv City.matchesSingleFilter: "a subset of what we can check with inCityFilter"
+    func cityMatchesSingleFilter(_ filter: String, city: City, viewer: Int) -> Bool {
+        switch filter {
+        case "all", "All": return true
+        case "Your": return viewer == city.civId
+        case "Coastal": return map.isAdjacentToCoast(city.coord)   // Unciv City.isCoastal: centerTile.isAdjacentToCoast()
+        case "Capital": return city.isCapital
+        case "Non-occupied": return isNonOccupied(city)
+        case "Garrisoned": return isGarrisoned(city)
+        case "Enemy": return areAtWar(viewer, city.civId)
+        case "Foreign": return viewer != city.civId
+        case "Annexed": return city.originalOwner != city.civId && !city.isPuppet
+        case "Puppeted": return city.isPuppet
+        case "Resisting": return city.resistanceTurns > 0
+        case "Razing": return city.razing
+        case "Holy": return city.isHolyCity
+        default: return civ(city.civId).map { civMatches($0, filter, viewer: city.civId) } ?? false   // `civ.matchesFilter(filter, state, false)`: the city's own state
+        }
+    }
+
+    /// Unciv 5.0.10 City.matchesInFilter (UniqueParameterType.InCityFilter): the "in ..." forms, for `viewer` (the civ whose
+    /// unique is being applied). No multi-filter; "in [cityFilter] cities" asks the inner cityFilter, which is one. Anything
+    /// else - "All" and a civ filter too - matches nothing. The empty filter is ours: a unique without the parameter.
+    func cityMatchesInFilter(_ filter: String, city: City, viewer: Int) -> Bool {
+        switch filter {
+        case "", "in this city", "in all cities": return true
+        case "in your cities": return viewer == city.civId
+        case "in all coastal cities": return map.isAdjacentToCoast(city.coord)
+        case "in capital": return city.isCapital
+        case "in all non-occupied cities": return isNonOccupied(city)
         case "in all cities with a world wonder": return city.buildings.contains { rs.buildings[$0]?.isWonder == true }
         // Unciv City.kt:602 isConnectedToCapital(): membership of citiesConnectedToCapitalToMediums alone (the capital is in it as
         // the finder's Start) - a clone never is (City.kt:237). A city that has just been given the Palace is not, until the
         // next updateCitiesConnectedToCapital starts from it: long t_270, Truro's Meritocracy happiness while Dublin still held
         // its own Palace (Civilization.moveCapitalTo, Civilization.kt:1237-1255).
         case "in all cities connected to capital": return city.id != hypotheticalCityId && cityIsConnectedToCapital(city)
-        case "in all cities with a garrison", "Garrisoned": return units(at: city.coord).contains { $0.isMilitary && $0.def.isLand && $0.civId == city.civId }
+        case "in all cities with a garrison": return isGarrisoned(city)
         case "in all cities in which the majority religion is a major religion": return religionIsMajor(majorityReligion(of: city))
         case "in all cities in which the majority religion is an enhanced religion": return (majorityReligion(of: city).flatMap { religionOwner($0) }?.religionBeliefs.contains { rs.beliefs[$0]?.type == "Enhancer" }) ?? false   // Religion.isEnhancedReligion: an Enhancer belief, not the founding stage
         case "in non-enemy foreign cities": return viewer != city.civId && !areAtWar(viewer, city.civId)
-        case "in enemy cities", "Enemy": return areAtWar(viewer, city.civId)
-        case "in foreign cities", "Foreign": return viewer != city.civId
-        case "in annexed cities", "Annexed": return city.originalOwner != city.civId && !city.isPuppet
-        case "in puppeted cities", "Puppeted": return city.isPuppet
-        case "in resisting cities", "Resisting": return city.resistanceTurns > 0
-        case "in cities being razed", "Razing": return city.razing
+        case "in enemy cities": return areAtWar(viewer, city.civId)
+        case "in foreign cities": return viewer != city.civId
+        case "in annexed cities": return city.originalOwner != city.civId && !city.isPuppet
+        case "in puppeted cities": return city.isPuppet
+        case "in resisting cities": return city.resistanceTurns > 0
+        case "in cities being razed": return city.razing
+        case "in holy cities": return city.isHolyCity
         case "in City-State cities": return civ(city.civId)?.isCityState == true
         case "in cities following this religion": return true   // religion uniques only reach cities that follow it
         case "in cities following our religion":
@@ -52,21 +70,21 @@ extension GameState {
             let ours: String? = civ(viewer).flatMap { c in c.religionName ?? c.pantheonBelief ?? pantheonInFounding.flatMap { $0.civId == c.id ? $0.name : nil } }
             return majority == ours
         default:
-            // "in cities with a [X]" / "in all cities with a [X]"
-            if scope.hasPrefix("in cities with a ") || scope.hasPrefix("in all cities with a ") {
-                let name = scope.components(separatedBy: "with a ").last ?? ""
-                return city.buildings.contains(name.trimmingCharacters(in: CharacterSet(charactersIn: "[]")))
-            }
-            if scope.hasPrefix("in cities without a ") {
-                let name = scope.components(separatedBy: "without a ").last ?? ""
-                return !city.buildings.contains(name.trimmingCharacters(in: CharacterSet(charactersIn: "[]")))
-            }
-            // Unciv: the city's own name, or its civilization's filter; anything else does not match
-            if scope == city.name { return true }
-            if let owner = civ(city.civId) { return civMatches(owner, scope, viewer: viewer) }
-            return false
+            guard filter.hasPrefix("in ["), filter.hasSuffix("] cities") else { return false }
+            return cityMatchesFilter(String(filter.dropFirst(4).dropLast(8)), city: city, viewer: viewer)
         }
     }
+
+    /// Unciv: !hasExtraAnnexUnhappiness() || isPuppet — the courthouse unique ends the occupation.
+    /// Same test as CityStats.hasExtraAnnexUnhappiness: a city with no known founder (`foundingCiv` that
+    /// matches no civ) is occupied there, and ours read it as the owner's own here - long t_194 Genoa.
+    private func isNonOccupied(_ city: City) -> Bool {
+        if city.isPuppet || city.originalOwner == city.civId { return true }
+        return city.buildings.contains { rs.buildings[$0]?.uniques.contains("Removes extra unhappiness from annexed cities") == true }
+    }
+
+    /// Unciv City.isGarrisoned
+    private func isGarrisoned(_ city: City) -> Bool { units(at: city.coord).contains { $0.isMilitary && $0.def.isLand && $0.civId == city.civId } }
 
     // MARK: conditionals
 
@@ -112,11 +130,14 @@ extension GameState {
 
     // MARK: filters
 
-    func unitMatches(_ unit: Unit, _ filter: String) -> Bool {
-        MultiFilter.multiFilter(filter) { self.unitMatchesSingleFilter(unit, $0) }
+    /// Unciv MapUnit.matchesFilter. `viewer`: the civ of the state passed (5.0.10: a civ-relative term - "Friendly", "Hostile",
+    /// "Known", "Open Borders" - is judged from the triggering unit's civ when the state has one, the unit's own otherwise);
+    /// `asking`: that state's unit, for "other".
+    func unitMatches(_ unit: Unit, _ filter: String, viewer: Int? = nil, asking: Int? = nil) -> Bool {
+        MultiFilter.multiFilter(filter) { self.unitMatchesSingleFilter(unit, $0, viewer: viewer, asking: asking) }
     }
 
-    func unitMatchesSingleFilter(_ unit: Unit, _ filter: String) -> Bool {
+    func unitMatchesSingleFilter(_ unit: Unit, _ filter: String, viewer: Int? = nil, asking: Int? = nil) -> Bool {
         let f = filter.trimmingCharacters(in: .whitespaces)
         let def = unit.def
         switch f {
@@ -128,6 +149,8 @@ extension GameState {
         case "Air", "air": return def.isAir
         case "Melee", "melee": return unit.isMilitary && !def.isRanged
         case "Ranged", "ranged": return def.isRanged
+        case "other": return asking != unit.id   // `state.unit != this`
+        case "Fortified": return isFortified(unit)   // 5.0.10 Constants.fortified
         case "Wounded", "wounded": return unit.health < 100
         // Unciv MapUnit.matchesSingleFilter `Constants.embarked -> isEmbarked()` (MapUnit.kt:697): a land unit on water
         // that "May travel on Water tiles without embarking" (cache.canMoveOnWater, MapUnit.kt:465-469) is not embarked,
@@ -152,7 +175,9 @@ extension GameState {
                 switch f {
                 case "Human player": if c.isPlayer { return true }
                 case "AI player": if !c.isPlayer { return true }
-                case "Friendly", "Known": return true            // `it.civID == civID` / `it == this`
+                case "Friendly", "Known", "Hostile", "Open Borders":
+                    let v = viewer ?? unit.civId
+                    if v == unit.civId ? f == "Friendly" || f == "Known" : civMatches(c, f, viewer: v) { return true }   // `it.civID == civID` / `it == this`
                 case "Major": if c.isMajor { return true }
                 case "City-States", "City-State": if c.isCityState { return true }
                 default: break

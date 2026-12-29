@@ -59,9 +59,9 @@ extension UniqueParameterChecker {
             return []   // staticKnownValues: emptySet()
         case .countable: return countableKnownValues()
         case .keywordAll: return C.allKeyword
-        case .combatantFilter: return C.linked(["City"], knownValues(.mapUnitFilter), knownValues(.cityFilter))
+        case .combatantFilter: return C.linked(["City"], knownValues(.mapUnitFilter), knownValues(.cityFilter), knownValues(.inCityFilter))
         case .mapUnitFilter:
-            return C.linked(["Wounded", "Barbarians", "Barbarian", "City-State", "Embarked", "Non-City", "other"], promotionNames,
+            return C.linked(["Wounded", "Fortified", "Barbarians", "Barbarian", "City-State", "Embarked", "Non-City", "other"], promotionNames,
                             knownValues(.civFilter), knownValues(.baseUnitFilter))
         case .baseUnitFilter:
             return C.linked(["Melee", "Ranged", "Civilian", "Military", "non-air", "Nuclear Weapon", "Great Person", "Religious", "relevant"] + C.allKeyword,
@@ -74,9 +74,10 @@ extension UniqueParameterChecker {
         case .civFilter: return C.linked(["AI player", "Human player", "Open Borders", "Friendly", "Hostile", "Known"], knownValues(.nationFilter))
         case .nationFilter: return C.linked(["City-States", "City-State", "Major"] + C.allKeyword, nationNames)
         case .cityFilter: return C.cityFilterList
+        case .inCityFilter: return C.inCityFilterList
         case .buildingName: return buildingNames
         case .buildingFilter:
-            return C.linked(["Building", "Buildings", "Wonder", "Wonders", "National Wonder", "National", "World Wonder", "World"] + C.statNamesInOrder + C.allKeyword,
+            return C.linked(["Building", "Buildings", "Wonder", "Wonders", "National Wonder", "National", "World Wonder", "World", "International Project"] + C.statNamesInOrder + C.allKeyword,
                             buildingNames, knownValues(.techFilter))
         case .populationFilter:
             return C.linked(["Population", "Specialists", "Unemployed", "Followers of the Majority Religion", "Followers of this Religion"], rs.specialistOrder)

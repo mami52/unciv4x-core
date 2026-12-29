@@ -330,7 +330,7 @@ extension GameState {
         }
 
         // All Wonders
-        if b.isAnyWonder {
+        if b.isAnyWonder && !b.isInternationalProject {   // 5.0.10: several cities may work on an international project
             if cities(of: city.civId).contains(where: { $0.id != city.id && isBeingConstructedOrEnqueued(b.name, in: $0) }) { out.append(rejection("WonderBeingBuiltElsewhere")) }
             if civ.isCityState { out.append(rejection("CityStateWonder")) }
             if city.isPuppet { out.append(rejection("PuppetWonder")) }
@@ -609,10 +609,10 @@ extension GameState {
         if uniques.contains(where: { $0.pattern == "Cannot be purchased" && conditionalsHold($0, ctx) }) { return .unpurchasable }
         // Can be purchased with [Stat] [cityFilter]
         if uniques.contains(where: { u in u.pattern == "Can be purchased with [] []" && u.param(0) == stat
-            && (city == nil || (conditionalsHold(u, ctx) && cityMatchesFilter(u.param(1), city: city!, viewer: city!.civId))) }) { return .uniqueAllowed }
+            && (city == nil || (conditionalsHold(u, ctx) && cityMatchesInFilter(u.param(1), city: city!, viewer: city!.civId))) }) { return .uniqueAllowed }
         // Can be purchased for [amount] [Stat] [cityFilter]
         if uniques.contains(where: { u in u.pattern == "Can be purchased for [] [] []" && u.param(1) == stat
-            && (city == nil || (conditionalsHold(u, ctx) && cityMatchesFilter(u.param(2), city: city!, viewer: city!.civId))) }) { return .uniqueAllowed }
+            && (city == nil || (conditionalsHold(u, ctx) && cityMatchesInFilter(u.param(2), city: city!, viewer: city!.civId))) }) { return .uniqueAllowed }
         if stat == "Gold" && !uniques.contains(where: { $0.pattern == "Unbuildable" && conditionalsHold($0, ctx) }) { return .allowed }
         return .notAllowed
     }
@@ -626,7 +626,7 @@ extension GameState {
             if purchaseReason != .uniqueAllowed && stat == "Gold" && b.isAnyWonder { return false }
             guard let city else { return purchaseReason.purchasable }
             let ctx = UniqueContext(civId: city.civId, city: city)
-            func inCity(_ f: String) -> Bool { cityMatchesFilter(f, city: city, viewer: city.civId) }
+            func inCity(_ f: String) -> Bool { cityMatchesInFilter(f, city: city, viewer: city.civId) }
             return cityMatchingUniques(city, "May buy [] buildings for [] [] [] at an increasing price ([])").contains { $0.param(2) == stat && buildingMatchesFilter(b, $0.param(0), ctx) && inCity($0.param(3)) }
                 || cityMatchingUniques(city, "May buy [] buildings with [] for [] times their normal Production cost").contains { $0.param(1) == stat && buildingMatchesFilter(b, $0.param(0), ctx) }
                 || cityMatchingUniques(city, "May buy [] buildings with [] []").contains { $0.param(1) == stat && buildingMatchesFilter(b, $0.param(0), ctx) && inCity($0.param(2)) }
@@ -646,7 +646,7 @@ extension GameState {
     /// Unciv BaseUnitCost.canBePurchasedWithStat: only the unit-specific "May buy" uniques
     private func unitCostCanBePurchasedWithStat(_ u: UnitDef, city: City, stat: String) -> Bool {
         let ctx = UniqueContext(civId: city.civId, city: city)
-        func inCity(_ f: String) -> Bool { cityMatchesFilter(f, city: city, viewer: city.civId) }
+        func inCity(_ f: String) -> Bool { cityMatchesInFilter(f, city: city, viewer: city.civId) }
         if cityMatchingUniques(city, "May buy [] units for [] [] [] at an increasing price ([])").contains(where: { $0.param(2) == stat && baseUnitMatchesFilter(u, $0.param(0), ctx) && inCity($0.param(3)) }) { return true }
         if cityMatchingUniques(city, "May buy [] units with [] for [] times their normal Production cost").contains(where: { $0.param(1) == stat && baseUnitMatchesFilter(u, $0.param(0), ctx) }) { return true }
         if cityMatchingUniques(city, "May buy [] units with [] []").contains(where: { $0.param(1) == stat && baseUnitMatchesFilter(u, $0.param(0), ctx) && inCity($0.param(2)) }) { return true }
@@ -707,12 +707,12 @@ extension GameState {
         let uniques = constructionUniques(p)
         let ctx = UniqueContext(civId: city.civId, city: city)
         // Can be purchased for [amount] [Stat] [cityFilter]
-        let lowestCostUnique = uniques.filter { $0.pattern == "Can be purchased for [] [] []" && conditionalsHold($0, ctx) && $0.param(1) == stat && cityMatchesFilter($0.param(2), city: city, viewer: city.civId) }
+        let lowestCostUnique = uniques.filter { $0.pattern == "Can be purchased for [] [] []" && conditionalsHold($0, ctx) && $0.param(1) == stat && cityMatchesInFilter($0.param(2), city: city, viewer: city.civId) }
             .min { $0.int(0) < $1.int(0) }   // minByOrNull keeps the first lowest
         if let lowestCostUnique { return Double(Float(lowestCostUnique.int(0)) * statCostModifier(stat)) }
         if stat == "Gold" { return Double(Float(getBaseGoldCost(p, civId: city.civId, city: city))) }
         // Can be purchased with [Stat] [cityFilter]
-        if uniques.contains(where: { $0.pattern == "Can be purchased with [] []" && conditionalsHold($0, ctx) && $0.param(0) == stat && cityMatchesFilter($0.param(1), city: city, viewer: city.civId) }) {
+        if uniques.contains(where: { $0.pattern == "Can be purchased with [] []" && conditionalsHold($0, ctx) && $0.param(0) == stat && cityMatchesInFilter($0.param(1), city: city, viewer: city.civId) }) {
             return Double(Float(eraBaseUnitBuyCost(city.civId)) * statCostModifier(stat))
         }
         return nil
@@ -722,7 +722,7 @@ extension GameState {
     func getBaseBuyCost(_ p: Production, city: City, stat: String) -> Double? {
         let ctx = UniqueContext(civId: city.civId, city: city)
         let mod = statCostModifier(stat)
-        func inCity(_ f: String) -> Bool { cityMatchesFilter(f, city: city, viewer: city.civId) }
+        func inCity(_ f: String) -> Bool { cityMatchesInFilter(f, city: city, viewer: city.civId) }
         var specific: [Float] = []
         switch p {
         case .building(let n):

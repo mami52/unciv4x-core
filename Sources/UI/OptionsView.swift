@@ -1170,6 +1170,10 @@ struct OptionsView: View {
     }
     /// Unciv ModCheckTab.getBaseForMod
     private static func modCheckBaseFor(_ mod: String) -> String? {
+        // 5.0.10: a "Mod requires [X]" that names a base ruleset goes before the audiovisual guess
+        for u in Ruleset.modOptionUniques(of: mod) where u.pattern == "Mod requires []" {
+            if let base = Ruleset.baseRulesets.first(where: { Ruleset.modNameFilter($0, u.param(0)) }) { return base }
+        }
         if isBaseRuleset(mod) || Ruleset.isAudioVisualMod(mod) || isConstantsOnly(mod) { return modCheckWithoutBase }
         if !Ruleset.modOptionUniques(of: mod).contains(where: { $0.pattern == "Mod requires []" }) { return nil }
         return Ruleset.baseRulesets.first { meetsBaseRequirements(mod, base: $0) }

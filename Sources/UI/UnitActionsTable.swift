@@ -455,6 +455,14 @@ struct UnitPanel: View {
             let text = golden.pattern == "Empire enters golden age" ? "Empire enters golden age" : "Empire enters a [\(s.calculateGoldenAgeLength(unit.civId, golden.int(0)))]-turn Golden Age"
             out.append(UnitAction(id: "golden", title: s.actionTextWithSideEffects(text, golden, unit), icon: "sparkles", enabled: gpActions.contains(.goldenAge)) { controller?.greatPersonAction(.goldenAge) })
         }
+        // ... and every other effect of the kind (5.0.10: the Great Admiral's "Repair Fleet")
+        for t in s.triggerUniqueActions(unit) {
+            let text = t.unique.pattern == "Triggers a [] event" ? t.unique.param(0) : t.unique.text.components(separatedBy: " <").first ?? t.unique.text
+            // healing every unit around it does not fit under the button: "Repair" there, with the hammer the worker's Repair has
+            let fleet = t.unique.pattern == "[] heals [] HP" && GameState.isUnitTriggerTargetRadiusForm(t.unique.param(0))
+            out.append(UnitAction(id: "trigger-\(t.unique.text)", title: s.actionTextWithSideEffects(text, t.unique, unit), caption: fleet ? L("Repair") : nil,
+                                  icon: fleet ? "wrench.and.screwdriver.fill" : t.unique.pattern == "[] heals [] HP" ? "cross.circle.fill" : "sparkles", enabled: t.enabled) { controller?.triggerUniqueAction(t.unique.text) })
+        }
         // Unciv getAddInCapitalActions: offered to every unit with the AddInCapital unique, "Add to [The Spaceship]", usable only
         // on our capital's centre
         if let addUnique = unit.def.uniqueObjects.first(where: { $0.pattern == "Can be added to [] in the Capital" }) {
@@ -562,6 +570,7 @@ struct UnitPanel: View {
             "more": "ShowAdditionalActions", "back": "HideAdditionalActions"]
         if id.hasPrefix("transform-") { return "Transform" }
         if id.hasPrefix("create-") { return "CreateImprovement" }
+        if id.hasPrefix("trigger-") { return "TriggerUnique" }
         if id.hasPrefix("upgrade-") { return "Upgrade" }
         return table[id]
     }
@@ -646,7 +655,7 @@ struct UnitPanel: View {
                     .background(Circle().fill(a.id == "promote" && a.enabled ? Theme.good.opacity(0.55) : Theme.panelDark.opacity(a.enabled ? 0.92 : 0.5)))
                     .overlay(Circle().stroke(a.isCurrent ? Theme.gold : (a.enabled ? Theme.goldDim.opacity(0.7) : Theme.goldDim.opacity(0.25)), lineWidth: a.isCurrent ? 2 : 1))
                     .longPressIndicator(a.longPress != nil)   // the Upgrade button's addContextMenu { UnitUpgradeMenu } (its indicator)
-                Text(a.title.replacingOccurrences(of: "\n", with: " "))
+                Text((a.caption ?? a.title).replacingOccurrences(of: "\n", with: " "))
                     .font(Theme.font(.xs, weight: .medium))
                     .foregroundStyle(a.enabled ? (a.isCurrent ? Theme.gold : Theme.cream) : Theme.creamDim.opacity(0.6))
                     .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)

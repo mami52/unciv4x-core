@@ -112,6 +112,14 @@ struct Unique: Hashable, CustomStringConvertible {
         return Unique(rebuilt)
     }
 
+    /// `unique.placeholderText.fillPlaceholders(first, *unique.params.drop(1))` with its modifiers and source kept
+    func replacingFirstParam(with first: String) -> Unique {
+        guard let p = params.first, let r = text.range(of: "[" + p + "]") else { return self }
+        var u = Unique(text.replacingCharacters(in: r, with: "[" + first + "]"))
+        u.sourceObjectType = sourceObjectType; u.sourceObjectName = sourceObjectName
+        return u
+    }
+
     /// The same unique with every `<conditional>` matching `drop` removed (Unciv strips the trigger conditional before activating a triggered unique).
     func withoutConditionals(where drop: (Unique) -> Bool) -> Unique {
         var out = ""

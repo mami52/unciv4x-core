@@ -84,7 +84,7 @@ enum UniqueParamType: String, CaseIterable {
     case relativeNumber = "RelativeNumber", countable = "Countable", keywordAll = "KeywordAll", combatantFilter = "CombatantFilter"
     case mapUnitFilter = "MapUnitFilter", baseUnitFilter = "BaseUnitFilter", unitTypeFilter = "UnitTypeFilter", unitName = "UnitName"
     case greatPerson = "GreatPerson", stats = "Stats", statName = "StatName", civWideStatName = "CivWideStatName", civFilter = "CivFilter"
-    case nationFilter = "NationFilter", cityFilter = "CityFilter", buildingName = "BuildingName", buildingFilter = "BuildingFilter"
+    case nationFilter = "NationFilter", cityFilter = "CityFilter", inCityFilter = "InCityFilter", buildingName = "BuildingName", buildingFilter = "BuildingFilter"
     case populationFilter = "PopulationFilter", terrainFilter = "TerrainFilter", tileFilter = "TileFilter", simpleTerrain = "SimpleTerrain"
     case baseTerrain = "BaseTerrain", terrainFeature = "TerrainFeature", terrainName = "TerrainName", regionType = "RegionType"
     case terrainQuality = "TerrainQuality", promotion = "Promotion", era = "Era", eraFilter = "EraFilter", speed = "Speed"
@@ -119,6 +119,7 @@ enum UniqueParamType: String, CaseIterable {
         case .civFilter: return "civFilter"
         case .nationFilter: return "nationFilter"
         case .cityFilter: return "cityFilter"
+        case .inCityFilter: return "inCityFilter"
         case .buildingName: return "buildingName"
         case .buildingFilter: return "buildingFilter"
         case .populationFilter: return "populationFilter"
@@ -318,7 +319,12 @@ final class UniqueParameterChecker {
             let parts = p.split(separator: "/", omittingEmptySubsequences: false)
             return viaKnown(parts.count == 2 && !parts.contains { $0.isEmpty }, invariant)
         case .leaderTitle: return viaKnown(Translations.placeholderParameters(Translations.removeConditionals(p)) == ["leaderName"])
-        case .unitTriggerTarget: return viaKnown(p == "This Unit" || p == "Target Unit")
+        case .unitTriggerTarget:
+            // 5.0.10: "Every [mapUnitFilter] unit within [nonNegativeAmount] tiles", judged by its two parameters - the graver one
+            guard GameState.isUnitTriggerTargetRadiusForm(p) else { return viaKnown(p == "This Unit" || p == "Target Unit") }
+            let sub = Unique(p).params
+            guard sub.count == 2 else { return invariant }
+            return [severity(.mapUnitFilter, sub[0]), severity(.nonNegativeNumber, sub[1])].compactMap { $0 }.max()
         case .unitName: return viaKnown(rs.units[p] != nil)
         case .greatPerson: return viaKnown(greatPersonNames.contains(p))
         case .buildingName: return viaKnown(rs.buildings[p] != nil)
@@ -353,11 +359,9 @@ final class UniqueParameterChecker {
         case .civFilter: return forFilter(p) { self.isKnownCiv($0) }
         case .nationFilter: return forFilter(p) { self.isKnownNation($0) }
         case .cityFilter:
-            // Unciv 5.0.8 CityFilter.isKnownValue: the "in [cityFilter] cities" wrapper, as City.matchesFilter strips it
-            if p.hasPrefix("in ["), p.hasSuffix("] cities"), !UniqueParameterChecker.cityFilterValues.contains(p) {
-                if MultiFilter.getAllSingleFilters(String(p.dropFirst(4).dropLast(8))).allSatisfy({ UniqueParameterChecker.cityFilterValues.contains($0) }) { return nil }
-            }
-            return forFilter(p) { UniqueParameterChecker.cityFilterValues.contains($0) }
+            // 5.0.10 CityFilter: the short forms - and the "in X" ones too, for the JSONs that have them inside "in [cityFilter] cities"
+            return forFilter(p) { UniqueParameterChecker.cityFilterValues.contains($0) || UniqueParameterChecker.inCityFilterValues.contains($0) }
+        case .inCityFilter: return viaKnown(UniqueParameterChecker.isKnownInCity(p), .possibleFilteringUnique)
         case .buildingFilter: return forFilter(p) { self.isKnownBuilding($0) }
         case .terrainFilter: return forFilter(p) { self.isKnownTerrain($0) }
         case .tileFilter: return forFilter(p) { self.isKnownTile($0) }
@@ -371,20 +375,29 @@ final class UniqueParameterChecker {
 
     // MARK: isKnownValue of the filters (UniqueParameterType.kt)
 
-    /// CityFilter.staticKnownValues (UniqueParameterType.kt:249-277), in their order
+    /// CityFilter.staticKnownValues and, since 5.0.10, InCityFilter's (UniqueParameterType.kt), in their order
     static let cityFilterList: [String] = [
-        "in this city", "in all cities", "in your cities", "Your", "in all coastal cities", "Coastal", "in capital", "Capital",
-        "in all non-occupied cities", "Non-occupied", "in all cities with a world wonder", "in all cities connected to capital",
-        "in all cities with a garrison", "Garrisoned", "in all cities in which the majority religion is a major religion",
-        "in all cities in which the majority religion is an enhanced religion", "in non-enemy foreign cities", "in enemy cities", "Enemy",
-        "in foreign cities", "Foreign", "in annexed cities", "Annexed", "in puppeted cities", "Puppeted", "in resisting cities", "Resisting",
-        "in cities being razed", "Razing", "in holy cities", "Holy", "in City-State cities", "in cities following this religion",
+        "Your", "Coastal", "Capital", "Non-occupied", "Garrisoned", "Enemy", "Foreign", "Annexed", "Puppeted", "Resisting", "Razing", "Holy", "All", "all"]
+    static let inCityFilterList: [String] = [
+        "in this city", "in all cities", "in your cities", "in all coastal cities", "in capital",
+        "in all non-occupied cities", "in all cities with a world wonder", "in all cities connected to capital",
+        "in all cities with a garrison", "in all cities in which the majority religion is a major religion",
+        "in all cities in which the majority religion is an enhanced religion", "in non-enemy foreign cities", "in enemy cities",
+        "in foreign cities", "in annexed cities", "in puppeted cities", "in resisting cities",
+        "in cities being razed", "in holy cities", "in City-State cities", "in cities following this religion",
         "in cities following our religion", "All", "all"]
     static let cityFilterValues: Set<String> = Set(cityFilterList)
+    static let inCityFilterValues: Set<String> = Set(inCityFilterList)
+    /// InCityFilter.isKnownValue: a known value, or the "in [cityFilter] cities" wrapper around known city filters
+    static func isKnownInCity(_ p: String) -> Bool {
+        if inCityFilterValues.contains(p) { return true }
+        guard p.hasPrefix("in ["), p.hasSuffix("] cities") else { return false }
+        return validityMultiFilter(String(p.dropFirst(4).dropLast(8))) { cityFilterValues.contains($0) }
+    }
 
-    private func isKnownCombatant(_ p: String) -> Bool { p == "City" || isKnownMapUnit(p) || UniqueParameterChecker.cityFilterValues.contains(p) }
+    private func isKnownCombatant(_ p: String) -> Bool { p == "City" || isKnownMapUnit(p) || UniqueParameterChecker.cityFilterValues.contains(p) || UniqueParameterChecker.isKnownInCity(p) }
     private func isKnownMapUnit(_ p: String) -> Bool {
-        if ["Wounded", "Barbarians", "Barbarian", "City-State", "Embarked", "Non-City", "other"].contains(p) { return true }
+        if ["Wounded", "Fortified", "Barbarians", "Barbarian", "City-State", "Embarked", "Non-City", "other"].contains(p) { return true }
         if rs.promotions[p] != nil || promotionTags.contains(p) { return true }
         return isKnownCiv(p) || isKnownBaseUnit(p)
     }
@@ -397,7 +410,7 @@ final class UniqueParameterChecker {
     private func isKnownCiv(_ p: String) -> Bool { ["AI player", "Human player", "Open Borders", "Friendly", "Hostile", "Known"].contains(p) || isKnownNation(p) }
     private func isKnownNation(_ p: String) -> Bool { ["City-States", "City-State", "Major", "All", "all"].contains(p) || rs.nations[p] != nil || nationTags.contains(p) }
     private func isKnownBuilding(_ p: String) -> Bool {
-        if ["Building", "Buildings", "Wonder", "Wonders", "National Wonder", "National", "World Wonder", "World", "All", "all"].contains(p) { return true }
+        if ["Building", "Buildings", "Wonder", "Wonders", "National Wonder", "National", "World Wonder", "World", "International Project", "All", "all"].contains(p) { return true }
         if UniqueParameterChecker.statNames.contains(p) || rs.buildings[p] != nil || buildingTags.contains(p) { return true }
         return isKnownTech(p)
     }

@@ -112,6 +112,8 @@ extension GameState {
                 cities[i].inProgressOrder.removeAll { $0 == k }   // `inProgressConstructions.remove(construction)`: put again, it goes last
             }
         }
+        // removeMissingInternationalProjects (5.0.10): a project the ruleset lacks, or has as another kind of building
+        for name in internationalProjects.keys where rs.buildings[name]?.isInternationalProject != true { internationalProjects[name] = nil }
         // removeTechAndPolicies (:119-133): techsResearched, techsToResearch (our current tech and queue), adoptedPolicies
         // (a policy branch is in Unciv's ruleset.policies too)
         for i in civs.indices {

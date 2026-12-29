@@ -2365,6 +2365,10 @@ final class GameController: ObservableObject {
         guard !isProcessing, let u = selectedUnit else { return }
         state.performGreatPersonAction(unitId: u.id, a, improvement: improvement); refresh()
     }
+    func triggerUniqueAction(_ uniqueText: String) {
+        guard !isProcessing, let u = selectedUnit else { return }
+        state.performTriggerUniqueAction(unitId: u.id, uniqueText: uniqueText); refresh()
+    }
     func addSpaceshipPart() {
         guard !isProcessing, let u = selectedUnit else { return }
         state.addSpaceshipPart(unitId: u.id); selectedUnitId = nil

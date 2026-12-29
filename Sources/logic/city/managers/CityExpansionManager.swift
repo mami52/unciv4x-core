@@ -18,7 +18,7 @@ extension GameState {
         if civ(city.civId)?.isCityState == true { cost *= 1.5 }
         // each "[x]% Culture cost of natural border growth [cityFilter]" multiplies
         let ctx = UniqueContext(civId: city.civId, city: city)
-        for u in cityUniquesCivFirst(city) where u.pattern == "[]% Culture cost of natural border growth []" && cityMatchesFilter(u.param(1), city: city, viewer: city.civId) && conditionalsHold(u, ctx) { cost *= Double(1 + Float(u.double(0)) / 100) }
+        for u in cityUniquesCivFirst(city) where u.pattern == "[]% Culture cost of natural border growth []" && cityMatchesInFilter(u.param(1), city: city, viewer: city.civId) && conditionalsHold(u, ctx) { cost *= Double(1 + Float(u.double(0)) / 100) }
         return Double(Stats.roundToInt(cost))
     }
 
@@ -206,7 +206,7 @@ extension GameState {
         var cost = 50.0 * Double(distance - 1) + Double(tilesClaimed(city) + extraTiles) * 5
         cost *= Double(Float(speed.goldCostModifier))   // Unciv: Double *= Float
         let ctx = UniqueContext(civId: city.civId, city: city)
-        for u in cityUniquesCivFirst(city) where u.pattern == "[]% Gold cost of acquiring tiles []" && cityMatchesFilter(u.param(1), city: city, viewer: city.civId) && conditionalsHold(u, ctx) { cost *= Double(1 + Float(u.double(0)) / 100) }
+        for u in cityUniquesCivFirst(city) where u.pattern == "[]% Gold cost of acquiring tiles []" && cityMatchesInFilter(u.param(1), city: city, viewer: city.civId) && conditionalsHold(u, ctx) { cost *= Double(1 + Float(u.double(0)) / 100) }
         return Stats.roundToInt(cost)
     }
 

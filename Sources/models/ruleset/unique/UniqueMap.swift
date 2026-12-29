@@ -219,5 +219,5 @@ extension GameState {
     }
 
     /// Does the unique's scope param include this city?
-    func scopeIncludes(_ u: Unique, city: City, source: String? = nil) -> Bool { cityMatchesFilter(u.scope, city: city, viewer: city.civId) }
+    func scopeIncludes(_ u: Unique, city: City, source: String? = nil) -> Bool { cityMatchesInFilter(u.scope, city: city, viewer: city.civId) }
 }

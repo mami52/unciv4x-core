@@ -4,7 +4,7 @@
 
 import Foundation
 
-/// Unciv's deprecated uniques: a UniqueType entry with @Deprecated (still working - FoodConsumptionBySpecialists in 4.22.1)
+/// Unciv's deprecated uniques: a UniqueType entry with @Deprecated (still working)
 /// and every DeprecatedUniqueType (removed from UniqueType, kept "so that UniqueValidator can still warn mod authors to update
 /// them, and UniqueAutoUpdater can still auto-update them", DeprecatedUniques.kt:6-15). `all` and `rulesetFiles` are generated
 /// from the 4.22.1 sources (tools/deprecation/gen_deprecated.py, UniqueDeprecations.swift).
@@ -194,7 +194,7 @@ struct UniqueDeprecation {
     }
 
     /// Unique.getReplacementText as the 4.22.1 jar answers it against Gods & Kings (epochs-tools/kar2/uprobe AUProbe repl):
-    /// parameters by position, a sign before [amount] carried into the replacement, the typed FoodConsumptionBySpecialists,
+    /// parameters by position, a sign before [amount] carried into the replacement, the removed FoodConsumptionBySpecialists,
     /// a unique that is not deprecated, and the "OR" replacements narrowed by `UniqueValidator(ruleset).checkUnique(...)
     /// .isEmpty()` (RulesetValidator.checkUniqueIsEmpty) - one alternative left, several joined, none left and the
     /// unsubstituted ones joined, a parameter name the deprecated text does not have left as it is. Then UniqueAutoUpdater.
@@ -210,7 +210,7 @@ struct UniqueDeprecation {
             ("-[25]% Culture cost of acquiring tiles [in all cities]", "[-25]% Culture cost of natural border growth [in all cities]"),
             ("-[-25]% Gold cost of acquiring tiles [in all cities]", "[+25]% Gold cost of acquiring tiles [in all cities]"),
             ("+[20]% attack strength to all [Melee] units for [3] turns", "[+20]% Strength <when attacking> <for [Melee] units> <for [3] turns>"),
-            ("[+50]% Food consumption by specialists [in all cities]", "[+50]% Food consumption by [Specialists] [in all cities]"),
+            ("[+50]% Food consumption by specialists [in all cities]", "[50]% Food consumption by [Specialists] [in all cities]"),
             ("[+2 Culture] [in all cities] <with [Monument]>", nil),
             ("Incompatible with [Writing]", "Only available <before discovering [Writing]>"),
             ("Incompatible with [Tradition]", "Only available <before adopting [Tradition]>"),

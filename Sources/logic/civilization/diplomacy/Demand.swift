@@ -21,20 +21,6 @@ extension GameState {
         addAlert(other, demand.demandAlert, "\(civId)")
     }
 
-    /// Unciv NextTurnAutomation.respondToPopupAlerts: every demand waiting for us is answered at the start of our turn.
-    func respondToDemands(_ civId: Int) {
-        for request in pendingDemands.filter({ $0.to == civId }) {
-            respondToDemand(request.demand, from: request.from, to: civId)
-        }
-    }
-
-    /// Unciv NextTurnAutomation.respondToDemandAlert. 5.0.4 (0c74fe302): `isRelationshipLevelGE(RelationshipLevel.Ally)` -
-    /// "AI agrees to an ally's demands"; it was isRelationshipLevelGT(Ally), which nothing is.
-    func respondToDemand(_ demand: Demand, from civId: Int, to other: Int) {
-        if threatAssessment(other, civId) >= .high || relationshipLevel(other, civId) >= .ally { agreeToDemand(demand, from: civId, by: other) }
-        else { refuseDemand(demand, from: civId, by: other) }
-    }
-
     /// `promiser` agrees to `civId`'s demand.
     func agreeToDemand(_ demand: Demand, from civId: Int, by promiser: Int) {
         pendingDemands.removeAll { $0.from == civId && $0.to == promiser && $0.demand == demand }

@@ -127,7 +127,7 @@ extension GameState {
             cityUnhappy += (extraAnnex ? 5 : 3) * unhappyMod * (1 + citiesPercent / 100)
             var citizens = Double(c.population)
             let cityCtx = UniqueContext(civId: civId, city: c)
-            for u in cityUniques(c) where u.pattern == "[]% Unhappiness from [] []" && cityMatchesFilter(u.param(2), city: c, viewer: civId) && conditionalsHold(u, cityCtx) {
+            for u in cityUniques(c) where u.pattern == "[]% Unhappiness from [] []" && cityMatchesInFilter(u.param(2), city: c, viewer: civId) && conditionalsHold(u, cityCtx) {
                 citizens += u.double(0) / 100 * Double(populationFilterAmount(c, u.param(1)))
             }
             if extraAnnex { citizens *= Double(Float(1.34)) }
@@ -167,7 +167,7 @@ extension GameState {
         let civU = civUniques(civId).filter { ["[] Unit Supply", "[] Unit Supply per city", "[] Unit Supply per [] population []"].contains($0.pattern) && conditionalsHold($0, ctx) }
         let base = baseUnitSupply(civId), fromCities = unitSupplyFromCities(civId)
         var popSupply = Double(myCities.reduce(0) { $0 + $1.population }) * rs.constants.unitSupplyPerPopulation   // Unciv getUnitSupplyFromPop: modOptions.constants.unitSupplyPerPopulation
-        for u in civU where u.pattern == "[] Unit Supply per [] population []" { let per = max(1, u.int(1)); popSupply += u.double(0) * Double(myCities.filter { cityMatchesFilter(u.param(2), city: $0, viewer: civId) }.reduce(0) { $0 + $1.population / per }) }   // Unciv UnitSupplyPerPop
+        for u in civU where u.pattern == "[] Unit Supply per [] population []" { let per = max(1, u.int(1)); popSupply += u.double(0) * Double(myCities.filter { cityMatchesInFilter(u.param(2), city: $0, viewer: civId) }.reduce(0) { $0 + $1.population / per }) }   // Unciv UnitSupplyPerPop
         var supply = base + fromCities + Int(popSupply)
         if civ.isMajor && !civ.isPlayer { supply = Int(Float(supply) * (1 + Float(difficulty(for: civ.id).aiUnitSupplyModifier))) }
         return supply

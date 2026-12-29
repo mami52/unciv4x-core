@@ -129,7 +129,7 @@ struct CivilopediaScreen: View {
 
     private struct ListScroll: Equatable { let name: String; let token: Int }
     /// Unciv CivilopediaSearchPopup.addResult: a found entry, opened through its link.
-    private struct SearchHit: Identifiable { let category: String; let name: String; var id: String { category + "/" + name } }
+    private struct SearchHit: Identifiable { let category: String; let name: String; var inBody = false; var id: String { category + "/" + name } }
     /// Unciv CivilopediaScreen.selectCategory: a SubCategoryTable header or an entry button.
     private enum ListRow: Identifiable {
         case header(String, Int)
@@ -588,10 +588,19 @@ struct CivilopediaScreen: View {
         guard let t = tech.flatMap({ rs.techs[$0] }) else { return nil }
         return rs.eras.firstIndex { $0.name == t.era }
     }
-    /// Unciv Building/BaseUnit.getSortGroup: the era of the required tech, 100 without one.
-    private func eraSort(_ tech: String?) -> Int { eraNumber(ofTech: tech) ?? 100 }
-    /// Unciv Building/BaseUnit.getSubCategory: the era's name, "Other" without one.
-    private func eraSub(_ tech: String?) -> String { eraNumber(ofTech: tech).map { rs.eras[$0].name } ?? "Other" }
+    /// Unciv 5.0.10 CivilopediaSubCategory.byConstructionEra: the era of the required tech; without one, Religious (a
+    /// religious unit, or a building only available with religion on), Great People, Other (what something else than a tech
+    /// limits, and the palace), or else the first era.
+    private func constructionSub(tech: String?, uniques: [String], isGreatPerson: Bool = false) -> (sort: Int, label: String) {
+        if let e = eraNumber(ofTech: tech) { return (e, rs.eras[e].name) }
+        let us = uniques.map(Unique.init)
+        if uniques.contains("Religious Unit") { return (1001, "Religious") }
+        if us.first(where: { $0.pattern == "Only available" })?.conditionals.contains(where: { $0.pattern == "when religion is enabled" }) == true { return (1001, "Religious") }
+        if isGreatPerson { return (1000, "Great People") }
+        if us.contains(where: { $0.pattern == "Unavailable" || $0.pattern == "Only available" || $0.pattern == "Indicates the capital city" }) { return Self.otherSub }
+        return (0, rs.eras.first?.name ?? "Other")
+    }
+    private static let otherSub = (sort: 2000, label: "Other")
 
     /// Unciv UnitNameGroup.getUnits: the units whose "[] gets a name from the [] group" names this group.
     private func unitNameGroupUnits(_ group: String) -> [String] {
@@ -608,7 +617,10 @@ struct CivilopediaScreen: View {
             // Building.isUnavailableBySettings also hides the nuclear buildings with nukes off and the wonders the
             // starting era made obsolete
             return ordered(rs.buildingOrder, rs.buildings).filter { $0.isAnyWonder == (c == "Wonders") && displayed($0.uniques) && !(state?.isUnavailableBySettings(building: $0) ?? false) }
-                .map { PediaEntry(name: $0.name, sortBy: eraSort($0.requiredTech), subCategory: eraSub($0.requiredTech), icon: ($0.name, "BuildingIcons")) }
+                .map { b in
+                    let sub = b.isInternationalProject ? (sort: 999, label: "International Projects") : constructionSub(tech: b.requiredTech, uniques: b.uniques)
+                    return PediaEntry(name: b.name, sortBy: sub.sort, subCategory: sub.label, icon: (b.name, "BuildingIcons"))
+                }
         case "Resources":
             // Unciv TileResource.getSortGroup = resourceType.ordinal (Luxury, Strategic, Bonus)
             let types = ["Luxury": (0, "Luxury resource"), "Strategic": (1, "Strategic resource"), "Bonus": (2, "Bonus resource")]
@@ -634,19 +646,22 @@ struct CivilopediaScreen: View {
         case "Units":
             // BaseUnit.isUnavailableBySettings also hides the nuclear weapons with nukes off
             return ordered(rs.unitOrder, rs.units).filter { displayed($0.uniques) && !(state?.isUnavailableBySettings(unit: $0) ?? false) }
-                .map { PediaEntry(name: $0.name, sortBy: eraSort($0.requiredTech), subCategory: eraSub($0.requiredTech), icon: ($0.name, "UnitIcons")) }
+                .map { u in
+                    let sub = constructionSub(tech: u.requiredTech, uniques: u.uniques, isGreatPerson: u.isGreatPerson)
+                    return PediaEntry(name: u.name, sortBy: sub.sort, subCategory: sub.label, icon: (u.name, "UnitIcons"))
+                }
         case "Unit types":
             // Unciv UnitType.getCivilopediaIterator: a virtual "Domain: [X]" entry per movement type, then the used
             // unit types; getSortGroup = movementType.ordinal * 2 + (domain ? 0 : 1).
             let domainIndex = { (m: String) in Self.domains.firstIndex(of: m) ?? 100 }
             let domainEntries = Self.domains.map { d in PediaEntry(name: "Domain: [\(d)]", sortBy: domainIndex(d) * 2, subCategory: d, icon: nil) }
             let types = ordered(rs.unitTypeOrder, rs.unitTypes).filter { t in rs.units.values.contains { $0.unitType == t.name } && displayed(t.uniques) }
-                .map { PediaEntry(name: $0.name, sortBy: domainIndex($0.movementType) * 2 + 1, subCategory: Self.domains.contains($0.movementType) ? $0.movementType : "Other", icon: ($0.name, "UnitIcons")) }
+                .map { PediaEntry(name: $0.name, sortBy: Self.domains.contains($0.movementType) ? domainIndex($0.movementType) * 2 + 1 : Self.otherSub.sort, subCategory: Self.domains.contains($0.movementType) ? $0.movementType : "Other", icon: ($0.name, "UnitIcons")) }
             return domainEntries + types
         case "Nations":
             // Unciv Nation.getSortGroup / getSubCategory: civilizations, city-states, then the barbarians.
             return rs.nations.values.filter { $0.name != "Spectator" && displayed($0.uniques) }.sorted { $0.name < $1.name }.map { n in
-                let (sort, sub): (Int, String) = n.isCityState ? (1, "City-States") : n.isBarbarian ? (9, "Other") : (0, "Civilizations")
+                let (sort, sub): (Int, String) = n.isCityState ? (1, "City-States") : n.isBarbarian ? Self.otherSub : (0, "Civilizations")
                 return PediaEntry(name: n.name, sortBy: sort, subCategory: sub, icon: nil)
             }
         case "Personalities":
@@ -660,9 +675,9 @@ struct CivilopediaScreen: View {
                 return PediaEntry(name: t.name, sortBy: era ?? -1, subCategory: era.map { rs.eras[$0].name }, icon: (t.name, "TechIcons"))
             }
         case "Promotions":
-            // Unciv Promotion.getSortGroup: the ruleset index of its first unit type, 1000 without one.
+            // Unciv CivilopediaSubCategory.byUnitTypes: the ruleset index of its first unit type (-1 for an unknown one), Other without one.
             return rs.promotionOrder.filter { displayed($0.uniques) }.map { p in
-                let sort = p.unitTypes.first.flatMap { rs.unitTypeOrder.firstIndex(of: $0) } ?? 1000
+                let sort = p.unitTypes.first.flatMap { rs.unitTypeOrder.firstIndex(of: $0) ?? -1 } ?? Self.otherSub.sort
                 return PediaEntry(name: p.name, sortBy: sort, subCategory: p.unitTypes.first ?? "Other", icon: (p.name, "PromotionIcons"))
             }
         case "Policies":
@@ -708,10 +723,11 @@ struct CivilopediaScreen: View {
             return rs.victories.filter { v in settings.map { $0.victoryTypes.contains(v.name) } ?? true }
                 .map { PediaEntry(name: $0.name, sortBy: 0, subCategory: nil, icon: nil) }
         case "Unit Names":
-            // Unciv UnitNameGroup: only groups with names and units drawing on them; sorted like their first unit.
+            // Unciv UnitNameGroup: only groups with names and units drawing on them; filed like their first unit (forUnitNameGroup).
             return rs.unitNameGroups.keys.sorted().compactMap { g in
-                guard !(rs.unitNameGroups[g] ?? []).isEmpty, let first = unitNameGroupUnits(g).first else { return nil }
-                return PediaEntry(name: g, sortBy: eraSort(rs.units[first]?.requiredTech), subCategory: first, icon: (first, "UnitIcons"))
+                guard !(rs.unitNameGroups[g] ?? []).isEmpty, let first = unitNameGroupUnits(g).first, let u = rs.units[first] else { return nil }
+                let sub = constructionSub(tech: u.requiredTech, uniques: u.uniques, isGreatPerson: u.isGreatPerson)
+                return PediaEntry(name: g, sortBy: sub.sort, subCategory: sub.label, icon: (first, "UnitIcons"))
             }
         case "Difficulty levels":
             // Unciv Difficulty.getSortGroup: the ruleset's own order.
@@ -825,7 +841,10 @@ struct CivilopediaScreen: View {
             if name == "Global Uniques" { return assembled(rs.globalUniquesCivilopediaText, globalUniquesLines()) }
             guard let t = Ruleset.civilopediaTutorials.first(where: { $0.name == name }) else { return [] }
             // Unciv Tutorial.getCivilopediaTextLines = the steps (plain FormattedLines), assembled with the civilopediaText
-            return assembled(t.civilopediaText, t.steps.map { PediaLine(L($0)) })
+            // 5.0.10: a tutorial named after a stat ends with the global uniques that speak of it
+            let global = Self.globalUniques(about: name, rs)
+            let tail = global.isEmpty ? [] : ObjectDescriptions.uniqueFLines(global, rs: rs, s: state, leading: false)
+            return assembled(t.civilopediaText, t.steps.map { PediaLine(L($0)) } + (tail.isEmpty ? [] : [ObjectDescriptions.blank] + tail))
         case "Victory Types":
             guard let v = rs.victories.first(where: { $0.name == name }) else { return [] }
             // Unciv Victory.getCivilopediaTextLines: the victoryScreenHeader, (its illustration,) an empty line, the milestones
@@ -846,7 +865,33 @@ struct CivilopediaScreen: View {
         }
     }
 
+    /// Unciv Tutorial.referencesStat over the ruleset's global uniques: a parameter (a modifier's too) or a word of the
+    /// placeholder text is the stat's name - Food also "growth", Happiness also "unhappiness"
+    private static func globalUniques(about name: String, _ rs: Ruleset) -> [String] {
+        guard UniqueParameterChecker.statNames.contains(name) else { return [] }
+        let keywords: Set<String> = name == "Food" ? ["food", "growth"] : name == "Happiness" ? ["happiness", "unhappiness"] : [name.lowercased()]
+        return rs.globalUniques.filter { u in
+            (u.params + u.conditionals.flatMap(\.params)).contains { keywords.contains($0.lowercased()) }
+                || u.pattern.lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "_") }).contains { keywords.contains(String($0)) }
+        }.map(\.text)
+    }
+
     // MARK: Unciv CivilopediaSearchPopup
+
+    /// Unciv String.removeDiacritics: "Orome" finds "Oromë" - the Latin letters' accents and strokes off, every other mark dropped
+    static func withoutDiacritics(_ s: String) -> String {
+        let strokes: [Character: Character] = ["Đ": "D", "đ": "d", "Ħ": "H", "ħ": "h", "ĸ": "k", "Ŀ": "L", "ŀ": "l", "Ł": "L", "ł": "l", "ŉ": "n", "Ŧ": "T", "ŧ": "t"]
+        var out = ""
+        for c in s {
+            if c.isASCII { out.append(c); continue }
+            if let b = strokes[c] { out.append(b); continue }
+            // a Latin letter gives its base; elsewhere (Cyrillic й, Japanese が) the precomposed letter stays as Unciv leaves it
+            let d = String(c).decomposedStringWithCanonicalMapping.unicodeScalars
+            if let f = d.first, d.count > 1, f.isASCII { out.unicodeScalars.append(f); continue }
+            out.unicodeScalars.append(contentsOf: c.unicodeScalars.filter { ![.nonspacingMark, .spacingMark, .enclosingMark].contains($0.properties.generalCategory) })
+        }
+        return out
+    }
 
     /// Unciv searchPopup.open(force = true): the popup keeps its text and results between openings.
     private func openSearch() { showSearch = true }
@@ -898,7 +943,9 @@ struct CivilopediaScreen: View {
                                 } else {
                                     ScrollView {
                                         VStack(alignment: .leading, spacing: 6) {
+                                            let firstBody = results.first?.inBody == false ? results.first(where: \.inBody)?.id : nil
                                             ForEach(results) { r in
+                                                if r.id == firstBody { Divider2().padding(.vertical, 6) }   // the entries, then the side mentions
                                                 Button { open(r) } label: {
                                                     Text(verbatim: L(r.name)).font(Theme.body).foregroundStyle(Theme.cream).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                                                 }.buttonStyle(.uncivPlain)
@@ -925,10 +972,10 @@ struct CivilopediaScreen: View {
 
     /// Unciv CivilopediaSearchPopup.startSearch / searchLoop / searchEntry: an empty text finds everything, text with
     /// ".*", "\" or "|" is a case-insensitive regular expression, otherwise every word must appear (ignoring case).
-    /// Each category is walked in order, its entries in ruleset order; an entry is found when its header, or any of
-    /// its civilopedia lines, matches.
+    /// Each category is walked in order, its entries in ruleset order. 5.0.10: first the entries whose name matches, then -
+    /// under a separator - those with a matching civilopedia line; accents do not count, the personalities are not searched.
     private func runSearch() {
-        let text = searchText
+        let text = Self.withoutDiacritics(searchText)
         let check: (String) -> Bool
         if text.isEmpty {
             check = { _ in true }
@@ -959,20 +1006,21 @@ struct CivilopediaScreen: View {
         let categories: [(name: String, entries: [PediaEntry])] = searchMod == nil
             ? Self.allCategories.map { c in (c, pedia.first { $0.name == c }?.entries ?? iterator(c)) }
             : Self.allCategories.map { ($0, searcher.iterator($0)) }
-        var hits: [SearchHit] = []
-        for cat in categories {
+        var hits: [SearchHit] = [], mentions: [SearchHit] = []
+        for cat in categories where cat.name != "Personalities" {
             // searchLoop (:119-130): with a mod that is no base ruleset the Tutorials are not searched, nor the "Domain:"
             // entries of the unit types (`sort < 2` - which also takes the Land unit types, sort group 1), nor the beliefs
             // of type None (the "Beliefs" and "Religions" entries among them)
             if !isBaseRuleset && cat.name == "Tutorials" { continue }
             for e in cat.entries {
                 if !isBaseRuleset && (cat.name == "Unit types" && e.sortBy < 2 || cat.name == "Religions and Beliefs" && e.sortBy == 0) { continue }
-                if check(L(e.name)) || searcher.entryLines(cat.name, e.name).contains(where: { check($0.text) }) {
-                    hits.append(SearchHit(category: cat.name, name: e.name))
+                if check(Self.withoutDiacritics(L(e.name))) { hits.append(SearchHit(category: cat.name, name: e.name)) }
+                else if searcher.entryLines(cat.name, e.name).contains(where: { check(Self.withoutDiacritics($0.text)) }) {
+                    mentions.append(SearchHit(category: cat.name, name: e.name, inBody: true))
                 }
             }
         }
-        searchResults = hits
+        searchResults = hits + mentions
         resultsExpanded = true
     }
     /// Unciv ModSelectBox (CivilopediaSearchPopup.kt:176-186): after "-Combined-", the pedia ruleset's mods - its base first,

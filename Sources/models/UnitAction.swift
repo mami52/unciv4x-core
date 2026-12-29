@@ -9,6 +9,8 @@ import SwiftUI
 struct UnitAction: Identifiable {
     let id: String
     let title: String
+    /// what the button shows under its icon where the title is too long for it; a long press still shows the title
+    var caption: String? = nil
     let icon: String
     var page = 0
     var enabled = true
@@ -27,7 +29,7 @@ struct UnitAction: Identifiable {
     }
     static let useFrequency: [String: Double] = [
         "promote": 150, "upgrade": 120, "sweep": 90, "repair": 90, "setup": 85, "construct": 85, "create": 85,
-        "found": 80, "foundreligion": 80, "golden": 80, "capital": 80, "enhance": 79,
+        "found": 80, "foundreligion": 80, "golden": 80, "trigger": 80, "capital": 80, "enhance": 79,
         "hurryresearch": 76, "hurrypolicy": 76, "hurrywonder": 75, "hurrybuilding": 75,
         "transform": 70, "trademission": 70, "heresy": 69, "spread": 68, "pillage": 65,
         "paradrop": 60, "swap": 60, "escort": 50, "stopescort": 50,
@@ -54,7 +56,7 @@ struct UnitAction: Identifiable {
         "hurryresearch": "Hurry Research", "hurrywonder": "Hurry Wonder",   // HurryPolicy: KeyboardBinding.None
         "hurrybuilding": "Hurry Construction", "trademission": "Conduct Trade Mission",
         "foundreligion": "Found a Religion", "enhance": "Enhance a Religion", "spread": "Spread Religion",
-        "heresy": "Remove Heresy", "capital": "Add in capital", "golden": "Trigger unique",
+        "heresy": "Remove Heresy", "capital": "Add in capital", "golden": "Trigger unique", "trigger": "Trigger unique",
         "disband": "Disband unit", "skip": "Skip", "more": "Show more", "back": "Back",
     ]
 }
