@@ -248,13 +248,6 @@ extension GameState {
         }
         let peaceTheirs = peaceTreatyTheirOffersLeft(civId, other)
         let peaceLast = peaceTreatyLastOfferLeft(civId, other)   // both treaty offers out: the trade goes (theirOffers but for a copy running behind)
-        // the shown game's treaty offers this count reaches (SharedTradeOffers): one of the copy's two - `ourOffers.union(
-        // theirOffers).filter { it.duration > 0 }` - whenever its theirOffers had a turn left before this end of turn
-        if let shared = sharedTradeOffers, shared.peace.contains(SharedTradeOffers.key(civId, other)), let c = civ(civId), let until = c.peaceTreatyUntil[other] {
-            let oursBefore = until - turn
-            let theirsBefore = c.peaceTreatySharedOffer.contains(other) ? oursBefore : c.peaceTreatyTheirsBehind.contains(other) ? oursBefore - 1 : min(oursBefore + 1, c.peaceTreatyStartDuration[other] ?? Int.max)
-            if theirsBefore > 0 { shared.countedPeace.append((civId, other)) }
-        }
         // the treaty of a request the shown game still holds, signed in this round by civId (SharedTradeOffers.acceptedRequests):
         // civId's copy holds the request's own two offers - ourOffers `want`, theirOffers `give` -, counted as the union does
         // (two equal offers once, the ourOffers one)
@@ -316,7 +309,6 @@ extension GameState {
                 }
                 for i in counted { deals[i].setLeft(deals[i].left(for: civId) - 1, for: civId) }
                 if let shared = sharedTradeOffers {
-                    for i in counted where shared.deals.contains(deals[i].id) { shared.countedDeals.append((deals[i].id, civId)) }
                     // a request's offers civId signed in this round: its copy holds the request's objects
                     for i in counted { if let acc = shared.acceptedRequests[deals[i].tradeId], acc.accepter == civId { shared.countedRequestOffers.append((deals[i].tradeId, (deals[i].from == civId ? "want:" : "give:") + deals[i].offerName)) } }
                 }
@@ -529,51 +521,45 @@ extension GameState {
 }
 
 
-/// Unciv GameInfo.clone → Civilization.clone → DiplomacyManager.clone takes `trades.map { it.clone() }` (DiplomacyManager.kt:
-/// 270), and Trade.clone copies the two lists with `addAll` (Trade.kt:37-42): the clone's trades are new lists holding the
-/// original's TradeOffer objects. So WorldScreen.nextTurn's `gameInfoClone.nextTurn()` (WorldScreen.kt:615-621) counts the
-/// shown game's offers down with its own - DiplomacyTurnManager.nextTurnTrades' `offer.duration--` (:238), for every offer
-/// of a trade still in the clone's list when its civ's turn comes. The shown game stays when an online upload fails
-/// (WorldScreen.kt:650-677: failedUpload, no startNewScreenJob), and Retry Upload clones it again (NextTurnAction.kt:30 →
-/// worldScreen.nextTurn()), from those durations. Ours decodes the clone afresh (GameState.nextTurnClone): this notes, on
-/// the clone, which of the original's offers its countdown reached - the deals and treaties the original held when it
-/// was cloned, a treaty no more once the clone drops or remakes it (onWarDeclared, addPeaceTreaty) - and
+/// What the Next Turn clone still shares with the game it was cloned from. Since Unciv 5.0.9 (#16241) Trade.clone copies its
+/// offers, so the trades themselves are the clone's own: a failed online upload no longer shortens those of the game shown
+/// again. Civilization.clone's `tradeRequests.addAll(tradeRequests)` still hands over the same TradeRequest objects, and
+/// TradeLogic.acceptTrade puts a request's TradeOffer objects into the accepter's copy of the trade: accepted in the
+/// clone's round, they are counted down with it (DiplomacyTurnManager.nextTurnTrades' `offer.duration--`), and the shown
+/// game's pending request reads them so when Retry Upload clones it again. Ours decodes the clone afresh
+/// (GameState.nextTurnClone): this notes, on the clone, which of them its countdown reached, and
 /// `applySharedTradeCountdown` counts them down on the original.
 final class SharedTradeOffers {
-    /// The deals (by id) and the treaty copies (`key(a, b)`: a's with b) the original held when it was cloned
-    let deals: Set<Int>
-    var peace: Set<Int>
-    /// The clone's countdown of them, in the order it ran: a deal's copy (its id and the civ whose copy it is), a treaty's
-    var countedDeals: [(id: Int, civ: Int)] = []
-    var countedPeace: [(a: Int, b: Int)] = []
     /// The trade requests the original held (Civilization.clone's `tradeRequests.addAll`: the same TradeRequest objects),
     /// those of them a civ accepted in the clone's round (TradeAutomation.respondToTradeRequests: the request's TradeOffer
     /// objects go into the accepter's copy of the trade), and the clone's countdown of their offers ("give:" / "want:" + name)
     let requests: Set<Int>
     var acceptedRequests: [Int: (accepter: Int, requester: Int, peace: Bool)] = [:]
     var countedRequestOffers: [(id: Int, key: String)] = []
-    static func key(_ a: Int, _ b: Int) -> Int { a &* 1_000_003 &+ b }
     init(of g: GameState) {
-        deals = Set(g.deals.map(\.id))
         requests = Set(g.pendingOffers.filter { !$0.isFriendshipRequest }.map(\.id))
-        var p = Set<Int>()
-        for c in g.civs { for b in c.peaceTreatyUntil.keys { p.insert(SharedTradeOffers.key(c.id, b)) } }
-        peace = p
     }
 }
 
 extension GameState {
-    /// Unciv's original after its clone's countdown (SharedTradeOffers): each offer the clone counted is a turn shorter -
-    /// a deal's copy one turn less, a treaty copy's offers a turn further on (`peaceTreatyUntil`, a turn number, one less).
+    /// A PeaceProposal giver's one Peace Treaty offer in both lists (peaceTreatySharedOffer) as two equal offers: what
+    /// Unciv's JSON save and load make of it, and - since 5.0.9 (#16241) - Trade.clone (the Next Turn clone, the undo
+    /// checkpoint). It counts down as any other treaty's from there: both at the duration it had left - theirOffers no
+    /// longer one ahead until `ourOffers.union(theirOffers)` has taken ourOffers' a turn down (peaceTreatyStartDuration).
+    func splitSharedPeaceOffers() {
+        for i in civs.indices where !civs[i].peaceTreatySharedOffer.isEmpty {
+            let done = diplomacyTurnDoneThisRound.contains(civs[i].id) ? 1 : 0
+            for other in civs[i].peaceTreatySharedOffer {
+                guard let until = civs[i].peaceTreatyUntil[other] else { continue }
+                let left = max(0, until - turn - done)   // worked out before the write (exclusive access to civs)
+                civs[i].peaceTreatyStartDuration[other] = left
+            }
+            civs[i].peaceTreatySharedOffer = []
+        }
+    }
+    /// Unciv's original after its clone's countdown (SharedTradeOffers): the offers of its pending requests that the clone
+    /// counted are a turn shorter
     func applySharedTradeCountdown(_ shared: SharedTradeOffers) {
-        for (id, c) in shared.countedDeals {
-            guard let i = deals.firstIndex(where: { $0.id == id }) else { continue }
-            deals[i].setLeft(deals[i].left(for: c) - 1, for: c)
-        }
-        for (a, b) in shared.countedPeace {
-            guard let ai = civIndex(a), let until = civs[ai].peaceTreatyUntil[b] else { continue }
-            civs[ai].peaceTreatyUntil[b] = until - 1
-        }
         // the requests still pending here whose offers the clone's accepter counted: a turn shorter each
         for (id, key) in shared.countedRequestOffers {
             guard let i = pendingOffers.firstIndex(where: { $0.id == id }) else { continue }

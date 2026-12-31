@@ -178,7 +178,6 @@ extension GameState {
         if let xi = civIndex(x), civs[xi].peaceTreatyUntil[y] != nil {
             civs[xi].peaceTreatyUntil[y] = nil; civs[xi].peaceTreatySharedOffer.remove(y); civs[xi].peaceTreatyStartDuration[y] = nil; civs[xi].peaceTreatyTheirsBehind.remove(y)
         }
-        sharedTradeOffers?.peace.remove(SharedTradeOffers.key(x, y))   // `trades.clear()`: the shown game's treaty offers leave x's list
         // civInfo.tradeRequests from the other side - a trade request only: a Declaration of Friendship is a popup alert in
         // Unciv (AlertType.DeclarationOfFriendship), not a trade request, and stays to be declined at the AI's turn (setting
         // DeclinedDeclarationOfFriendship on the requester). Ours keeps it among the offers and dropped it with them (SX
@@ -354,8 +353,6 @@ extension GameState {
     /// added first - an accepted trade records its whole self instead (TradeRecord).
     func addPeaceTreaty(_ a: Int, _ b: Int, duration: Int? = nil, recordTrade: Bool = true) {
         let d = duration ?? speed.peaceDealDuration
-        // new TradeOffer objects: none of them the shown game's (SharedTradeOffers)
-        if let shared = sharedTradeOffers { shared.peace.remove(SharedTradeOffers.key(a, b)); shared.peace.remove(SharedTradeOffers.key(b, a)) }
         // two equal offers on each side (TradeOffer made twice, or `trade.reverse()`'s copies), both at `d`
         if let ai = civIndex(a) { civs[ai].peaceTreatyUntil[b] = turn + d + (diplomacyTurnDoneThisRound.contains(a) ? 1 : 0); civs[ai].peaceTreatySharedOffer.remove(b); civs[ai].peaceTreatyTheirsBehind.remove(b); civs[ai].peaceTreatyStartDuration[b] = d }
         if let bi = civIndex(b) { civs[bi].peaceTreatyUntil[a] = turn + d + (diplomacyTurnDoneThisRound.contains(b) ? 1 : 0); civs[bi].peaceTreatySharedOffer.remove(a); civs[bi].peaceTreatyTheirsBehind.remove(a); civs[bi].peaceTreatyStartDuration[a] = d }

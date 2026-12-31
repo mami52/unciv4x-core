@@ -3,7 +3,7 @@
 This repository holds the parts of **Unciv 4X** (iOS) that are derived from
 [Unciv](https://github.com/yairm210/Unciv), which is licensed under the Mozilla Public License 2.0.
 
-**Current state:** Unciv 4X 1.0.22, following Unciv 5.0.11. The repository is updated when a release of Unciv 4X moves to
+**Current state:** Unciv 4X 1.0.23, following Unciv 5.0.11. The repository is updated when a release of Unciv 4X moves to
 a newer Unciv version or changes the derived parts.
 
 What is here:

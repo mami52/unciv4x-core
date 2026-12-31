@@ -414,9 +414,9 @@ struct Civilization: Codable, Identifiable {
     @Lenient var peaceTreatyUntil: [Int: Int] = [:]   // other civ -> turn until which war cannot be redeclared
     /// The other civs whose Peace Treaty trade in OUR copy holds one TradeOffer object in both its lists: Unciv
     /// TradeLogic.acceptTrade's PeaceProposal adds `peaceOffer` to ourOffers and to theirOffers of the trade it gives the
-    /// proposal's giver (TradeLogic.kt:205-224; the third civ's copy, `trade.reverse()`, has two). GameInfo.clone keeps it
-    /// one (Trade.clone's addAll), Unciv's JSON save writes it twice - so the Next Turn clone and the undo checkpoint keep
-    /// this set and a load drops it (SaveManager.load; the Unciv file has no such entry). Written with peaceTreatyUntil.
+    /// proposal's giver (TradeLogic.kt:205-224; the third civ's copy, `trade.reverse()`, has two). GameInfo.clone copies
+    /// it twice (Trade.clone, 5.0.9), as Unciv's JSON save writes it - so the Next Turn clone, the undo checkpoint and a load
+    /// drop this set (splitSharedPeaceOffers; the Unciv file has no such entry). Written with peaceTreatyUntil.
     @Lenient var peaceTreatySharedOffer: Set<Int> = []
     /// The duration both Peace Treaty offers of OUR copy of the treaty's trade started at - TradeOffer's
     /// peaceDealDuration, or what remakePeaceTreaty gives the copies of a treaty cut short with its trade. Unciv's

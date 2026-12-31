@@ -337,7 +337,7 @@ final class GameState: Codable {
     /// as Unciv's go on from the saved durations). A game whose file does not have it - an Unciv save, one of ours from
     /// before it was saved - reads it from where the walk stands (diplomacyTurnsDoneBeforeCurrentPlayer).
     var diplomacyTurnDoneThisRound: Set<Int> = []
-    /// Unciv GameInfo.clone's trades: the Next Turn clone's copies hold the shown game's very TradeOffer objects (see
+    /// Unciv GameInfo.clone's trade requests: the Next Turn clone holds the shown game's very TradeRequest objects (see
     /// SharedTradeOffers), so what the clone counts down the original reads counted down. Set on the clone an online game's
     /// turn is played on (GameController.endTurn) - the only original that stays shown after the clone has played, when
     /// its upload fails. Not saved.
@@ -945,6 +945,7 @@ extension GameState {
         let decoder = JSONDecoder()
         decoder.userInfo[nextTurnCloneKey] = true
         let clone = try decoder.decode(GameState.self, from: data)
+        clone.splitSharedPeaceOffers()   // Trade.clone copies each offer
         clone.neutralRoads = carry.neutralRoads
         clone.uncivMapTables = carry.sourceTables   // the original's, for the walk the clone's putAll copies
         clone.adoptCloneTables(UncivSave.cloneMapTables(clone))
@@ -977,12 +978,14 @@ extension GameState {
     static func restoreUndoCheckpoint(_ data: Data, sharing live: [Int: Set<HexCoord>]? = nil, tables: [String: UncivMapTable] = [:], sharedWithCheckpoint: (GameState) -> Void = { _ in }) -> GameState? {
         guard let live else {
             let restored = try? JSONDecoder().decode(GameState.self, from: data)
+            restored?.splitSharedPeaceOffers()   // the checkpoint is a GameInfo.clone: Trade.clone copies each offer
             restored?.setLastEraResourceUsedTransients()   // preActionGameInfo.setTransients → Civilization.setTransients
             return restored
         }
         let decoder = JSONDecoder()
         decoder.userInfo[sharedNeutralRoadsKey] = true
         guard let restored = try? decoder.decode(GameState.self, from: data) else { return nil }
+        restored.splitSharedPeaceOffers()
         restored.neutralRoads = live
         sharedWithCheckpoint(restored)
         restored.uncivNextTurnTransients()   // preActionGameInfo.setTransients() (UndoHandler.kt:20-25)

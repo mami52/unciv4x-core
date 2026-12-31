@@ -128,19 +128,8 @@ enum SaveManager {
         let data = data.range(of: oldBelief) == nil ? data
             : Data((String(data: data, encoding: .utf8) ?? "").replacingOccurrences(of: "\"God of Craftsman\"", with: "\"God of Craftsmen\"").utf8)
         let state = try JSONDecoder().decode(GameState.self, from: data)
-        // Unciv's JSON save writes a PeaceProposal giver's one Peace Treaty offer in both lists as two equal offers, so
-        // the loaded copy counts down as any other treaty's (the undo checkpoint and the Next Turn clone keep it one):
-        // both at the duration it had left - theirOffers no longer one ahead until `ourOffers.union(theirOffers)` has
-        // taken ourOffers' a turn down (peaceTreatyStartDuration)
-        for i in state.civs.indices {
-            let done = state.diplomacyTurnDoneThisRound.contains(state.civs[i].id) ? 1 : 0
-            for other in state.civs[i].peaceTreatySharedOffer {
-                guard let until = state.civs[i].peaceTreatyUntil[other] else { continue }
-                let left = max(0, until - state.turn - done)   // worked out before the write (exclusive access to civs)
-                state.civs[i].peaceTreatyStartDuration[other] = left
-            }
-            state.civs[i].peaceTreatySharedOffer = []
-        }
+        // Unciv's JSON save writes a PeaceProposal giver's one Peace Treaty offer in both lists as two equal offers
+        state.splitSharedPeaceOffers()
         // Unciv TechManager / PolicyManager / CityConstructions.setTransients: a load walks techsResearched,
         // adoptedPolicies and builtBuildings in HashSet order - the barbarians' researchedTechnologies rebuilt from
         // techsResearched, a second copy of a building (a resurrected civ's Palace) gone. Ours kept every other civ's

@@ -2628,7 +2628,7 @@ final class GameController: ObservableObject {
             do { clone = try GameState.nextTurnClone(of: cloneOf.data, carrying: cloneOf.carry) }
             catch { DispatchQueue.main.async { if let self { self.turnCouldNotStart(shownRef.value) } else { background.end() } }; return }
             clone.autoPlayGoesOn = goesOn
-            // Unciv's clone shares the trades' offers with the game it was cloned from, which an online game shows again
+            // Unciv's clone shares the trade requests with the game it was cloned from, which an online game shows again
             // when the upload fails (SharedTradeOffers)
             if clone.settings.isOnline { clone.sharedTradeOffers = SharedTradeOffers(of: clone) }
             var done = 0
@@ -2716,8 +2716,8 @@ final class GameController: ObservableObject {
     /// succeeds; closing that popup ends the retrying with no exception, and the turn goes on as if uploaded - Unciv's
     /// own loop does that. Any other failure opens "Could not upload game! Reason: [..]" (with "Copy to clipboard"),
     /// sets failedUpload and returns before startNewScreenJob: the player stays on the turn they ended - the original,
-    /// which the clone touched only through the trade offers they share (SharedTradeOffers: each one the clone counted
-    /// down is a turn shorter) - it is not saved, and "Retry Upload" plays it again from there (NextTurnAction.RetryUpload
+    /// which the clone touched only through the trade requests they share (SharedTradeOffers: an accepted one's offers are
+    /// a turn shorter) - it is not saved, and "Retry Upload" plays it again from there (NextTurnAction.RetryUpload
     /// → worldScreen.nextTurn()).
     private func uploadTurn(_ s: GameState, original: GameState, result: GameState.EndTurnResult, autosave: Data?) async {
         var retryUpload: Bool
@@ -2758,7 +2758,7 @@ final class GameController: ObservableObject {
             }
         } while retryUpload
         uploadFailed = false   // the new WorldScreen startNewScreenJob opens has no failed upload
-        s.sharedTradeOffers = nil   // the clone is the game now: no other holds its offers
+        s.sharedTradeOffers = nil   // the clone is the game now: no other holds its requests
         // Unciv's gameInfoClone is a new GameInfo, not up to date (GameInfo.isUpToDate false), but "Special case: when you are
         // the only alive human player, the game will always be up to date" (WorldScreen.kt:685-690); with more humans the new
         // world screen waits for the server's next state as a Load game's does
