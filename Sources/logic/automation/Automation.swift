@@ -119,19 +119,19 @@ extension UnitDef {
     /// uniques and its type's - conditionals ignored. The Guided Missile carries it on its Missile unit type only,
     /// which the unit's own list never showed. The automation asks the MapUnit (unitHasUnique), as Unciv does.
     var selfDestructs: Bool { rulesetUniqueObjects.contains { $0.pattern == "Self-destructs when attacking" } }
-    var cannotAttack: Bool { uniques.contains("Cannot attack") }
+    var cannotAttack: Bool { uniques.hasUnique("Cannot attack") }
     var canIntercept: Bool { uniqueObjects.contains { $0.pattern == "[]% chance to intercept air attacks" && $0.double(0) > 0 } }
     var hasStrengthBonusInRadius: Bool { uniqueObjects.contains { $0.pattern == "[]% Strength bonus for [] units within [] tiles" } }
     var hasCitadelPlacement: Bool { instantImprovement.map { Ruleset.shared.improvements[$0]?.uniqueObjects.contains { $0.pattern == "Gain control over [] tiles in a []-tile radius" } ?? false } ?? false }
     var canTradeMission: Bool { uniques.contains { $0.hasPrefix("Can undertake a trade mission") } }
-    var canHurryTech: Bool { uniques.contains("Can hurry technology research") }
-    var canHurryPolicy: Bool { uniques.contains("Can generate a large amount of culture") }   // Unciv CanHurryPolicy
+    var canHurryTech: Bool { uniques.hasUnique("Can hurry technology research") }
+    var canHurryPolicy: Bool { uniques.hasUnique("Can generate a large amount of culture") }   // Unciv CanHurryPolicy
     var canSpeedupConstruction: Bool { uniques.contains { $0.hasPrefix("Can speed up construction of a building") || $0.hasPrefix("Can speed up the construction of a wonder") } }
     var canStartGoldenAge: Bool { uniqueObjects.contains { $0.pattern == "Empire enters a []-turn Golden Age" } }
     var canAddInCapital: Bool { uniqueObjects.contains { $0.pattern == "Can be added to [] in the Capital" } }
-    var createsWaterImprovements: Bool { uniques.contains("May create improvements on water resources") }
+    var createsWaterImprovements: Bool { uniques.hasUnique("May create improvements on water resources") }
     var canSpreadReligion: Bool { uniqueObjects.contains { $0.pattern == "Can Spread Religion" } }
-    var preventsSpreadingReligion: Bool { uniques.contains("Prevents spreading of religion to the city it is next to") }
+    var preventsSpreadingReligion: Bool { uniques.hasUnique("Prevents spreading of religion to the city it is next to") }
     // Unciv BaseUnit.getForceEvaluation lives with BaseUnit (models/ruleset/unit/BaseUnit.swift), in Float.
 }
 
@@ -667,7 +667,7 @@ extension GameState {
         var out: Set<String> = []
         let ctx = UniqueContext(civId: -1)
         for u in rs.units.values where u.isSpaceshipPart { out.formUnion(resourceRequirementsPerTurn(requiredResource: u.requiredResource, uniques: u.uniqueObjects, ctx: ctx).keys) }
-        for b in rs.buildings.values where b.uniques.contains("Spaceship part") { out.formUnion(resourceRequirementsPerTurn(requiredResource: b.requiredResource, uniques: b.uniqueObjects, ctx: ctx).keys) }
+        for b in rs.buildings.values where b.uniques.hasUnique("Spaceship part") { out.formUnion(resourceRequirementsPerTurn(requiredResource: b.requiredResource, uniques: b.uniqueObjects, ctx: ctx).keys) }
         for v in rs.victories { out.formUnion(v.requiredSpaceshipParts) }   // Unciv GameInfo.setTransients: the part NAMES are in spaceResources too
         return out
     }

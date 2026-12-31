@@ -297,7 +297,7 @@ extension GameState {
             updateHeld(h) { $0.xp = xp; $0.numberOfPromotions = n }
         }
         if !isFree {
-            if !def.uniques.contains("This Promotion is free"), let now = heldUnit(h) {
+            if !def.uniques.hasUnique("This Promotion is free"), let now = heldUnit(h) {
                 let n = now.numberOfPromotions ?? 0
                 let xpCost = xpCostForPromotionNumber(n + 1, civId: now.civId)
                 updateHeld(h) { $0.xp -= xpCost; $0.numberOfPromotions = n + 1 }

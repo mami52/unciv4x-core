@@ -50,12 +50,12 @@ struct Tile: Codable {
     /// Unciv Tile.canPillageTileImprovement / canPillageRoad / getImprovementToPillage
     var canPillageImprovement: Bool {
         guard let imp = improvement, !pillaged, let def = Ruleset.shared.improvements[imp] else { return false }
-        return !def.uniques.contains("Unpillagable") && !def.uniques.contains("Irremovable")
+        return !def.uniques.hasUnique("Unpillagable") && !def.uniques.hasUnique("Irremovable")
     }
     var canPillageRoad: Bool {
         guard roads || railroad, !roadPillaged else { return false }
         let def = Ruleset.shared.improvements[railroad ? "Railroad" : "Road"]
-        return !(def?.uniques.contains("Unpillagable") ?? false) && !(def?.uniques.contains("Irremovable") ?? false)
+        return !(def?.uniques.hasUnique("Unpillagable") ?? false) && !(def?.uniques.hasUnique("Irremovable") ?? false)
     }
     var improvementToPillage: String? { canPillageImprovement ? improvement : canPillageRoad ? (railroad ? "Railroad" : "Road") : nil }
     var canPillageTile: Bool { canPillageImprovement || canPillageRoad }
@@ -78,8 +78,8 @@ struct Tile: Codable {
     var isCoastal: Bool { baseTerrain == "Coast" }
     /// Land tile next to a Coast tile (set by the caller-side helper below; GameMap knows the neighbours).
     var coastalLand: Bool { GameMap.coastalLandLookup?(coord) ?? false }
-    var hasBarbarianCamp: Bool { improvement == Names.barbarianCamp || (improvement.flatMap { Ruleset.shared.improvements[$0]?.uniques.contains("Marks a barbarian camp") } ?? false) }
-    var hasRuins: Bool { improvement == Names.ancientRuins || (improvement.flatMap { Ruleset.shared.improvements[$0]?.uniques.contains("Provides a random bonus when entered") } ?? false) }
+    var hasBarbarianCamp: Bool { improvement == Names.barbarianCamp || (improvement.flatMap { Ruleset.shared.improvements[$0]?.uniques.hasUniqueIgnoringConditionals("Marks a barbarian camp") } ?? false) }
+    var hasRuins: Bool { improvement == Names.ancientRuins || (improvement.flatMap { Ruleset.shared.improvements[$0]?.uniques.hasUniqueIgnoringConditionals("Provides a random bonus when entered") } ?? false) }
 
     /// Unciv Tile.getDefensiveBonus(includeImprovementBonus = false): the base terrain, replaced by the strongest nonzero
     /// feature, plus the natural wonder - in Float, as Unciv's `defenceBonus: Float` (Marsh's -0.15 is not the Double).
@@ -128,7 +128,7 @@ struct Tile: Codable {
             }
         }
         // "Nullifies all other stats this tile provides" (e.g. Fallout-like wonders)
-        for f in features where rs.terrains[f]?.uniques.contains("Nullifies all other stats this tile provides") == true { stats = rs.terrains[f]!.stats }
+        for f in features where rs.terrains[f]?.uniques.hasUnique("Nullifies all other stats this tile provides") == true { stats = rs.terrains[f]!.stats }
         if let imp = improvement, let i = rs.improvements[imp], !pillaged {
             // "Ensures a minimum tile yield of [+2 Food, +1 Production]"
             for u in i.uniqueObjects where u.pattern == "Ensures a minimum tile yield of []" {
@@ -171,7 +171,7 @@ struct Tile: Codable {
             if let owner = imp.uniqueTo, owner != nation { return false }
             if let tech = imp.techRequired, !knownTechs.contains(tech) { return false }
             if imp.name == improvement { return false }   // Unciv canImprovementBeBuiltHere: `improvement.name == tile.improvement -> false`, pillaged or not
-            if let cur = improvement, cur != imp.name, rs.improvements[cur]?.uniques.contains("Irremovable") == true, !imp.name.hasPrefix("Remove ") { return false }
+            if let cur = improvement, cur != imp.name, rs.improvements[cur]?.uniques.hasUnique("Irremovable") == true, !imp.name.hasPrefix("Remove ") { return false }
             if imp.isGreatImprovement { return false }
             if imp.name == "Road" { return !roads }
             if imp.name == "Railroad" { return !railroad }
@@ -193,7 +193,7 @@ struct Tile: Codable {
             let resourceIsVisible = resource.flatMap { rs.resources[$0] }.map { $0.revealedBy == nil || knownTechs.contains($0.revealedBy!) } ?? false
             let improvesThisResource = resourceIsVisible && (resource.flatMap { rs.resourceImprovements[$0]?.contains(imp.name) } ?? false)
             // Unciv CanOnlyImproveResource: a visible resource this improvement improves, or nothing
-            if imp.uniques.contains("Can only be built to improve a resource") && !improvesThisResource { return false }
+            if imp.uniques.hasUnique("Can only be built to improve a resource") && !improvesThisResource { return false }
             // Unciv canBeBuiltOnThisUnbuildableTerrain / isAllowedOnFeature: an unbuildable top terrain blocks
             // anything the improvement is not explicitly allowed on - its own removal, a terrain it lists, or a
             // "Does not need removal of []" that names it.
@@ -221,7 +221,7 @@ struct Tile: Codable {
             // Unciv ImprovementBuildableByFreshWater + Tile.isAdjacentTo(freshWater): the tile's own river edges OR
             // a neighbouring lake or oasis. The neighbours need the map, so callers that have one pass the answer in;
             // without it a hill beside a lake refused the Farm that Unciv builds there and took a Mine instead.
-            if !matches, freshWater ?? riverAdjacent, imp.uniques.contains("Can also be built on tiles adjacent to fresh water") { matches = true }
+            if !matches, freshWater ?? riverAdjacent, imp.uniques.hasUnique("Can also be built on tiles adjacent to fresh water") { matches = true }
             if !matches, improvesThisResource { matches = true }
             for u in imp.uniqueObjects where u.pattern == "Cannot be built on [] tiles" { if matchesImprovementFilter(u.param(0)) { return false } }   // Unciv CannotBuildOnTile
             if !matches { return false }

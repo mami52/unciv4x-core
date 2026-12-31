@@ -136,7 +136,7 @@ extension GameState {
             // Settling on bonus resources tends to waste a food
             if r.resourceType == "Bonus" { value -= 8 }
             // Build on jungle luxuries for tempo: vegetation that gives no production when removed (Jungle, Marsh)
-            if r.resourceType == "Luxury", let last = t.features.last.flatMap({ rs.terrains[$0] }), last.uniques.contains("Vegetation"), !last.uniqueObjects.contains(where: { $0.pattern == "Provides a one-time bonus of [] to the closest city when cut down" }) { value += 10 }
+            if r.resourceType == "Luxury", let last = t.features.last.flatMap({ rs.terrains[$0] }), last.uniques.hasUnique("Vegetation"), !last.uniqueObjects.contains(where: { $0.pattern == "Provides a one-time bonus of [] to the closest city when cut down" }) { value += 10 }
         }
         var tiles = 0
         for i in 0...2 {
@@ -205,7 +205,7 @@ extension GameState {
             switch r.resourceType { case "Bonus": rank += 1; case "Strategic": rank += 2; default: rank += 10 } // Luxury: very important for humans who might want to conquer the AI
         }
         // Taking into account freshwater farm food (Unciv terrainHasUnique(FreshWater), over all the tile's terrains)
-        if (t.terrainNames + (t.naturalWonder.map { [$0] } ?? [])).contains(where: { rs.terrains[$0]?.uniques.contains("Fresh water") == true }) { rank += 0.5 }
+        if (t.terrainNames + (t.naturalWonder.map { [$0] } ?? [])).contains(where: { rs.terrains[$0]?.uniques.hasUnique("Fresh water") == true }) { rank += 0.5 }
         // Taking into account yields from forest chopping
         if let last = t.features.last.flatMap({ rs.terrains[$0] }), last.uniqueObjects.contains(where: { $0.pattern == "Provides a one-time bonus of [] to the closest city when cut down" }) { rank += 0.7 }
         if t.naturalWonder != nil { rank += 4 }

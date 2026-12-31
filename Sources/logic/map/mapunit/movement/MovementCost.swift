@@ -28,7 +28,7 @@ extension GameState {
     /// civ knows a road-speed tech. The costs are Kotlin Floats, so 1/3 is the Float third, not the Double one.
     func roadStep(for civId: Int) -> Double {
         guard let civ = civ(civId) else { return 0.5 }
-        return civ.transientTechs.contains { rs.techs[$0]?.uniques.contains("Improves movement speed on roads") == true } ? Double(Float(1) / Float(3)) : 0.5
+        return civ.transientTechs.contains { rs.techs[$0]?.uniques.hasUnique("Improves movement speed on roads") == true } ? Double(Float(1) / Float(3)) : 0.5
     }
     /// Unciv RoadStatus.Railroad.movement = 0.1f
     static let railroadMovement = Double(Float(0.1))

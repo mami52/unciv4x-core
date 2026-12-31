@@ -241,7 +241,7 @@ extension GameState {
         // or missile is shown the Pillage button, disabled
         guard !unit.isTransported, unit.isMilitary, unit.movementLeft > 0, let t = map[coord ?? unit.coord], let imp = t.improvementToPillage else { return false }   // 5.0.4: getPillageAction asks `tile.getImprovementToPillageName()`, no longer the unit's own tile's
         if imp == Names.barbarianCamp || imp == Names.ancientRuins { return false }
-        if unit.promotionUniques.contains(where: { $0.pattern == "Unable to pillage tiles" }) || unit.def.uniques.contains("Unable to pillage tiles") { return false }
+        if unitHasUnique(unit, "Unable to pillage tiles", checkCivInfoUniques: true) { return false }
         if t.ownerCivId == unit.civId { return false }
         if let owner = t.ownerCivId, !areAtWar(unit.civId, owner) { return false }
         return true
@@ -342,7 +342,7 @@ extension GameState {
         }
         // Unciv: `if (tile.getImprovementToPillage()?.hasUnique(DestroyedWhenPillaged) == true) tile.removeImprovement()` -
         // asked AFTER the pillage, of whatever is still left to pillage there.
-        if let left = map[t.coord]?.improvementToPillage, rs.improvements[left]?.uniques.contains("Destroyed when pillaged") == true {
+        if let left = map[t.coord]?.improvementToPillage, rs.improvements[left]?.uniques.hasUnique("Destroyed when pillaged") == true {
             removeImprovement(at: t.coord)
         }
     }
@@ -377,7 +377,7 @@ extension GameState {
     /// Fishing fleets: "May create improvements on water resources" – the improvement the tile's resource wants.
     /// Unciv getWaterImprovementAction: "May create improvements on water resources" builds the tile resource's improving improvement.
     func waterImprovement(for unit: Unit) -> String? {
-        guard unit.def.uniques.contains("May create improvements on water resources"), let t = map[unit.coord], t.isWater, t.ownerCivId == unit.civId,
+        guard unitHasUnique(unit, "May create improvements on water resources"), let t = map[unit.coord], t.isWater, t.ownerCivId == unit.civId,
               let res = t.resource, let r = rs.resources[res] else { return nil }
         if let rev = r.revealedBy, !(civ(unit.civId)?.techs.contains(rev) ?? false) { return nil }
         for imp in resourceImprovementsInOrder(res) {   // Unciv getImprovingImprovement: the resource's getImprovements() order
@@ -553,14 +553,14 @@ extension GameState {
         // unit.cache.state. Ours read the base unit's text alone, so a promotion's or a status' "Can hurry technology
         // research" gave no action and a base unit's "<after turn number [n]>" one gave it too early.
         // Unciv getHurryResearchActions: unusable while there is no current research or it carries "Cannot be hurried"
-        if unit.movementLeft > 0, unitHasUnique(unit, GameState.hurryResearchUnique), let t = civ(unit.civId)?.currentTech, rs.techs[t]?.uniques.contains("Cannot be hurried") != true { out.append(("Discover technology", .hurryTech)) }
+        if unit.movementLeft > 0, unitHasUnique(unit, GameState.hurryResearchUnique), let t = civ(unit.civId)?.currentTech, rs.techs[t]?.uniques.hasUnique("Cannot be hurried") != true { out.append(("Discover technology", .hurryTech)) }
         if unit.movementLeft > 0, unitHasUnique(unit, GameState.hurryPolicyUnique) { out.append(("Hurry Policy", .hurryPolicy)) }   // Unciv UnitActionsGreatPerson.getHurryPolicyActions
         // Unciv `unit.getMatchingUniques(CanSpeedupConstruction / CanSpeedupWonderConstruction)`: the unit's own uniques
         // (base unit, type, the global unit uniques, promotions) whose conditionals hold - not the base unit's text alone
         let canHurryBuilding = unitHasUnique(unit, "Can speed up construction of a building")
         let canHurryWonder = unitHasUnique(unit, "Can speed up the construction of a wonder")   // Unciv UniqueType.HurryWonder
         if unit.movementLeft > 0, canHurryBuilding || canHurryWonder, city(at: unit.coord)?.civId == unit.civId, case .building(let b)? = city(at: unit.coord)?.currentProduction,
-           rs.buildings[b]?.uniques.contains("Cannot be hurried") != true,
+           rs.buildings[b]?.uniques.hasUnique("Cannot be hurried") != true,
            // Unciv getHurryBuildingAction: `if (productionPointsToAdd <= 0) return null` - with one production point (or
            // none) left to do there is no HurryBuilding action at all, so SpecificUnitAutomation.speedupWonderConstruction's
            // `tryInvokeUnitAction(HurryBuilding) || tryInvokeUnitAction(HurryWonder)` is false and the engineer goes on
@@ -633,7 +633,7 @@ extension GameState {
             if viaInstantUnique { updateExploration(for: unit.civId) }
         case .hurryTech:
             // Unciv UnitActionsGreatPerson.getHurryResearchActions: addScience(getScienceFromGreatScientist()) — science of the last 8 turns × speed science cost modifier
-            if let t = civs[ci].currentTech, rs.techs[t]?.uniques.contains("Cannot be hurried") != true {
+            if let t = civs[ci].currentTech, rs.techs[t]?.uniques.hasUnique("Cannot be hurried") != true {
                 addScience(civId: civs[ci].id, scienceFromGreatScientist(civs[ci]))   // Unciv TechManager.getScienceFromGreatScientist (Float)
             }
         case .hurryPolicy:
@@ -849,7 +849,7 @@ struct Unit: Codable, Identifiable {
     /// Unciv MapUnit.hasStatus
     func hasStatus(_ name: String) -> Bool { statuses[name] != nil }
     /// Unciv numberOfPromotions (legacy saves: the XP-bought promotions and one-shots taken)
-    var promotionNumber: Int { numberOfPromotions ?? (promotions.filter { Ruleset.shared.promotions[$0].map { !$0.isOneShot && !$0.uniques.contains("This Promotion is free") } ?? false }.count + spentPromotionXP) }
+    var promotionNumber: Int { numberOfPromotions ?? (promotions.filter { Ruleset.shared.promotions[$0].map { !$0.isOneShot && !$0.uniques.hasUnique("This Promotion is free") } ?? false }.count + spentPromotionXP) }
     /// Unciv UnitPromotions.XP: XP not yet spent (legacy saves stored lifetime XP)
     var currentXP: Int { numberOfPromotions != nil ? xp : max(0, xp - 5 * promotionNumber * (promotionNumber + 1)) }
     /// Unciv UnitPromotions.xpForNextPromotion without the civ's cost modifier (display): 10, 20, 30… per promotion
@@ -1137,7 +1137,7 @@ extension GameState {
         assignWorkers(cityId: cityId, why: "MapUnit:49018")
     }
 
-    func isSellable(_ b: BuildingDef) -> Bool { !b.isAnyWonder && !b.uniques.contains("Unsellable") && b.name != Names.palace }
+    func isSellable(_ b: BuildingDef) -> Bool { !b.isAnyWonder && !b.uniques.hasUnique("Unsellable") && b.name != Names.palace }
     /// Unciv City.getGoldForSellingBuilding: cost / 10.
     func goldForSellingBuilding(_ name: String) -> Int { (rs.buildings[name].map { rs.cost(of: $0) } ?? 0) / 10 }
     /// Unciv ConstructionInfoTable.showSellButton - the player's Sell button, and only that. The AI's

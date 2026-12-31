@@ -25,7 +25,7 @@ extension GameState {
             }
         }
         guard let g = best else { return ("", 0) }
-        if unitHasUnique(unit, "Great General provides double combat bonus", nil, checkCivInfoUniques: true) && g.general.def.uniques.contains("Great Person - [War]") {
+        if unitHasUnique(unit, "Great General provides double combat bonus", nil, checkCivInfoUniques: true) && g.general.def.uniques.hasUnique("Great Person - [War]") {
             return (g.general.name, g.bonus * 2)
         }
         return (g.general.name, g.bonus)

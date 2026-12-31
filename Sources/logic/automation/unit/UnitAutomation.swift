@@ -253,7 +253,7 @@ extension GameState {
     func unitViewableTilesUncivOrder(_ u: Unit) -> [HexCoord] {
         if u.promotionUniques.contains(where: { $0.pattern == "No Sight" }) { return [u.coord] }
         let radius = visibilityRange(of: u, civSight: civUniques(u.civId).filter { $0.pattern == "[] Sight" })
-        let overObstacles = u.def.uniques.contains("Can see over obstacles") || (rs.unitTypes[u.def.unitType]?.uniques.contains("Can see over obstacles") ?? false)
+        let overObstacles = unitHasUnique(u, "Can see over obstacles")
         if overObstacles { return JavaHash1Set.iterationOrder(map.tilesWithin(u.coord, radius: radius)) }
         let list = viewableTilesList(from: u.coord, radius: radius, viewerBonus: 0)
         return JavaHash1Set.iterationOrder(list, initialCapacity: JavaHash1Set.kotlinCollectionCapacity(list.count))
@@ -469,7 +469,7 @@ extension GameState {
         guard let unit = unit(unitId), unit.isMilitary else { return false }
         let dist = distanceToTiles(unit)
         // Unciv: tiles reachable with movement to spare that the unit can move to (so never its own tile) and may pillage
-        let unableToPillage = unit.def.uniques.contains("Unable to pillage tiles") || (unit.promotionUniques + civUniques(unit.civId)).contains { $0.pattern == "Unable to pillage tiles" }
+        let unableToPillage = unitHasUnique(unit, "Unable to pillage tiles", checkCivInfoUniques: true)
         // Unciv getDistanceToTiles holds the unit's own tile at totalMovement 0, so it may pillage where it stands
         let candidates = ([unit.coord] + reachableTilesInOrder(unit)).filter { Float($0 == unit.coord ? 0 : (dist[$0] ?? .infinity)) < Float(unit.movementLeft) }.filter { c in
             // Unciv UnitActionsPillage.canPillage: not while transported, a pillageable tile, no CannotPillage, and the owner (if any) at war

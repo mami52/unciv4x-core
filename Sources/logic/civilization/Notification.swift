@@ -125,7 +125,7 @@ extension GameState {
         guard let me = civ(civId), let def = rs.resources[resource], canSeeResource(resource, civId: civId) else { return nil }
         // Unciv `civ.cities + civ.getKnownCivs().filter { isCityState && allyCiv == civ }.flatMap { cities }` - known civs in diplomacy (HashMap) order
         let relevant = cities(of: civId) + knownCivs(civId).filter { $0.isCityState && ally(of: $0.id) == civId }.flatMap { cities(of: $0.id) }
-        let sources: [Tile] = def.uniques.contains("Can only be created by Mercantile City-States")
+        let sources: [Tile] = def.uniques.hasUnique("Can only be created by Mercantile City-States")
             ? cityStates.filter { $0.isAlive && $0.cityStateResource == resource }.compactMap { capital(of: $0.id).flatMap { map[$0.coord] } }
             : map.tilesInUncivOrder().filter { $0.resource == resource }   // Unciv tileMap.values
         var pairs: [(city: City, tile: Tile, distance: Int, n: Int)] = []

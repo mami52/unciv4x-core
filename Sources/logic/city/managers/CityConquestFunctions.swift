@@ -146,10 +146,10 @@ extension GameState {
         var rolls: [String] = []
         for name in cities[ci].builtBuildingObjects {   // Unciv iterates getBuiltBuildings() as it was; removeBuilding replaces it
             guard let b = rs.buildings[name] else { continue }
-            if b.uniques.contains("Never destroyed when the city is captured") || b.isWonder { if probe { rolls.append("\(name):keep") }; continue }
-            if b.uniques.contains("Indicates the capital city") { continue }
-            if b.uniques.contains("Moves to new capital when capital changes") || b.uniques.contains("Moves to new capital") { continue }
-            if b.uniques.contains(Names.destroyedOnCapture) { if probe { rolls.append("\(name):always") }; removeBuilding(cityIndex: ci, name); continue }
+            if b.uniques.hasUnique("Never destroyed when the city is captured") || b.isWonder { if probe { rolls.append("\(name):keep") }; continue }
+            if b.uniques.hasUnique("Indicates the capital city", in: self, .init(civId: cities[ci].civId, city: cities[ci])) { continue }
+            if b.uniques.hasUnique("Moves to new capital when capital changes", in: self, .init(civId: cities[ci].civId, city: cities[ci])) || b.uniques.hasUnique("Moves to new capital", in: self, .init(civId: cities[ci].civId, city: cities[ci])) { continue }
+            if b.uniques.hasUnique(Names.destroyedOnCapture) { if probe { rolls.append("\(name):always") }; removeBuilding(cityIndex: ci, name); continue }
             let roll = rng.int(0...99)
             if probe { rolls.append("\(name):\(roll)") }
             if roll < 34 { removeBuilding(cityIndex: ci, name) }
@@ -180,7 +180,7 @@ extension GameState {
         let civId = cities[ci].civId
         for name in cities[ci].builtBuildingObjects {   // Unciv getBuiltBuildings(), a snapshot
             guard let def = rs.buildings[name] else { continue }
-            if def.isNationalWonder && !def.uniques.contains("Never destroyed when the city is captured") {
+            if def.isNationalWonder && !def.uniques.hasUnique("Never destroyed when the city is captured") {
                 removeBuilding(cityIndex: ci, name)
             }
             for u in def.uniqueObjects where u.pattern == "Limited to [] per Civilization" {

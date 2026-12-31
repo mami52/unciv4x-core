@@ -505,7 +505,7 @@ extension GameState {
             case .unit(let u): return (rs.units[u]?.uniques ?? [], "UnitIcons/\(u)")
             }
         }()
-        guard uniques.contains("Triggers a global alert upon build start") else { return }
+        guard uniques.hasUnique("Triggers a global alert upon build start") else { return }
         let city = cities[ci], name = construction.name
         let who = civ(city.civId)?.nation ?? "?"   // city.civ.civName
         // Unciv CityConstructions.constructionBegun: every civilization of the game but the builder - by the city's name and
@@ -831,7 +831,7 @@ extension GameState {
         // builds a Quinquereme on a city tile that already holds an Archer, so neither engine can place it in
         // the city; Unciv's ring walk put it on -3,6 and our nearest-water search put it on -2,7.
         if !canUnitEnter(unit, c) {
-            let restricted = !def.isWater && !(unit.def.uniques.contains("May travel on Water tiles without embarking") || unit.promotionUniques.contains { $0.pattern == "May travel on Water tiles without embarking" })   // Unciv isRestrictedLandUnit
+            let restricted = !def.isWater && !(unit.def.uniques.hasUnique("May travel on Water tiles without embarking") || unit.promotionUniques.contains { $0.pattern == "May travel on Water tiles without embarking" })   // Unciv isRestrictedLandUnit
             var checked: Set<HexCoord> = [c]
             var frontier = map.neighbors(of: c).filter { canPassThrough(unit, $0) }
             var placed: HexCoord? = nil
@@ -867,7 +867,7 @@ extension GameState {
             // religion?.isMajorReligion() == false)` - a civ with no religion at all compares null to false, and its
             // Great Prophet keeps no religion. Ours gave that prophet the birth city's majority religion, which could
             // be a foreign one it then spread.
-            let takesCivReligion = def.uniques.contains("Takes your religion over the one in their birth city")
+            let takesCivReligion = def.uniques.hasUnique("Takes your religion over the one in their birth city")
             let civReligion = civ(civId).flatMap { $0.religionName ?? $0.pantheonBelief }
             unit.religion = civReligion
             if let birthCity = city(at: c), !takesCivReligion || (civReligion != nil && !religionIsMajor(civReligion)) {
@@ -1256,7 +1256,7 @@ extension GameState {
         let onMap = map.resourceObjects()   // Unciv `it in city.tileMap.resourceObjects`: the lazy set, not the live map
         let nearby = Set(map.tilesWithin(city.coord, radius: rs.constants.cityWorkRange).compactMap { map[$0]?.resource })
         let candidatesUnordered = rs.resources.values.filter {
-            $0.resourceType == "Luxury" && !$0.uniques.contains("Can only be created by Mercantile City-States") && $0.name != city.demandedResource && onMap.contains($0.name) && !nearby.contains($0.name)
+            $0.resourceType == "Luxury" && !$0.uniques.hasUnique("Can only be created by Mercantile City-States") && $0.name != city.demandedResource && onMap.contains($0.name) && !nearby.contains($0.name)
         }
         // Unciv iterates `ruleset.tileResources.values` - the JSON's own order - and picks by index with
         // `randomOrNull(rng)`. Sorting by name here drew the same index out of a differently ordered list.
@@ -1322,7 +1322,7 @@ extension GameState {
             }
         }
         func harbourWaters(_ c: HexCoord) -> Set<Int> { Set(map.neighbors(of: c).compactMap { waterBody[$0] }) }
-        func hasHarbour(_ c: City) -> Bool { c.buildings.contains { rs.buildings[$0]?.uniques.contains("Connects trade routes over water") == true || $0 == "Docks" } }
+        func hasHarbour(_ c: City) -> Bool { c.buildings.contains { rs.buildings[$0]?.uniques.hasUnique("Connects trade routes over water") == true || $0 == "Docks" } }
         // Unciv CapitalConnectionsFinder.checkHarbor: the BFS may START at any reached city with a harbour...
         let harbourSources = Set(reachableCities.filter(hasHarbour).map { $0.coord })
         // ...but its cityFilter is `city.civ == civInfo && city.containsHarbor() && !city.isBlockaded()`,

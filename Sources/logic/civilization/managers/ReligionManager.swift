@@ -363,7 +363,7 @@ extension GameState {
         civs[ci].shouldChoosePantheonBelief = false
         // Unciv ReligionManager.foundReligion: religious units that take the civ's religion switch to the new one.
         let newReligionOwner = civs[ci].id
-        for j in units.indices where units[j].civId == newReligionOwner && units[j].def.isReligious && units[j].def.uniques.contains("Takes your religion over the one in their birth city") { units[j].religion = name }
+        for j in units.indices where units[j].civId == newReligionOwner && units[j].def.isReligious && unitHasUnique(units[j], "Takes your religion over the one in their birth city") { units[j].religion = name }
         invalidateHappiness(civs[ci].id)
         let shownName = civs[ci].religionDisplayName ?? name   // Unciv notifications use the display name
         // Unciv ReligionManager.foundReligion: the other humans (`isHuman() && it != civInfo`, a defeated one and a spectator too)

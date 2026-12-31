@@ -164,7 +164,7 @@ extension GameState {
     }
     /// "Can enter ice tiles" (unit type)
     func canEnterIce(_ unit: Unit) -> Bool {
-        rs.unitTypes[unit.def.unitType]?.uniques.contains("Can enter ice tiles") == true || unit.def.uniques.contains("Can enter ice tiles")
+        unitHasUnique(unit, "Can enter ice tiles")
     }
     /// Passable despite `isImpassable`: ice for submarines, mountains for Carthage.
     func impassableOverride(_ unit: Unit, _ tile: Tile) -> Bool {
@@ -196,7 +196,7 @@ extension GameState {
     @discardableResult
     func gainFromDefeating(attackerId: Int, victim: Unit, at target: HexCoord, melee: Bool) -> Bool {
         // Unciv BattleUnitCapture: an Uncapturable defender is never recruited
-        guard melee, !victim.def.uniques.contains("Uncapturable"), !victim.promotionUniques.contains(where: { $0.pattern == "Uncapturable" }),
+        guard melee, !unitHasUnique(victim, "Uncapturable"),
               let ai = unitIndex(attackerId), let ci = civIndex(units[ai].civId) else { return false }
         var recruited = false
         let attacker = units[ai]
@@ -389,7 +389,7 @@ extension GameState {
     /// Unciv ReligionManager.canGenerateProphet: civInfo.hasUnique(MayNotGenerateGreatProphet) — policies, buildings and beliefs count as well as the era
     func eraForbidsProphets(_ civId: Int) -> Bool {
         guard let civ = civ(civId) else { return false }
-        if let era = rs.era(named: civ.eraName), era.uniques.contains("May not generate great prophet equivalents naturally") { return true }
+        if let era = rs.era(named: civ.eraName), era.uniques.hasUnique("May not generate great prophet equivalents naturally") { return true }
         return civUniques(civId).contains { $0.pattern == "May not generate great prophet equivalents naturally" }
     }
 
@@ -578,7 +578,7 @@ extension GameState {
         // Unciv NextTurnAutomation.kt:354: `civInfo.state.stateBasedRandom("NextTurnAutomation.chooseGreatPerson")`
         var g = stateBasedRandom("NextTurnAutomation.chooseGreatPerson", civId: civId)
         guard var pick = g.pick(options) else { return }
-        if let science = options.first(where: { $0.uniques.contains("Great Person - [Science]") }) { pick = science }
+        if let science = options.first(where: { $0.uniques.hasUnique("Great Person - [Science]") }) { pick = science }
         _ = chooseFreeGreatPerson(civId, pick.name)
     }
 }
@@ -586,10 +586,10 @@ extension GameState {
 extension UnitDef {
     /// "Can build [Land] improvements on tiles" / "[Water]"
     var improvementFilters: [String] { uniqueObjects.filter { $0.pattern == "Can build [] improvements on tiles" }.map { $0.param(0) } }
-    var automationIsPrimaryAction: Bool { uniques.contains("Automation is a primary action") }
-    var canMoveImmediatelyOnceBought: Bool { uniques.contains("Can move immediately once bought") }
+    var automationIsPrimaryAction: Bool { uniques.hasUnique("Automation is a primary action") }
+    var canMoveImmediatelyOnceBought: Bool { uniques.hasUnique("Can move immediately once bought") }
     var requiredPopulation: Int { uniqueObjects.first { $0.pattern == "Requires at least [] population" }?.int(0) ?? 0 }
     /// "Consumes [2] [Uranium]" – per-turn resource use beyond `requiredResource`.
     var consumedResources: [(String, Int)] { uniqueObjects.filter { $0.pattern == "Consumes [] []" }.map { ($0.param(1), $0.int(0)) } }
-    var excessFoodToProduction: Bool { uniques.contains("Excess Food converted to Production when under construction") }
+    var excessFoodToProduction: Bool { uniques.hasUnique("Excess Food converted to Production when under construction") }
 }

@@ -169,7 +169,7 @@ extension GameState {
         var wonderCount = 0
         var modifiers: [(String, Float)] = []
         for city in cities(of: otherCiv) {
-            if case .building(let b)? = city.currentProduction, rs.buildings[b]?.uniques.contains("Triggers a Cultural Victory upon completion") == true { modifiers.append(("About to win", 15)) }
+            if case .building(let b)? = city.currentProduction, rs.buildings[b]?.uniques.hasUnique("Triggers a Cultural Victory upon completion") == true { modifiers.append(("About to win", 15)) }
             if case .unit(let u)? = city.currentProduction, rs.units[u]?.isSpaceshipPart == true { modifiers.append(("About to win", 15)) }   // UniqueType.AddInCapital
             wonderCount += city.buildings.filter { rs.buildings[$0]?.isWonder == true }.count
         }

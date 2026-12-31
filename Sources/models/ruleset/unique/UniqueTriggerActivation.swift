@@ -191,7 +191,9 @@ extension GameState {
     /// nothing - performUpgrade returns at once for a destroyed unit). Ours aimed them at no unit and counted them not fired.
     /// `conditionState`: the caller's state for the conditionals check (Unciv checks them before calling triggerUnique),
     /// when it is not the state of the city / unit the effects act on.
-    func triggerUniques(_ uniques: [Unique], civId: Int, cityId: Int?, unitId: Int? = nil, ghost: HeldUnit? = nil, notification: String? = nil, triggerText: String? = nil, sourceTech: String? = nil, sourcePolicy: String? = nil, tile: HexCoord? = nil, conditionState: UniqueContext? = nil) -> Bool {
+    /// `conditionsChecked`: the caller has judged every unique's conditionals already, before the first effect - Unciv's
+    /// triggerUnique never looks at them again.
+    func triggerUniques(_ uniques: [Unique], civId: Int, cityId: Int?, unitId: Int? = nil, ghost: HeldUnit? = nil, notification: String? = nil, triggerText: String? = nil, sourceTech: String? = nil, sourcePolicy: String? = nil, tile: HexCoord? = nil, conditionState: UniqueContext? = nil, conditionsChecked: Bool = false) -> Bool {
         guard let ci = civIndex(civId) else { return false }
         var fired = false
         /// Unciv getNotificationText: the caller's notification (ruins text, placeholders filled), else the effect text
@@ -246,14 +248,14 @@ extension GameState {
                 continue
             }
             // Unciv's callers check the conditionals against their own state before triggering; ours hand the lists over.
-            guard conditionalsHold(u, conditionState ?? ctx) else { continue }
+            guard conditionsChecked || conditionalsHold(u, conditionState ?? ctx) else { continue }
             // Unciv 5.0.10: "Every [mapUnitFilter] unit within [nonNegativeAmount] tiles" as the target - the effect for each such
             // unit in turn, as "This Unit" (the conditionals, judged once, judged again in the same state)
             if let target = u.params.first, Self.isUnitTriggerTargetRadiusForm(target), let asking = triggerUnit {
                 let derived = u.replacingFirstParam(with: "This Unit")
                 for t in unitsInRadiusForTrigger(asking, target) {
                     fired = triggerUniques([derived], civId: civId, cityId: cityId, unitId: t.id, notification: notification, triggerText: triggerText,
-                                           sourceTech: sourceTech, sourcePolicy: sourcePolicy, tile: t.coord, conditionState: conditionState ?? ctx) || fired
+                                           sourceTech: sourceTech, sourcePolicy: sourcePolicy, tile: t.coord, conditionState: conditionState ?? ctx, conditionsChecked: conditionsChecked) || fired
                 }
                 continue
             }

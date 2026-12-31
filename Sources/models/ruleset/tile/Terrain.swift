@@ -21,8 +21,8 @@ struct Terrain: Decodable, Identifiable {
     let weight: Int
 
     /// Unciv Terrain.isFreshwater / isCoast / isOcean / isIce — a ruleset that renames its water keeps working
-    var isFreshwater: Bool { uniques.contains("Fresh water") }
-    var isCoast: Bool { type == .water && !isFreshwater && (uniques.contains("Coastal Water") || name == "Coast") }
+    var isFreshwater: Bool { uniques.hasUnique("Fresh water") }
+    var isCoast: Bool { type == .water && !isFreshwater && (uniques.hasUnique("Coastal Water") || name == "Coast") }
     var isOcean: Bool { type == .water && !isFreshwater && !isCoast }
     var isIce: Bool { type == .terrainFeature && impassable && occursOn.contains("Ocean") }
 
@@ -46,13 +46,13 @@ struct Terrain: Decodable, Identifiable {
         occursOn = try c.decodeIfPresent([String].self, forKey: .occursOn) ?? []
         uniques = try c.decodeIfPresent([String].self, forKey: .uniques) ?? []
         let imp = try c.decodeIfPresent(Bool.self, forKey: .impassable) ?? false
-        impassable = imp || uniques.contains("Impassable")
+        impassable = imp || uniques.hasUnique("Impassable")
         uniqueObjects = uniques.map(Unique.init)
         turnsInto = try c.decodeIfPresent(String.self, forKey: .turnsInto)
         weight = try c.decodeIfPresent(Int.self, forKey: .weight) ?? 10
     }
     var isNaturalWonder: Bool { type == .naturalWonder }
-    var isRough: Bool { uniques.contains("Rough terrain") }
+    var isRough: Bool { uniques.hasUnique("Rough terrain") }
 }
 
 extension Terrain {

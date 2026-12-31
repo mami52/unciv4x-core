@@ -188,6 +188,29 @@ struct Unique: Hashable, CustomStringConvertible {
 
 extension Array where Element == String {
     var uniques: [Unique] { map { Unique($0) } }
+
+    /// The entries that are the parameterless unique `name`, written plainly or with modifiers after it
+    /// ("Stockpiled <hidden from users>"). `test` gets the modified one's text; a plain one always counts.
+    private func anyUnique(_ name: String, _ test: (String) -> Bool) -> Bool {
+        let length = name.utf8.count
+        for text in self {
+            let n = text.utf8.count
+            if n == length { if text == name { return true } }
+            else if n > length, text.hasPrefix(name), text.dropFirst(name.count).first(where: { $0 != " " }) == "<", test(text) { return true }
+        }
+        return false
+    }
+    /// Unciv `hasUnique(type)`: GameContext.EmptyState - a unique with a condition on the game does not hold, one whose
+    /// modifiers only say how to show or use it ("<hidden from users>") does. A "<for [n] turns>" one is a trigger.
+    func hasUnique(_ name: String) -> Bool {
+        anyUnique(name) { Unique($0).conditionals.allSatisfy { GameState.otherModifierPatterns.contains($0.pattern) && $0.pattern != "for [] turns" } }
+    }
+    /// Unciv `hasUnique(type, GameContext.IgnoreConditionals)`, and `hasTagUnique(tag)` without a context
+    func hasUniqueIgnoringConditionals(_ name: String) -> Bool { anyUnique(name) { _ in true } }
+    /// Unciv `hasUnique(type, context)`
+    func hasUnique(_ name: String, in state: GameState, _ ctx: GameState.UniqueContext) -> Bool {
+        anyUnique(name) { let u = Unique($0); return u.timedTurns == nil && state.conditionalsHold(u, ctx) }
+    }
 }
 
 extension Array where Element == Unique {

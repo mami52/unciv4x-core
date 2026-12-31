@@ -794,7 +794,7 @@ struct TopBar<Menu: View>: View {
         // Unciv WorldScreenTopBarResources: strategicResources = Strategic && !isCityWide
         let strategic: [(key: String, value: Int)] = s.rs.resourceOrder.compactMap { name in
             guard let def = s.rs.resources[name], def.resourceType == "Strategic", !def.isCityWide,
-                  !def.uniques.contains("Not shown on world screen") else { return nil }
+                  !def.uniques.hasUnique("Not shown on world screen", in: s, .init(civId: civ.id)) else { return nil }
             let amount = counts[name] ?? 0
             let canSee = def.revealedBy == nil || civ.techs.contains(def.revealedBy!)
             guard canSee || amount != 0 else { return nil }

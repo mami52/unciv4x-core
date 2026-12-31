@@ -435,8 +435,8 @@ struct CityScreen: View {
     private func buyPromptText(_ p: Production, stat: String, cost: Int, city: City) -> String {
         let s = controller.state
         var text = L("Currently you have [\(Int(reserve(stat, city: city)))] [\(stat)].") + "\n\n"
-        if case .unit(let n) = p, let def = s.rs.units[n], def.uniques.contains("Religious Unit"),
-           !def.uniques.contains("Takes your religion over the one in their birth city"),
+        if case .unit(let n) = p, let def = s.rs.units[n], def.uniques.hasUnique("Religious Unit"),
+           !def.uniques.hasUnique("Takes your religion over the one in their birth city"),
            s.majorityReligion(of: city) != s.player.religionName {
             // Unciv: fun Religion?.getName() = this?.getReligionDisplayName() ?: Constants.unknownCityName ("???"),
             // and the warning is one label, so one translation key.
@@ -1017,7 +1017,7 @@ extension TechScreen {
         }
         if s.settings.godMode && !civ.techs.contains(name) && name == previousSelectedTech { controller.godModeAddTech(name) }
         let civNow = controller.selectedCiv
-        if civNow.techs.contains(name) && !tech.uniques.contains("Can be continually researched") {
+        if civNow.techs.contains(name) && !tech.uniques.hasUnique("Can be continually researched") {
             buttonText = L("Pick a tech"); buttonEnabled = false; return
         }
         // Unciv `if (!GUI.isAllowedChangeState())`: worldScreen.canChangeState - our turn, and no spectator

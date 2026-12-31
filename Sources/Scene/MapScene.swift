@@ -535,7 +535,7 @@ final class MapScene: SKScene {
     /// && !isAncientRuinsEquivalent()`, WorldMapTileUpdater.kt:72-77) and a city centre's (updateTilesForSelectedSpy) apart
     static func improvementIconName(_ improvement: String, cityCenter: Bool, rs: Ruleset) -> String {
         let uniques = rs.improvements[improvement]?.uniques ?? []
-        if improvement == Names.barbarianCamp || uniques.contains("Marks a barbarian camp") || uniques.contains("Provides a random bonus when entered") { return "impicon-camp" }
+        if improvement == Names.barbarianCamp || uniques.hasUniqueIgnoringConditionals("Marks a barbarian camp") || uniques.hasUniqueIgnoringConditionals("Provides a random bonus when entered") { return "impicon-camp" }
         return cityCenter ? "impicon-center" : "impicon"
     }
     /// dimImprovement: 0.5 (TileLayerMisc.kt:216) - for a military unit every icon but a camp's or ruins', for a spy every one off a city centre

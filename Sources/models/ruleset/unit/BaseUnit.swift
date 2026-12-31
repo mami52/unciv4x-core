@@ -57,7 +57,7 @@ struct UnitDef: Decodable, Identifiable {
     }
 
     var isCivilian: Bool { strength == 0 }
-    var isReligious: Bool { uniques.contains("Religious Unit") }
+    var isReligious: Bool { uniques.hasUnique("Religious Unit") }
     var canFoundReligion: Bool { uniqueObjects.contains { $0.pattern == "May found a religion" } }
     var canEnhanceReligion: Bool { uniqueObjects.contains { $0.pattern == "May enhance a religion" } }
     /// "Can Spread Religion <for [2] movement> <[4] times> <after which this unit is consumed>"
@@ -66,17 +66,17 @@ struct UnitDef: Decodable, Identifiable {
     /// Unciv UniqueType.CanBePurchasedWithStat: "Can be purchased with [stat] [cityFilter]".
     func purchasableWith(_ stat: String) -> Bool { uniqueObjects.contains { $0.pattern == "Can be purchased with [] []" && $0.param(0) == stat } }
     var purchasableWithFaith: Bool { purchasableWith("Faith") }
-    var canAirSweep: Bool { Ruleset.shared.unitTypes[unitType]?.uniques.contains("Can perform Air Sweep") ?? false }
-    var cannotBeIntercepted: Bool { Ruleset.shared.unitTypes[unitType]?.uniques.contains("Cannot be intercepted") ?? false }
-    var isInvisible: Bool { Ruleset.shared.unitTypes[unitType]?.uniques.contains("Invisible to non-adjacent units") ?? false }
-    var passesImpassable: Bool { Ruleset.shared.unitTypes[unitType]?.uniques.contains("Can pass through impassable tiles") ?? false }
+    var canAirSweep: Bool { Ruleset.shared.unitTypes[unitType]?.uniques.hasUnique("Can perform Air Sweep") ?? false }
+    var cannotBeIntercepted: Bool { Ruleset.shared.unitTypes[unitType]?.uniques.hasUnique("Cannot be intercepted") ?? false }
+    var isInvisible: Bool { Ruleset.shared.unitTypes[unitType]?.uniques.hasUnique("Invisible to non-adjacent units") ?? false }
+    var passesImpassable: Bool { Ruleset.shared.unitTypes[unitType]?.uniques.hasUnique("Can pass through impassable tiles") ?? false }
     var movementType: String { Ruleset.shared.unitTypes[unitType]?.movementType ?? "Land" }
     var isWater: Bool { movementType == "Water" }
     var isAir: Bool { movementType == "Air" }
     var isLand: Bool { movementType == "Land" }
-    var isSpaceshipPart: Bool { uniques.contains("Spaceship part") }
-    var mustSetUp: Bool { uniques.contains("Must set up to ranged attack") }
-    var neverBarbarian: Bool { uniques.contains("Never appears as a Barbarian unit") }
+    var isSpaceshipPart: Bool { uniques.hasUnique("Spaceship part") }
+    var mustSetUp: Bool { uniques.hasUnique("Must set up to ranged attack") }
+    var neverBarbarian: Bool { uniques.hasUnique("Never appears as a Barbarian unit") }
     var isNuclear: Bool { uniqueObjects.contains { $0.pattern == "Nuclear weapon of Strength []" } }   // Unciv BaseUnit.isNuclearWeapon
     /// "Can instantly construct a [Academy] improvement <by consuming this unit>"
     var instantImprovement: String? { uniqueObjects.first { $0.pattern == "Can instantly construct a [] improvement" }?.param(0) }

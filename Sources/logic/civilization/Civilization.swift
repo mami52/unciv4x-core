@@ -200,7 +200,7 @@ extension GameState {
             addBuilding(cityIndex: ni, indicator)
             if let nx = cityIndex(n) { cities[nx].razing = false }
             if let o = oldCapitalId, let oi = cityIndex(o) {
-                let moving = cities[oi].buildings.filter { rs.buildings[$0].map { $0.uniques.contains("Moves to new capital when capital changes") || $0.uniques.contains("Moves to new capital") } ?? false }   // Unciv MovesToNewCapital
+                let moving = cities[oi].buildings.filter { rs.buildings[$0].map { $0.uniques.hasUnique("Moves to new capital when capital changes") || $0.uniques.hasUnique("Moves to new capital") } ?? false }   // Unciv MovesToNewCapital
                 for b in moving { if let ox = cityIndex(o) { removeBuilding(cityIndex: ox, b) } }
                 for b in moving { if let nx = cityIndex(n) { addBuilding(cityIndex: nx, b) } }
             }

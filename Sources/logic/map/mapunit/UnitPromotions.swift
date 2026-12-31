@@ -65,7 +65,7 @@ extension GameState {
             return !p.uniqueObjects.contains(where: { $0.pattern == "Only available" && !conditionalsHold($0, ctx) }) && !p.uniqueObjects.contains(where: { $0.pattern == "Unavailable" && conditionalsHold($0, ctx) })
         }
         // Unciv UnitPromotions.canBePromoted: "This Promotion is free" promotions can be taken without enough XP.
-        guard promotionsAvailable(unit) > 0 else { return candidates.filter { $0.uniques.contains("This Promotion is free") } }
+        guard promotionsAvailable(unit) > 0 else { return candidates.filter { $0.uniques.hasUnique("This Promotion is free") } }
         return candidates
     }
 
@@ -121,7 +121,7 @@ extension GameState {
     }
     /// Unciv PromotionTree.canBuyUpTo: enough XP for the path's non-free promotions (the adopted check is the caller's)
     func canBuyPromotionPath(_ info: (path: [String], ambiguous: Bool, distance: Int), for unit: Unit) -> Bool {
-        let nonFree = info.path.filter { !(rs.promotions[$0]?.uniques.contains("This Promotion is free") ?? false) }.count
+        let nonFree = info.path.filter { !(rs.promotions[$0]?.uniques.hasUnique("This Promotion is free") ?? false) }.count
         let available = promotionsAvailable(unit)
         return nonFree <= available && (available > 0 || nonFree == 0)
     }
@@ -172,7 +172,7 @@ extension GameState {
         guard let i = unitIndex(unitId), !units[i].promotions.contains(promotion), let def = rs.promotions[promotion] else { return }
         migratePromotionState(i)
         if !isFree {
-            if !def.uniques.contains("This Promotion is free") {
+            if !def.uniques.hasUnique("This Promotion is free") {
                 units[i].xp -= xpCostForPromotionNumber((units[i].numberOfPromotions ?? 0) + 1, civId: units[i].civId)
                 units[i].numberOfPromotions = (units[i].numberOfPromotions ?? 0) + 1
             }

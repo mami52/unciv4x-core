@@ -141,7 +141,7 @@ final class MapRegions {
     /// Unciv Tile.isAdjacentToCoast is a lazy: filled on a tile's first read (generateRegions reads every land tile's)
     /// and kept after a natural wonder turns its neighbours to Coast - see GameMap.isAdjacentToCoast
     private func isCoastal(_ t: Tile) -> Bool { map.isAdjacentToCoast(t.coord) }
-    private func hasFreshWaterTerrain(_ t: Tile) -> Bool { allTerrains(t).contains { $0.uniques.contains("Fresh water") } }
+    private func hasFreshWaterTerrain(_ t: Tile) -> Bool { allTerrains(t).contains { $0.uniques.hasUnique("Fresh water") } }
     /// Unciv Tile.isAdjacentTo(fresh water): an adjacent river counts, as does a neighbouring lake or oasis.
     private func adjacentToFreshWater(_ t: Tile) -> Bool { t.riverAdjacent || map.neighbors(of: t.coord).contains { map[$0].map(hasFreshWaterTerrain) ?? false } }
     /// MeasureSetup's DEBUG trace of a resource set (the patch's Tile.tileResource setter overlay prints the same line)
@@ -198,7 +198,7 @@ final class MapRegions {
             return allTerrains(t).contains { tr in
                 tr.name == f || tr.type.rawValue == f || f == "Terrain" || (f == "Impassable" && tr.impassable) || (f == "Open terrain" && !tr.isRough)
                     || (f == "Rough terrain" && tr.isRough) || (f == "Natural Wonder" && tr.type == .naturalWonder)
-                    || (f == "Terrain Feature" && tr.type == .terrainFeature) || tr.uniques.contains(f)
+                    || (f == "Terrain Feature" && tr.type == .terrainFeature) || tr.uniques.hasUniqueIgnoringConditionals(f)
             }
         }
     }
@@ -385,7 +385,7 @@ final class MapRegions {
         }
         for i in region.tiles {
             let t = map.tiles[i]
-            let ignoreBase = allTerrains(t).contains { $0.uniques.contains("Base Terrain on this tile is not counted for Region determination") }
+            let ignoreBase = allTerrains(t).contains { $0.uniques.hasUnique("Base Terrain on this tile is not counted for Region determination") }
             let names = ignoreBase ? t.features : t.terrainNames
             for n in names { count(n) }
             if isCoastal(t) { count("Coastal") }
@@ -583,7 +583,7 @@ final class MapRegions {
             let coastal = { (r: Region) -> Int in r.terrainCounts["Coastal"] ?? 0 }
             if let r = unpicked.filter({ startTile($0).map(isCoastal) ?? false }).max(by: { coastal($0) < coastal($1) }) { take(civ, r); continue }
             // Unciv MapRegions.assignRegions: a neighbour whose base terrain has "Fresh water" (lakes)
-            if let r = unpicked.filter({ startTile($0).map { t in map.neighbors(of: t.coord).contains { map[$0].flatMap { rs.terrains[$0.baseTerrain] }?.uniques.contains("Fresh water") == true } } ?? false }).max(by: { coastal($0) < coastal($1) }) { take(civ, r); continue }
+            if let r = unpicked.filter({ startTile($0).map { t in map.neighbors(of: t.coord).contains { map[$0].flatMap { rs.terrains[$0.baseTerrain] }?.uniques.hasUnique("Fresh water") == true } } ?? false }).max(by: { coastal($0) < coastal($1) }) { take(civ, r); continue }
             if let r = unpicked.filter({ startTile($0)?.riverAdjacent ?? false }).max(by: { coastal($0) < coastal($1) }) { take(civ, r); continue }
             if let r = unpicked.filter({ r in startTile(r).map { t in map.neighbors(of: t.coord).contains { map[$0]?.riverAdjacent ?? false } } ?? false }).max(by: { coastal($0) < coastal($1) }) { take(civ, r); continue }
             randomCivs.append(civ)
@@ -811,7 +811,7 @@ final class MapRegions {
         let early = tilesInRange(c, 1...2).reduce(0) { $0 + (potentialYield($1, "Food", unimproved: true) > 0 ? Int(potentialYield($1, "Production", unimproved: true)) : 0) }
         if inner == 0 || (inner < 2 && outer < 8) || (isMinorCiv && inner < 4) {
             let spots = neighborIndices(i).filter { let t = map.tiles[$0]; return t.isLand && t.features.isEmpty && !adjacentToFreshWater(t) && !t.isImpassable }
-            let hill = rs.terrainOrder.lazy.compactMap { self.rs.terrains[$0] }.first { $0.type == .terrainFeature && $0.stats.production >= 2 && !$0.uniques.contains("Rare feature") }?.name   // ruleset.terrains.values.firstOrNull (StartNormalizer.kt:73)
+            let hill = rs.terrainOrder.lazy.compactMap { self.rs.terrains[$0] }.first { $0.type == .terrainFeature && $0.stats.production >= 2 && !$0.uniques.hasUnique("Rare feature") }?.name   // ruleset.terrains.values.firstOrNull (StartNormalizer.kt:73)
             // Unciv StartNormalizer.kt:52 `GameContext(civInfo = startTile.getOwner(), tile = startTile)`.
             // During map generation the tile has no owner (`Tile.getOwner() = getCity()?.civ`, no city), so the
             // context gives the SAME hash as `GameContext(tile = startTile)` - measured on Unciv.jar.
@@ -843,7 +843,7 @@ final class MapRegions {
         placeStrategicBalanceResources(candidates: rng.shuffled(tilesInRange(c, 1...2)) + rng.shuffled(tilesAtDistance(c, 3)))
     }
     private func placeStrategicBalanceResources<S: Sequence>(candidates: S) where S.Element == Int {
-        for r in rs.resourcesInOrder.filter({ $0.uniques.contains("Guaranteed with Strategic Balance resource option") }) {
+        for r in rs.resourcesInOrder.filter({ $0.uniques.hasUnique("Guaranteed with Strategic Balance resource option") }) {
             if tryAddingResource(r, amount: 1, tiles: candidates, majorDeposit: true) == 0 {
                 let tiles = isWaterOnly(r) ? candidates.filter { map.tiles[$0].isWater && !map.tiles[$0].isImpassable } : candidates.filter { map.tiles[$0].isLand && !map.tiles[$0].isImpassable }
                 _ = placeResourcesInTiles(frequency: 999, tiles: tiles, options: [r], baseImpact: 0, randomImpact: 0, majorDeposit: true)
@@ -902,7 +902,7 @@ final class MapRegions {
         let foodPos = uncivPosition(i)
         var foodRng = mapGenTileRandom("StartNormalizer.placeFoodBonuses", x: foodPos.x, y: foodPos.y)
         var still = needed
-        let oasis = rs.terrainOrder.lazy.compactMap { self.rs.terrains[$0] }.first { t in t.type == .terrainFeature && t.uniques.contains("Rare feature") && t.stats.food >= 2 && t.stats.food + t.stats.production + t.stats.gold >= 3 && t.occursOn.contains { self.rs.terrains[$0]?.type == .land } }   // StartNormalizer.kt:251: Terrains.json order
+        let oasis = rs.terrainOrder.lazy.compactMap { self.rs.terrains[$0] }.first { t in t.type == .terrainFeature && t.uniques.hasUnique("Rare feature") && t.stats.food >= 2 && t.stats.food + t.stats.production + t.stats.gold >= 3 && t.occursOn.contains { self.rs.terrains[$0]?.type == .land } }   // StartNormalizer.kt:251: Terrains.json order
         var canPlaceOasis = oasis != nil
         var placedFirst = 0, placedSecond = 0
         let range = isMinorCiv ? 2 : 3
@@ -946,7 +946,7 @@ final class MapRegions {
     private func assignLuxuries() -> ([String], [String]) {
         let fallbackWeightings = !rs.resources.values.contains { r in r.resourceType == "Luxury" && r.uniqueObjects.contains { $0.pattern == "Generated with weight []" || $0.pattern == "Generated near City States with weight []" } }
         let maxRegionsWithLuxury = regions.count > 14 ? 3 : regions.count > 10 ? 2 : 1
-        let assignable = rs.resourcesInOrder.filter { r in r.resourceType == "Luxury" && !r.uniques.contains("Special placement during map generation") && !r.uniques.contains("Can only be created by Mercantile City-States") }
+        let assignable = rs.resourcesInOrder.filter { r in r.resourceType == "Luxury" && !r.uniques.hasUnique("Special placement during map generation") && !r.uniques.hasUnique("Can only be created by Mercantile City-States") }
         var amount: [String: Int] = [:]
         for r in rs.resources.values { amount[r.name] = 0 }
         // Unciv LuxuryResourcePlacementLogic.kt:29 `GameContext(gameInfo = regions[0].tileMap.gameInfo)`
@@ -992,7 +992,7 @@ final class MapRegions {
         placeLuxuriesAtMinorStarts(randomLuxuries: randomLuxuries, cityStateLuxuries: cityStateLuxuries)
         addRegionalLuxuries()
         addRandomLuxuries(randomLuxuries)
-        let specials = rs.resourcesInOrder.filter { $0.resourceType == "Luxury" && $0.uniques.contains("Special placement during map generation") }
+        let specials = rs.resourcesInOrder.filter { $0.resourceType == "Luxury" && $0.uniques.hasUnique("Special placement during map generation") }
         var placedSpecials: [String: Int] = [:]
         for s in specials { placedSpecials[s.name] = 0 }
         addExtraLuxuryToStarts(randomLuxuries: randomLuxuries, specials: specials, cityStateLuxuries: cityStateLuxuries, placedSpecials: &placedSpecials)

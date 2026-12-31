@@ -576,7 +576,7 @@ enum UncivSave {
         s.startingEra = (params["startingEra"] as? String) ?? "Ancient era"   // Unciv GameParameters.startingEra
         // Unciv GameInfo.isReligionEnabled is derived, not stored - so it survives a save either way. It has to
         // be settled after startingEra, which it reads.
-        s.religionEnabled = !(rs.era(named: s.startingEra)?.uniques.contains("Starting in this era disables religion") ?? false)
+        s.religionEnabled = !(rs.era(named: s.startingEra)?.uniques.hasUnique("Starting in this era disables religion") ?? false)
             && !rs.modOptionUniques.contains { $0.pattern == "Disable religion" }
         s.maxTurns = (params["maxTurns"] as? Int) ?? 500
         s.acceptedModCheckErrors = (params["acceptedModCheckErrors"] as? String) ?? ""

@@ -102,17 +102,17 @@ extension GameState {
     /// Unciv MapUnit.cache.hasUniqueToBuildImprovements: any "Can build [] improvements on tiles" (a Legion has it too)
     func hasUniqueToBuildImprovements(_ u: Unit) -> Bool { !u.def.improvementFilters.isEmpty }
     /// Unciv Tile.hasFalloutEquivalent
-    func hasFalloutEquivalent(_ t: Tile) -> Bool { t.features.contains { rs.terrains[$0]?.uniques.contains(nullifyYields) == true } }
+    func hasFalloutEquivalent(_ t: Tile) -> Bool { t.features.contains { rs.terrains[$0]?.uniques.hasUnique(nullifyYields) == true } }
     /// Unciv Tile.terrainHasUnique(FreshWater)
-    func terrainHasFreshWater(_ t: Tile) -> Bool { t.terrainNames.contains { rs.terrains[$0]?.uniques.contains("Fresh water") == true } }
+    func terrainHasFreshWater(_ t: Tile) -> Bool { t.terrainNames.contains { rs.terrains[$0]?.uniques.hasUnique("Fresh water") == true } }
     /// Unciv Tile.providesYield
     func tileProvidesYield(_ t: Tile) -> Bool {
-        guard t.ownerCivId != nil else { return false }
+        guard let owner = t.ownerCivId else { return false }
         if t.isCityCenter || t.workingCityId != nil { return true }
-        if let imp = t.improvement, !t.pillaged, rs.improvements[imp]?.uniques.contains("Tile provides yield without assigned population") == true { return true }
+        if let imp = t.improvement, !t.pillaged, rs.improvements[imp]?.uniques.hasUnique("Tile provides yield without assigned population", in: self, .init(civId: owner, tile: t)) == true { return true }
         // Unciv terrainHasUnique reads cachedTerrainData, built from allTerrains: the natural wonder counts
         // (Fountain of Youth carries this unique), not only the base terrain and the features.
-        return allTerrainsOf(t).contains { $0.uniques.contains("Tile provides yield without assigned population") }
+        return allTerrainsOf(t).contains { $0.uniques.hasUnique("Tile provides yield without assigned population") }
     }
     /// Unciv Tile.providesResources
     func tileProvidesResources(_ t: Tile, civId: Int) -> Bool {
@@ -237,7 +237,7 @@ extension GameState {
         else if name == "Railroad" { n.roads = true; n.railroad = true; n.roadPillaged = false }
         else if name == "Repair" { if n.pillaged { n.pillaged = false } else { n.roadPillaged = false } }
         else { n.pillaged = false; n.improvement = name }
-        if def.uniques.contains("Removes removable features when built") {
+        if def.uniques.hasUnique("Removes removable features when built") {
             // as setImprovement does it: removable (a "Remove X" exists) and not allowed under the improvement
             // (isAllowedOnFeature: the terrain filters of terrainsCanBeBuiltOn and "Does not need removal of []")
             n.features.removeAll { feature in
@@ -424,8 +424,8 @@ extension GameState {
               let t = map[unit.coord], !t.isCityCenter, t.pillaged || t.roadPillaged, let toRepair = improvementToRepair(t) else { return nil }
         guard unit.def.improvementFilters.contains(where: { unitFilterAllows($0, toRepair, t, civId: unit.civId) }) else { return nil }
         let enemyTerritory = t.ownerCivId.map { areAtWar(unit.civId, $0) } ?? false
-        let outsideBorders = t.ownerCivId != unit.civId && !(rs.improvements[toRepair]?.uniques.contains(canBuildOutsideBorders) ?? false)
-            && (!(rs.improvements[toRepair]?.uniques.contains(canBuildJustOutsideBorders) ?? false) || !map.neighbors(of: t.coord).contains { map[$0]?.ownerCivId == unit.civId })
+        let outsideBorders = t.ownerCivId != unit.civId && !(rs.improvements[toRepair]?.uniques.hasUnique(canBuildOutsideBorders, in: self, .init(civId: unit.civId, unit: unit, tile: t)) ?? false)
+            && (!(rs.improvements[toRepair]?.uniques.hasUnique(canBuildJustOutsideBorders, in: self, .init(civId: unit.civId, unit: unit, tile: t)) ?? false) || !map.neighbors(of: t.coord).contains { map[$0]?.ownerCivId == unit.civId })
         return (toRepair, unit.hasMovement && t.improvementInProgress != "Repair" && !enemyTerritory && !outsideBorders)
     }
     /// Unciv getRepairAction's action: `tile.queueImprovement(Constants.repair, turnsToBuild)` - appended after anything
@@ -524,7 +524,7 @@ extension GameState {
         if wa.tilesOfRoadsMap[c] != nil { return true }
         // Don't try to improve tiles we can't benefit from at all
         if !canSeeResource(t.resource, civId: wa.civId) && !map.tilesWithin(c, radius: rs.constants.cityWorkRange).contains(where: { city(at: $0)?.civId == wa.civId }) { return false }
-        if let imp = t.improvement, rs.improvements[imp]?.uniques.contains("Will not be replaced by automated units") == true, !(t.pillaged || t.roadPillaged) { return false }
+        if let imp = t.improvement, rs.improvements[imp]?.uniques.hasUnique("Will not be replaced by automated units") == true, !(t.pillaged || t.roadPillaged) { return false }
         return true
     }
     /// Unciv WorkerAutomation.getBasePriority, on the automation of `asCiv` (the tile owner, for the citadel placer)
@@ -542,7 +542,7 @@ extension GameState {
             if hasFalloutEquivalent(t) { priority = f(priority + 1) }
             if let lastName = t.features.last, let last = rs.terrains[lastName] {
                 if last.uniqueObjects.contains(where: { $0.pattern == cutDownPattern }) { priority = f(priority + f(0.5)) }
-                else if last.uniques.contains("Vegetation") { priority = f(priority - f(0.3)) }
+                else if last.uniques.hasUnique("Vegetation") { priority = f(priority - f(0.3)) }
             }   // Removing our forests is good for tempo, jungles not as much
             if terrainHasFreshWater(t) { priority = f(priority + 1) }
         }
@@ -592,7 +592,7 @@ extension GameState {
         if isMarkedForCreatesOneImprovement(c) { return nil }
         // You can keep working on half-built improvements, even if they're unique to another civ
         if let inProgress = t.improvementInProgress { return rs.improvements[inProgress] != nil ? inProgress : nil }
-        let stopRemovingVegetation = civ.isPlayer && !UserSettings.automatedWorkersRemoveVegetation && t.terrainNames.contains { rs.terrains[$0]?.uniques.contains("Vegetation") == true }
+        let stopRemovingVegetation = civ.isPlayer && !UserSettings.automatedWorkersRemoveVegetation && t.terrainNames.contains { rs.terrains[$0]?.uniques.hasUnique("Vegetation") == true }
         let buildable = Set(buildableImprovements(t, civId: civ.id).map { $0.name })   // Unciv tile.improvementFunctions.canBuildImprovement(it, gameContext)
         let potentialNames = rs.improvementOrder.filter { name in
             guard buildable.contains(name), !ignore.contains(name), let imp = rs.improvements[name] else { return false }
@@ -600,8 +600,8 @@ extension GameState {
             if name == t.improvement { return false }
             if let to = imp.uniqueTo, to != civ.nation { return false }
             // Unciv ImprovementBuildingProblem.OutsideBorders
-            if t.ownerCivId != civ.id && !imp.uniques.contains(canBuildOutsideBorders)
-                && (!imp.uniques.contains(canBuildJustOutsideBorders) || !map.neighbors(of: c).contains { map[$0]?.ownerCivId == civ.id }) { return false }
+            if t.ownerCivId != civ.id && !imp.uniques.hasUnique(canBuildOutsideBorders, in: self, .init(civId: unit.civId, unit: unit, tile: t))
+                && (!imp.uniques.hasUnique(canBuildJustOutsideBorders, in: self, .init(civId: unit.civId, unit: unit, tile: t)) || !map.neighbors(of: c).contains { map[$0]?.ownerCivId == civ.id }) { return false }
             return unitCanBuildImprovement(unit, name, t) && improvementResourcesAvailable(imp, civId: civ.id) && !(stopRemovingVegetation && name.hasPrefix("Remove "))
         }
         if potentialNames.isEmpty { return nil }
@@ -622,7 +622,7 @@ extension GameState {
         // Unciv Tile.lastTerrain: the last feature, else the natural wonder, else the base terrain
         let lastTerrain = t.features.last.flatMap { rs.terrains[$0] } ?? t.naturalWonder.flatMap { rs.terrains[$0] } ?? rs.terrains[t.baseTerrain]
         // Unciv 5.0.7: "Removing fallout restores the tile without replacing its improvement"
-        let removeNullifyYields: String? = lastTerrain.flatMap { $0.uniques.contains(nullifyYields) && potential.contains("Remove \($0.name)") ? "Remove \($0.name)" : nil }
+        let removeNullifyYields: String? = lastTerrain.flatMap { $0.uniques.hasUnique(nullifyYields) && potential.contains("Remove \($0.name)") ? "Remove \($0.name)" : nil }
         if t.improvement != nil && civ.isPlayer && !UserSettings.automatedWorkersReplaceImprovements && !autoPlayingFullAI { bestBuildable = removeNullifyYields; if GameState.evlogOn { hbr("S2.noReplace", civ.id) } }   // WorkerAutomation.kt:413-414
         func isRemovable(_ name: String) -> Bool { potential.contains("Remove \(name)") }
         let resource = t.resource.flatMap { rs.resources[$0] }
@@ -649,7 +649,7 @@ extension GameState {
         guard let best = bestBuildable else { return nil }
         // What we have is better, even if it's pillaged we should repair it
         if let cur = t.improvement, rs.improvements[cur] != nil, improvementRanking(t, at: c, unit, cur, ignore: ignoreNext, hypothetical: hypothetical) > improvementRanking(t, at: c, unit, best, ignore: ignoreNext, hypothetical: hypothetical) { return nil }
-        if let lt = lastTerrain, isRemovable(lt.name), rankStatsValue(lt.stats, civId: unit.civId) < 0 || lt.uniques.contains(nullifyYields) { return "Remove \(lt.name)" }
+        if let lt = lastTerrain, isRemovable(lt.name), rankStatsValue(lt.stats, civId: unit.civId) < 0 || lt.uniques.hasUnique(nullifyYields) { return "Remove \(lt.name)" }
         return best
     }
     /// Unciv WorkerAutomation.isResourceImprovementAllowedOnFeature
@@ -677,7 +677,7 @@ extension GameState {
         // Unciv 4.22.18 (5f2698df0): `tile.getNeighbors()` of the TileView - the neighbours the civ has explored
         let explored = civ(unit.civId)?.explored ?? []
         if t.ownerCivId != unit.civId {
-            if !def.uniques.contains(canBuildOutsideBorders) || !map.neighbors(of: c).contains(where: { n in explored.contains(n) && map[n]?.ownerCivId == unit.civId && (owningCity(n).map { c.distance(to: $0.coord) <= rs.constants.cityWorkRange } ?? false) }) { return 0 }
+            if !def.uniques.hasUnique(canBuildOutsideBorders) || !map.neighbors(of: c).contains(where: { n in explored.contains(n) && map[n]?.ownerCivId == unit.civId && (owningCity(n).map { c.distance(to: $0.coord) <= rs.constants.cityWorkRange } ?? false) }) { return 0 }
         }
         var stats = statDiffForImprovement(t, name, civId: unit.civId, currentTileStats: currentTileStats)
         // For Moai-like improvements, add the yields of future self-adjacencies

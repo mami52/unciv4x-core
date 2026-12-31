@@ -66,7 +66,7 @@ final class CityScreenModel {
         var counts: [String: Int] = [:]
         for (r, n) in generated { counts[r, default: 0] += n }
         for (r, n) in city.resourceStockpiles { counts[r, default: 0] += n }
-        return counts.filter { s.rs.resources[$0.key]?.isCityWide == true && !(s.rs.resources[$0.key]?.uniques.contains { $0.hasPrefix("Not shown on world screen") } ?? false) }
+        return counts.filter { s.rs.resources[$0.key]?.isCityWide == true && !(s.rs.resources[$0.key]?.uniques.hasUnique("Not shown on world screen", in: s, .init(civId: city.civId, city: city)) ?? false) }
             .sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
     }()
     struct GreatPersonRow { let name: String; let perTurn: Double; let now: Double; let needed: Double }

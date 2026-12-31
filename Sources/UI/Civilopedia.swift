@@ -594,7 +594,7 @@ struct CivilopediaScreen: View {
     private func constructionSub(tech: String?, uniques: [String], isGreatPerson: Bool = false) -> (sort: Int, label: String) {
         if let e = eraNumber(ofTech: tech) { return (e, rs.eras[e].name) }
         let us = uniques.map(Unique.init)
-        if uniques.contains("Religious Unit") { return (1001, "Religious") }
+        if uniques.hasUnique("Religious Unit") { return (1001, "Religious") }
         if us.first(where: { $0.pattern == "Only available" })?.conditionals.contains(where: { $0.pattern == "when religion is enabled" }) == true { return (1001, "Religious") }
         if isGreatPerson { return (1000, "Great People") }
         if us.contains(where: { $0.pattern == "Unavailable" || $0.pattern == "Only available" || $0.pattern == "Indicates the capital city" }) { return Self.otherSub }

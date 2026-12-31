@@ -31,7 +31,7 @@ enum WesnothImporter {
         // `TileMap(width, height, ruleset, false)`: columns -width/2 ... (width-1)/2, rows -height/2 ... (height-1)/2, every
         // tile on the first land terrain that generates naturally (MapLandmassGenerator.getInitializationTerrain); the
         // mapParameters say rectangular, MapSize(width, height). Laid into our grid as every Unciv map is (UncivSave.frame).
-        let land = rs.terrainOrder.compactMap { rs.terrains[$0] }.first { $0.type == .land && !$0.uniques.contains("Doesn't generate naturally") }?.name ?? "Grassland"
+        let land = rs.terrainOrder.compactMap { rs.terrains[$0] }.first { $0.type == .land && !$0.uniques.hasUnique("Doesn't generate naturally") }?.name ?? "Grassland"
         var map = GameMap(uncivPositions: HexMath.rectangularPositions(width: width, height: height, worldWrap: false), wrapX: false, baseTerrain: land)
         map.uncivSize = UncivMapSize(width: width, height: height, shape: "Rectangular")
         let frame = UncivSave.Frame.forExport(width: map.width, height: map.height)

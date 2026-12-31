@@ -349,7 +349,7 @@ struct MapEditorView: View {
     /// Unciv TileMap(radius = MapSize.Tiny.radius, ruleset, worldWrap = false), mapParameters.mapSize = MapSize.Tiny.
     static func blankTinyMap() -> GameMap {
         let rs = Ruleset.shared
-        let land = rs.terrainOrder.compactMap { rs.terrains[$0] }.first { $0.type == .land && !$0.uniques.contains("Doesn't generate naturally") }?.name ?? "Grassland"
+        let land = rs.terrainOrder.compactMap { rs.terrains[$0] }.first { $0.type == .land && !$0.uniques.hasUnique("Doesn't generate naturally") }?.name ?? "Grassland"
         let radius = MapSizePreset.Tiny.radius
         var m = GameMap(uncivPositions: HexMath.hexCoordsInDistance(origin: (0, 0), distance: radius, worldWrap: false), wrapX: false, baseTerrain: land)
         m.uncivSize = UncivMapSize(preset: .Tiny, shape: "Hexagonal")   // Unciv MapParameters.shape defaults to hexagonal
@@ -1619,9 +1619,9 @@ struct MapEditorView: View {
     /// MapEditorEditImprovementsTab.group(): roads 2, "Great Improvement" 3, unique to a civ 4, "Unpillagable" 5, else 0
     static func improvementGroup(_ i: ImprovementDef) -> Int {
         if i.name == "Road" || i.name == "Railroad" { return 2 }
-        if i.uniques.contains("Great Improvement") { return 3 }
+        if i.uniques.hasUnique("Great Improvement") { return 3 }
         if i.uniqueTo != nil { return 4 }
-        if i.uniques.contains("Unpillagable") { return 5 }
+        if i.uniques.hasUnique("Unpillagable") { return 5 }
         return 0
     }
 
@@ -2300,7 +2300,7 @@ struct MapEditorView: View {
             t.pillaged = false; t.improvement = improvement.name
             // "relevant when the improvement was created instantly - such as Great Improvement"
             GameState.setImprovementQueue(&t, controller.state.improvementQueue(t).filter { !(rs.improvements[$0.improvement]?.isRoad ?? false) })
-            if improvement.uniques.contains("Removes removable features when built") {
+            if improvement.uniques.hasUnique("Removes removable features when built") {
                 // Remove terrainFeatures that a Worker can remove and that aren't explicitly allowed under the improvement
                 t.features = t.features.filter { f in
                     guard let feature = rs.terrains[f] else { return true }

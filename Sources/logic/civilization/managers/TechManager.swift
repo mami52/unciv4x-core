@@ -89,7 +89,7 @@ extension GameState {
         var order: [String: Int] = [:]
         for (i, n) in rs.techOrder.enumerated() { order[n] = i }
         return rs.techs.values.filter { t in
-            (!civ.techs.contains(t.name) || t.uniques.contains("Can be continually researched")) && t.prerequisites.allSatisfy { civ.techs.contains($0) }
+            (!civ.techs.contains(t.name) || t.uniques.hasUnique("Can be continually researched")) && t.prerequisites.allSatisfy { civ.techs.contains($0) }
                 // Unciv TechManager.canBeResearched: not isUnresearchable
                 && !t.uniqueObjects.contains { $0.pattern == "Only available" && !conditionalsHold($0, UniqueContext(civId: civ.id)) }
                 && !t.uniqueObjects.contains { $0.pattern == "Unavailable" && conditionalsHold($0, UniqueContext(civId: civ.id)) }
@@ -162,7 +162,7 @@ extension GameState {
         while !check.isEmpty {
             let t = check.removeFirst()
             if isUnresearchable(civ, t) { return [] }
-            if !t.uniques.contains("Can be continually researched") && (civ.techs.contains(t.name) || names.contains(t.name)) { continue }
+            if !t.uniques.hasUnique("Can be continually researched") && (civ.techs.contains(t.name) || names.contains(t.name)) { continue }
             for p in t.prerequisites { if let pd = rs.techs[p] { check.append(pd) } }   // HashSet order (TechDef.init)
             prerequisites.append(t); names.insert(t.name)
         }
@@ -242,7 +242,7 @@ extension GameState {
         if !isNewTech { researchedTechnologyRepeats[civId, default: [:]][tech, default: 0] += 1 }   // researchedTechnologies.withItem(newTech)
         if GameState.evlogOn { ev(civId, "TECH", EvLog.name(tech)) }   // EVLOG: Unciv techsResearched.add
         if ProcEnv["TECHCHOICE_CIV"] == civs[i].nation { print("TECHADDE t=\(turn) \(tech) gold=\(civs[i].gold) " + Thread.callStackSymbols.dropFirst(1).prefix(6).map { String($0.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).first ?? "") }.joined(separator: " < ")) }
-        if !def.uniques.contains("Can be continually researched") {
+        if !def.uniques.hasUnique("Can be continually researched") {
             if civs[i].currentTech == tech { civs[i].currentTech = civs[i].techQueue.isEmpty ? nil : civs[i].techQueue.removeFirst() }
             civs[i].techQueue.removeAll { $0 == tech }
         } else { civs[i].futureTechs += 1 }
@@ -289,7 +289,7 @@ extension GameState {
     }
 
     func chooseResearch(civId: Int, tech: String) {
-        guard let i = civIndex(civId), !civs[i].techs.contains(tech) || rs.techs[tech]?.uniques.contains("Can be continually researched") == true else { return }
+        guard let i = civIndex(civId), !civs[i].techs.contains(tech) || rs.techs[tech]?.uniques.hasUnique("Can be continually researched") == true else { return }
         if researchableTechs(for: civs[i]).contains(where: { $0.name == tech }) {
             civs[i].currentTech = tech
             civs[i].techQueue.removeAll { $0 == tech }

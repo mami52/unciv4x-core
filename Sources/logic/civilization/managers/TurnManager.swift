@@ -389,7 +389,7 @@ extension GameState {
         tryAddFreeBuildings(civId)             // Unciv TurnManager.startTurn → CivConstructions.startTurn → tryAddFreeBuildings
         // Unciv CivConstructions.addFreeBuildings: "Automatically built in all cities where it is buildable" (mods only)
         let autoBuildings = rs.buildingOrder.compactMap { rs.buildings[$0] }.filter {   // ruleset.buildings.values: Buildings.json order
-            $0.uniques.contains("Automatically built in all cities where it is buildable") }
+            $0.uniques.hasUnique("Automatically built in all cities where it is buildable") }
         if !autoBuildings.isEmpty {
             for c in cities(of: civId) {
                 let buildable = Set(buildableBuildings(for: c).map { $0.name })
@@ -440,11 +440,7 @@ extension GameState {
         startTurnFlags(civId: civId)           // Unciv TurnManager.startTurnFlags (+ handleDiplomaticVictoryFlags)
         updateRevolts(civId)                   // Unciv TurnManager.updateRevolts, right after the flags
         // Unciv TurnManager.startTurn: `civInfo.forEachTriggeredUnique(TriggerUponTurnStart, ignoreCities = true)`
-        do {
-            let isTurnStart: (Unique) -> Bool = { $0.pattern == "upon turn start" }
-            let civPool = civTriggerPool(civId, includeCities: false).filter { $0.conditionals.contains(where: isTurnStart) }
-            if !civPool.isEmpty { _ = triggerUniques(civPool.map { $0.withoutConditionals(where: isTurnStart) }, civId: civId, cityId: nil, unitId: nil, triggerText: nil) }
-        }
+        triggerCivTurnUniques(civId, trigger: "upon turn start")
         // Unciv `for (city in civInfo.cities) CityTurnManager(city).startTurn()` - each city finishes its
         // construction, picks the next one AND reassigns its citizens before the NEXT city starts. We ran two
         // passes over the cities instead, all the constructions and then all the reassignments, so a later

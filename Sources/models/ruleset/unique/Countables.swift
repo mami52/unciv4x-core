@@ -98,8 +98,9 @@ extension GameState {
             let p = probe.param(0)
             if GameState.statNames.contains(p) {
                 if let city = ctx.city, p == "Food" || p == "Production" { return Int(statValue(currentCityStats(city.id).total, p) ?? 0) }
-                if p == "Happiness" { return happiness(of: civ.id) }
-                return Int(cities(of: civ.id).reduce(0.0) { $0 + (statValue(currentCityStats($1.id).total, p) ?? 0) })
+                // Unciv: `civ.stats.getStatMapForNextTurn().values.map { it[stat] }.sum().toInt()` - the civ's whole income:
+                // the cities, upkeep, trade, and the civ-wide uniques (a friendly city-state's Culture)
+                return Int(statMapForNextTurn(civ.id).reduce(Float(0)) { $0 + Float(statValue($1.1, p) ?? 0) })
             }
             // Unciv: the city's generated resources, else the civ's supply (per turn - never the stockpile)
             if rs.resources[p] != nil { return ctx.city.map { resourcesGeneratedByCity($0)[p] ?? 0 } ?? ((rs.resources[p]?.isStockpiled == true ? civResourceSupply(civ.id) : resourceCounts(civ.id))[p] ?? 0) }

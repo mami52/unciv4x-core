@@ -811,7 +811,7 @@ final class Ruleset {
         return (try? JSONDecoder().decode([TutorialDef].self, from: data)) ?? []
     }()
     /// Unciv CivilopediaCategories.Tutorial: the encyclopedia hides the ones flagged for it.
-    static var civilopediaTutorials: [TutorialDef] { tutorials.filter { !$0.uniques.contains("Will not be displayed in Civilopedia") } }
+    static var civilopediaTutorials: [TutorialDef] { tutorials.filter { !$0.uniques.hasUnique("Will not be displayed in Civilopedia") } }
 
     func eraIndex(_ name: String) -> Int { eras.firstIndex { $0.name == name } ?? 0 }
     /// Terrain elevation and sight-blocking flags parsed once from the terrain uniques.
@@ -820,7 +820,7 @@ final class Ruleset {
         for t in terrains.values { for u in t.uniqueObjects where u.pattern == "Has an elevation of [] for visibility calculations" { out[t.name] = u.int(0) } }
         return out
     }()
-    lazy var terrainBlocksSight: Set<String> = Set(terrains.values.filter { $0.uniques.contains("Blocks line-of-sight from tiles at same elevation") }.map { $0.name })
+    lazy var terrainBlocksSight: Set<String> = Set(terrains.values.filter { $0.uniques.hasUnique("Blocks line-of-sight from tiles at same elevation") }.map { $0.name })
     /// Unciv BaseUnit.setRuleset: each unit's rulesetUniqueObjects - its own uniques, the global unitUniques, its type's.
     lazy var unitRulesetUniques: [String: [Unique]] = {
         var out: [String: [Unique]] = [:]

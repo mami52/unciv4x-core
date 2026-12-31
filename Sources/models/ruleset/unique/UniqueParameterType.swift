@@ -80,7 +80,7 @@ extension GameState {
     /// matches no civ) is occupied there, and ours read it as the owner's own here - long t_194 Genoa.
     private func isNonOccupied(_ city: City) -> Bool {
         if city.isPuppet || city.originalOwner == city.civId { return true }
-        return city.buildings.contains { rs.buildings[$0]?.uniques.contains("Removes extra unhappiness from annexed cities") == true }
+        return city.buildings.contains { rs.buildings[$0]?.uniques.hasUnique("Removes extra unhappiness from annexed cities") == true }
     }
 
     /// Unciv City.isGarrisoned
@@ -185,11 +185,11 @@ extension GameState {
                 if c.nation == f { return true }
                 if let n = c.nationDef, hasTagUnique(n.uniqueObjects, f, nil) { return true }
             }
-            if def.uniques.contains(f) { return true }
+            if def.uniques.hasUniqueIgnoringConditionals(f) { return true }
             // Unciv BaseUnit.getUniques folds in the unit type's own uniques, so a tag that sits on the type
             // matches the unit: "Aircraft" is on Fighter/Bomber/Atomic Bomber, never on a unit, and the
             // carriers in the shipped ruleset ask for exactly that.
-            if rs.unitTypes[def.unitType]?.uniques.contains(f) == true { return true }
+            if rs.unitTypes[def.unitType]?.uniques.hasUniqueIgnoringConditionals(f) == true { return true }
             // Unciv BaseUnit.matchesSingleFilter falls through to the unit's required technology, which matches
             // its own name, its era, and the "pre-[era]" / "post-[era]" forms.
             if let tech = def.requiredTech, techMatchesFilter(tech, f) { return true }

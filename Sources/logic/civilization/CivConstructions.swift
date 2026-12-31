@@ -144,7 +144,7 @@ extension GameState {
         for u in b.uniqueObjects where ["[] from [] tiles []", "[] from [] tiles", "[] per [] population []", "[] per [] population"].contains(u.pattern) {
             if let st = u.stats, st[stat] > 0 { return true }
         }
-        return stat == "Happiness" && b.uniques.contains("Removes extra unhappiness from annexed cities")
+        return stat == "Happiness" && b.uniques.hasUnique("Removes extra unhappiness from annexed cities")
     }
 
     /// Unciv CivConstructions.addFreeSpecificBuildings: the standing FreeSpecificBuildings uniques, grouped by building.
@@ -181,7 +181,7 @@ extension GameState {
     /// city's own buildings, re-applied to every city every turn; then the buildings that are "automatically built
     /// in all cities where it is buildable".
     private func addFreeBuildings(_ civId: Int) {
-        let autoGranted = rs.buildingOrder.compactMap { rs.buildings[$0] }.filter { $0.uniques.contains("Automatically built in all cities where it is buildable") }
+        let autoGranted = rs.buildingOrder.compactMap { rs.buildings[$0] }.filter { $0.uniques.hasUnique("Automatically built in all cities where it is buildable") }
         let fromCiv = civUniques(civId).filter { $0.pattern == "Gain a free [] []" }
         for c in cities(of: civId) {
             guard let ci = cityIndex(c.id), cities[ci].civId == civId else { continue }

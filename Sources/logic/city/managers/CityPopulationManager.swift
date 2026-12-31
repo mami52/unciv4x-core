@@ -237,7 +237,7 @@ extension GameState {
     func chooseCityFocus(_ city: City) -> String {
         if city.population <= 3 { return "NoFocus" }
         switch city.currentProduction {
-        case .building(let b)?: if rs.buildings[b]?.isWonder == true || rs.buildings[b]?.uniques.contains("Spaceship part") == true { return "ProductionFocus" }
+        case .building(let b)?: if rs.buildings[b]?.isWonder == true || rs.buildings[b]?.uniques.hasUnique("Spaceship part") == true { return "ProductionFocus" }
         case .unit(let u)?: if rs.units[u]?.isSpaceshipPart == true { return "ProductionFocus" }
         default: break
         }
@@ -299,7 +299,7 @@ extension GameState {
         let convertsFood: Bool = {
             switch city.currentProduction {
             case .unit(let n)?: return rs.units[n]?.excessFoodToProduction == true
-            case .building(let b)?: return rs.buildings[b]?.uniques.contains("Excess Food converted to Production when under construction") == true
+            case .building(let b)?: return rs.buildings[b]?.uniques.hasUnique("Excess Food converted to Production when under construction") == true
             default: return false
             }
         }()

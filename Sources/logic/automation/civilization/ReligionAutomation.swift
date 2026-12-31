@@ -110,7 +110,7 @@ extension GameState {
         guard let civ = civ(civId), let religion = civ.religionName else { return }   // religionState < Religion
         let missionaries = rs.unitOrder.compactMap { rs.units[$0] }.filter { $0.canSpreadReligion }.map { equivalentUnit(civId, $0) }
         guard let missionary = cheapestFaithUnit(civId, missionaries) else { return }
-        let takesCivReligion = missionary.uniques.contains("Takes your religion over the one in their birth city")
+        let takesCivReligion = missionary.uniques.hasUnique("Takes your religion over the one in their birth city")
         let valid = cities(of: civId).filter { city in
             !units(at: city.coord).contains { $0.isCivilian } && (takesCivReligion || majorityReligion(of: city) == religion)
                 && Double(faithCost(missionary, for: civId, in: city)) <= civ.faithStored && faithPurchasableUnits(for: city).contains { $0.name == missionary.name }
@@ -130,9 +130,9 @@ extension GameState {
     }
     private func buyInquisitorNear(_ civId: Int, _ near: City) {
         guard let civ = civ(civId), let religion = civ.religionName else { return }   // religionState < Religion
-        let inquisitors = rs.unitOrder.compactMap { rs.units[$0] }.filter { $0.uniques.contains("Can remove other religions from cities") || $0.preventsSpreadingReligion }.map { equivalentUnit(civId, $0) }
+        let inquisitors = rs.unitOrder.compactMap { rs.units[$0] }.filter { $0.uniques.hasUnique("Can remove other religions from cities") || $0.preventsSpreadingReligion }.map { equivalentUnit(civId, $0) }
         guard let inquisitor = cheapestFaithUnit(civId, inquisitors) else { return }
-        let takesCivReligion = inquisitor.uniques.contains("Takes your religion over the one in their birth city")
+        let takesCivReligion = inquisitor.uniques.hasUnique("Takes your religion over the one in their birth city")
         let valid = cities(of: civId).filter { city in
             (takesCivReligion || majorityReligion(of: city) == religion) && Double(faithCost(inquisitor, for: civId, in: city)) <= civ.faithStored && faithPurchasableUnits(for: city).contains { $0.name == inquisitor.name }
         }

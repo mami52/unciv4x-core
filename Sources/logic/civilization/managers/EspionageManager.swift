@@ -8,7 +8,7 @@ extension GameState {
 
     /// First era whose definition says "Every major Civilization gains a spy once a civilization enters this era" (Renaissance in Civ V).
     static var spyEraStart: String {
-        Ruleset.shared.eras.first { $0.uniques.contains("Every major Civilization gains a spy once a civilization enters this era") }?.name ?? "Age of Sails"
+        Ruleset.shared.eras.first { $0.uniques.hasUnique("Every major Civilization gains a spy once a civilization enters this era") }?.name ?? "Age of Sails"
     }
 
     /// Unciv UniqueTriggerActivation.OneTimeGlobalSpiesWhenEnteringEra: when a major civ enters an era carrying the unique,

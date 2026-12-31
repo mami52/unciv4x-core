@@ -818,7 +818,7 @@ final class GameController: ObservableObject {
     init(state: GameState) {
         self.state = state
         // Debug: `--debug-un` puts the United Nations into the player's capital and starts the vote next turn (UI test for the vote screens).
-        if CommandLine.arguments.contains("--debug-un"), let un = state.rs.buildings.values.first(where: { $0.uniques.contains("Triggers voting for the Diplomatic Victory") }), let cap = state.capital(of: state.playerId), let ci = state.cityIndex(cap.id) {
+        if CommandLine.arguments.contains("--debug-un"), let un = state.rs.buildings.values.first(where: { $0.uniques.hasUniqueIgnoringConditionals("Triggers voting for the Diplomatic Victory") }), let cap = state.capital(of: state.playerId), let ci = state.cityIndex(cap.id) {
             if !state.cities[ci].buildings.contains(un.name) { state.cities[ci].buildings.append(un.name) }
             for i in state.civs.indices where state.civs[i].isAlive && !state.civs[i].isBarbarian { state.civs[i].civFlags["TurnsTillNextDiplomaticVote"] = 1 }
         }

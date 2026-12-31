@@ -290,7 +290,7 @@ struct UnitPanel: View {
                                 // Unciv getPromotions(sorted = true): ruleset order once there are several; "Not shown on world screen" skipped
                                 ForEach(Self.stripPromotions(s, unit), id: \.self) { p in ArtIcon(name: p, folder: "PromotionIcons", fallback: "star", size: 13) }
                                 // Unciv statusMap.values: HashMap order
-                                ForEach(javaHashMapOrder(Array(unit.statuses.keys)).filter { s.rs.promotions[$0]?.uniques.contains("Not shown on world screen") != true }.map { ($0, unit.statuses[$0] ?? 0) }, id: \.0) { name, left in ZStack(alignment: .bottomTrailing) { ArtIcon(name: name, folder: "PromotionIcons", fallback: "star", size: 13); InlineIcons.text("\(left)⏳", size: 6).font(Theme.font(.xs, weight: .bold)).padding(1).background(Circle().fill(Color.black.opacity(0.8))) } }
+                                ForEach(javaHashMapOrder(Array(unit.statuses.keys)).filter { s.rs.promotions[$0]?.uniques.hasUniqueIgnoringConditionals("Not shown on world screen") != true }.map { ($0, unit.statuses[$0] ?? 0) }, id: \.0) { name, left in ZStack(alignment: .bottomTrailing) { ArtIcon(name: name, folder: "PromotionIcons", fallback: "star", size: 13); InlineIcons.text("\(left)⏳", size: 6).font(Theme.font(.xs, weight: .bold)).padding(1).background(Circle().fill(Color.black.opacity(0.8))) } }
                             }
                         }.buttonStyle(.uncivPlain)
                     }
@@ -308,7 +308,7 @@ struct UnitPanel: View {
     }
     static func stripPromotions(_ s: GameState, _ unit: Unit) -> [String] {
         let names = unit.promotions.count > 1 ? s.rs.promotionOrder.map(\.name).filter { unit.promotions.contains($0) } : unit.promotions
-        return names.filter { s.rs.promotions[$0].map { !$0.uniques.contains("Not shown on world screen") } ?? false }
+        return names.filter { s.rs.promotions[$0].map { !$0.uniques.hasUnique("Not shown on world screen") } ?? false }
     }
 
     // MARK: Unciv's action list
@@ -385,18 +385,18 @@ struct UnitPanel: View {
             out.append(UnitAction(id: "hurryresearch", title: "\(L("Hurry Research")) (☠)", icon: "sparkles", enabled: gpActions.contains(.hurryTech)) { controller?.greatPersonAction(.hurryTech) })
         }
         if s.unitHasUnique(unit, GameState.hurryPolicyUnique) { out.append(UnitAction(id: "hurrypolicy", title: "\(L("Hurry Policy")) (☠)", icon: "sparkles", enabled: gpActions.contains(.hurryPolicy)) { controller?.greatPersonAction(.hurryPolicy) }) }
-        if unit.def.uniques.contains("Can speed up the construction of a wonder") {
+        if s.unitHasUnique(unit, "Can speed up the construction of a wonder") {
             // canHurryWonder: a city centre building a wonder that can be hurried
-            let canHurryWonder = centerHere && currentBuilding?.isWonder == true && currentBuilding?.uniques.contains("Cannot be hurried") != true
+            let canHurryWonder = centerHere && currentBuilding?.isWonder == true && currentBuilding?.uniques.hasUnique("Cannot be hurried") != true
             // Unciv UnitActionType.HurryWonder's own title "{Hurry Wonder} (☠)" - getHurryWonderActions passes none
             out.append(UnitAction(id: "hurrywonder", title: L("{Hurry Wonder} (☠)"), icon: "sparkles", enabled: hasMove && canHurryWonder) { controller?.greatPersonAction(.hurryProduction) })
         }
-        if unit.def.uniques.contains("Can speed up construction of a building") {
+        if s.unitHasUnique(unit, "Can speed up construction of a building") {
             if !centerHere { out.append(UnitAction(id: "hurrybuilding", title: L("{Hurry Construction} (☠)"), icon: "sparkles", enabled: false) {}) }
             else if let c = cityHere {
                 let points = s.hurryProductionPoints(for: c)
                 if points > 0 {
-                    let canHurry = currentBuilding != nil && currentBuilding?.uniques.contains("Cannot be hurried") != true
+                    let canHurry = currentBuilding != nil && currentBuilding?.uniques.hasUnique("Cannot be hurried") != true
                     out.append(UnitAction(id: "hurrybuilding", title: L("Hurry Construction (+[\(points)]⚙)"), icon: "sparkles", enabled: hasMove && canHurry) { controller?.greatPersonAction(.hurryProduction) })
                 }
             }
@@ -475,7 +475,7 @@ struct UnitPanel: View {
         // Unciv MapUnit.isAutomated() is its own `automated` flag: set by Automate and by Connect road
         // (OverlayButtonData.connectRoadToTargetTile: `action = ConnectRoad; automated = true`), never by Explore.
         let automated = unit.isAutomated
-        if !automated, unit.def.isWorker || unit.def.uniques.contains("May create improvements on water resources") || !unit.def.improvementFilters.isEmpty {
+        if !automated, unit.def.isWorker || s.unitHasUnique(unit, "May create improvements on water resources") || !unit.def.improvementFilters.isEmpty {
             out.append(UnitAction(id: "automate", title: L("Automate"), icon: "gearshape.2.fill", page: unit.def.automationIsPrimaryAction || !unit.def.improvementFilters.isEmpty ? 0 : 1, enabled: unit.hasMovement) { controller?.automateSelected() })   // Unciv: `hasUniqueToBuildImprovements || AutomationPrimaryAction ? 0 : 1`
         } else if !automated {
             // Unciv UnitActions.addAutomateActions: any unit not already automated, usable while it has movement

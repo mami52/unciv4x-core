@@ -370,7 +370,7 @@ final class GameState: Codable {
             civs[i].scienceStored = 0
         }
         // Saves from before cityStateResource: Mercantile city-states get their unique luxury
-        let mercantileResources = Ruleset.shared.resources.values.filter { $0.uniques.contains("Can only be created by Mercantile City-States") }.map { $0.name }.sorted()
+        let mercantileResources = Ruleset.shared.resources.values.filter { $0.uniques.hasUnique("Can only be created by Mercantile City-States") }.map { $0.name }.sorted()
         for i in civs.indices where civs[i].isCityState && civs[i].cityStateResource == nil && !mercantileResources.isEmpty {
             if let t = civs[i].cityStateType, let type = Ruleset.shared.cityStateTypes[t], (type.friendBonusUniques + type.allyBonusUniques).contains("Provides a unique luxury") {
                 civs[i].cityStateResource = mercantileResources[abs(civs[i].id) % mercantileResources.count]

@@ -72,7 +72,12 @@ extension GameState {
     func triggerCivTurnUniques(_ civId: Int, trigger: String) {
         let isTrigger: (Unique) -> Bool = { $0.pattern == trigger }
         let civPool = civTriggerPool(civId, includeCities: false).filter { $0.conditionals.contains(where: isTrigger) }
-        if !civPool.isEmpty { _ = triggerUniques(civPool.map { $0.withoutConditionals(where: isTrigger) }, civId: civId, cityId: nil, unitId: nil, triggerText: nil) }
+        // forEachTriggeredUnique lists the uniques whose conditionals hold BEFORE the first one acts: what an earlier one
+        // changes ("Gain a free [World Congress]") does not let a later one ("<if [World Congress] is constructed by
+        // anybody>") in on the same turn. Each is multiplied as it acts.
+        let ctx = UniqueContext(civId: civId)
+        let due = civPool.map { $0.withoutConditionals(where: isTrigger) }.filter { $0.timedTurns != nil || conditionalsHold($0, ctx) }
+        for u in due { _ = triggerUniques(multiplied([u], ctx), civId: civId, cityId: nil, unitId: nil, triggerText: nil, conditionsChecked: true) }
     }
     /// Unciv TurnManager.endTurn → UnitTurnManager.endTurn for the barbarian civ (never defeated): fortification and healing, then citadel and terrain damage
     private func barbarianUnitsEndTurn(_ barbId: Int) {
@@ -164,7 +169,7 @@ extension GameState {
     /// The overload that carries on the same stream, since Unciv's placeBarbarianEncampment hands its generator
     /// on with `createNewCamp(tile, rng)`.
     func createNewCamp(at c: HexCoord, rng g: inout SeededRandom) {
-        let candidates = rs.improvementOrder.filter { $0 == Names.barbarianCamp || rs.improvements[$0]?.uniques.contains("Marks a barbarian camp") == true }
+        let candidates = rs.improvementOrder.filter { $0 == Names.barbarianCamp || rs.improvements[$0]?.uniques.hasUniqueIgnoringConditionals("Marks a barbarian camp") == true }
         map[c]?.improvement = g.pick(candidates) ?? Names.barbarianCamp
         encampments.append(Encampment(position: c))
     }

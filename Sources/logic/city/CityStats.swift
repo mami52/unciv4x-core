@@ -197,7 +197,7 @@ final class CityStats {
     /// Unciv hasExtraAnnexUnhappiness
     func hasExtraAnnexUnhappiness() -> Bool {
         if city.originalOwner == city.civId || city.isPuppet { return false }
-        return !city.buildings.contains { state.rs.buildings[$0]?.uniques.contains("Removes extra unhappiness from annexed cities") == true }
+        return !city.buildings.contains { state.rs.buildings[$0]?.uniques.hasUnique("Removes extra unhappiness from annexed cities") == true }
     }
 
     /// Unciv getStatsOfSpecialist
@@ -731,7 +731,7 @@ final class CityStats {
         guard food > 0, let p = currentConstruction else { return false }
         switch p {
         case .unit(let n): return state.rs.units[n]?.excessFoodToProduction == true
-        case .building(let b): return state.rs.buildings[b]?.uniques.contains("Excess Food converted to Production when under construction") == true
+        case .building(let b): return state.rs.buildings[b]?.uniques.hasUnique("Excess Food converted to Production when under construction") == true
         }
     }
 

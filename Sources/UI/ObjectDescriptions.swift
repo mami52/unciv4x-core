@@ -426,7 +426,7 @@ enum ObjectDescriptions {
         let cost = rs.cost(of: b)
         if cost > 0 {
             var parts = ["\(cost)⚙️"]
-            if !b.isAnyWonder && !b.uniques.contains("Cannot be purchased") { parts.append("\(civilopediaGoldCost(cost: cost, hurryCostModifier: b.hurryCostModifier))💰") }
+            if !b.isAnyWonder && !b.uniques.hasUnique("Cannot be purchased") { parts.append("\(civilopediaGoldCost(cost: cost, hurryCostModifier: b.hurryCostModifier))💰") }
             out.append(fl(L("Cost") + ": " + parts.joined(separator: "/")))
         }
         if let t = b.requiredTech { out.append(fl(L("Required tech: [\(t)]"), link: "Technology/\(t)")) }
@@ -497,7 +497,7 @@ enum ObjectDescriptions {
         if !stats.isEmpty { out.append(fl(stats.joined(separator: ", "))) }
         if u.cost > 0 {
             var parts = ["\(u.cost)⚙️"]
-            if !u.uniques.contains("Cannot be purchased") && !u.uniques.contains("Unbuildable") { parts.append("\(civilopediaGoldCost(cost: u.cost, hurryCostModifier: u.hurryCostModifier))💰") }
+            if !u.uniques.hasUnique("Cannot be purchased") && !u.uniques.hasUnique("Unbuildable") { parts.append("\(civilopediaGoldCost(cost: u.cost, hurryCostModifier: u.hurryCostModifier))💰") }
             out.append(fl(L("Cost") + ": " + parts.joined(separator: "/")))
         }
         if u.interceptRange > 0 { out.append(fl(L("Air Intercept Range: [\(u.interceptRange)]"))) }
@@ -620,7 +620,7 @@ enum ObjectDescriptions {
         // Unciv: ruins list their possible rewards, less those isHiddenFromCivilopedia hides - in a game through
         // RuinReward.isUnavailableBySettings (the difficulty in excludedDifficulties, the settings' conditionals) - each
         // (starred) followed by its civilopediaText
-        if i.uniques.contains("Provides a random bonus when entered") && !rs.ruins.isEmpty {
+        if i.uniques.hasUniqueIgnoringConditionals("Provides a random bonus when entered") && !rs.ruins.isEmpty {
             out.append(blank)
             out.append(fl(L("The possible rewards are:")))
             for reward in rs.ruins {
@@ -875,7 +875,7 @@ enum ObjectDescriptions {
             bonus("When Friends:", def.friendBonusUniques)
             bonus("When Allies:", def.allyBonusUniques)
             if showResources {
-                let mercantile = rs.resourcesInOrder.filter { $0.uniques.contains("Can only be created by Mercantile City-States") }
+                let mercantile = rs.resourcesInOrder.filter { $0.uniques.hasUnique("Can only be created by Mercantile City-States") }
                 if !mercantile.isEmpty { out.append(blank); out.append(fl(L("The unique luxury is one of:"))); out += mercantile.map { fl(L($0.name), link: "Resource/\($0.name)", indent: 1) } }
             }
             out.append(blank)   // separator
@@ -966,7 +966,7 @@ enum ObjectDescriptions {
             if t.overrideStats { out.append(fl(L("Overrides yields from underlying terrain"))) }
         }
         // Unciv: every terrain that the generator may place says where it occurs, not only features and wonders.
-        if !t.occursOn.isEmpty, !t.uniques.contains("Doesn't generate naturally") {
+        if !t.occursOn.isEmpty, !t.uniques.hasUnique("Doesn't generate naturally") {
             out.append(blank)
             // Unciv: "Occurs on [terrain]" for one, "Occurs on:" and a line each for several
             if t.occursOn.count == 1 { out.append(fl(L("Occurs on [\(t.occursOn[0])]"), link: "Terrain/\(t.occursOn[0])")) }

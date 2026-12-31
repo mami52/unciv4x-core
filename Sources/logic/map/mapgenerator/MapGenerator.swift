@@ -77,15 +77,15 @@ struct TerrainOccursRange {
     let tempFrom: Double, tempTo: Double, humidFrom: Double, humidTo: Double
     let isConstrained: Bool
     var name: String { terrain.name }
-    var occursInChains: Bool { terrain.uniques.contains("Occurs in chains at high elevations") }
-    var occursInGroups: Bool { terrain.uniques.contains("Occurs in groups around high elevations") }
-    var hasVegetation: Bool { terrain.uniques.contains("Vegetation") }
+    var occursInChains: Bool { terrain.uniques.hasUnique("Occurs in chains at high elevations") }
+    var occursInGroups: Bool { terrain.uniques.hasUnique("Occurs in groups around high elevations") }
+    var hasVegetation: Bool { terrain.uniques.hasUnique("Vegetation") }
     var isRough: Bool { terrain.isRough }
     var isFreshwater: Bool { terrain.isFreshwater }
     /// Unciv Terrain.isCoast: salt water with "Coastal Water" - or named "Coast" (a mod's Coast without the unique, RekMOD's)
     var isCoast: Bool { terrain.isCoast }
     var isOcean: Bool { terrain.isOcean }
-    var rareFeature: Bool { terrain.uniques.contains("Rare feature") }
+    var rareFeature: Bool { terrain.uniques.hasUnique("Rare feature") }
 
     init(_ terrain: Terrain, unique: Unique) {
         self.terrain = terrain
@@ -116,7 +116,7 @@ struct MapGenerator {
     init(seed: UInt64, ruleset: Ruleset) {
         rng = SeededRandom(seed: seed); rs = ruleset; buildTerrainConditions()
         // Unciv MapLandmassGenerator.getInitializationTerrain: the first naturally generating terrain of each type
-        let natural = rs.terrainOrder.compactMap { rs.terrains[$0] }.filter { !$0.uniques.contains("Doesn't generate naturally") }
+        let natural = rs.terrainOrder.compactMap { rs.terrains[$0] }.filter { !$0.uniques.hasUnique("Doesn't generate naturally") }
         landTerrainName = natural.first { $0.type == .land }?.name ?? "Grassland"
         waterTerrainName = natural.first { $0.type == .water }?.name ?? landTerrainName
     }
@@ -163,7 +163,7 @@ struct MapGenerator {
     private mutating func buildTerrainConditions() {
         var out: [TerrainOccursRange] = []
         // Unciv MapGenerator.terrainConditions: ruleset terrain order, then sortedBy isConstrained
-        for t in rs.terrainOrder.compactMap({ rs.terrains[$0] }) where !t.uniques.contains("Doesn't generate naturally") && t.type != .naturalWonder {
+        for t in rs.terrainOrder.compactMap({ rs.terrains[$0] }) where !t.uniques.hasUnique("Doesn't generate naturally") && t.type != .naturalWonder {
             let conds = t.uniqueObjects.filter { $0.pattern == "Occurs at temperature between [] and [] and humidity between [] and []" }
             if conds.isEmpty { out.append(TerrainOccursRange(t)) } else { out += conds.map { TerrainOccursRange(t, unique: $0) } }
         }
@@ -697,7 +697,7 @@ struct MapGenerator {
         guard let base = rs.terrains[baseName] else { return false }
         switch r.terrain.type {
         case .water: return base.type == .water && base.isFreshwater == r.isFreshwater && base.isCoast == r.isCoast
-        case .land: return base.type == .land && base.uniques.contains("Occurs in chains at high elevations") == r.occursInChains
+        case .land: return base.type == .land && base.uniques.hasUnique("Occurs in chains at high elevations") == r.occursInChains
         default:
             // Unciv Tile.lastTerrain: the last feature, else the base terrain object (no natural wonder exists yet)
             let last = t.features.last.flatMap { rs.terrains[$0] != nil ? $0 : nil } ?? baseName
@@ -742,14 +742,14 @@ struct MapGenerator {
     }
 
     // MARK: - MapElevationGenerator
-    private func isMountainTerrain(_ t: Tile) -> Bool { t.terrainNames.contains { rs.terrains[$0]?.uniques.contains("Occurs in chains at high elevations") == true } }
-    private func isHillTerrain(_ t: Tile) -> Bool { t.terrainNames.contains { rs.terrains[$0]?.uniques.contains("Occurs in groups around high elevations") == true } }
+    private func isMountainTerrain(_ t: Tile) -> Bool { t.terrainNames.contains { rs.terrains[$0]?.uniques.hasUnique("Occurs in chains at high elevations") == true } }
+    private func isHillTerrain(_ t: Tile) -> Bool { t.terrainNames.contains { rs.terrains[$0]?.uniques.hasUnique("Occurs in groups around high elevations") == true } }
     private mutating func applyTerrain(_ map: inout GameMap, _ i: Int, _ terrains: [TerrainOccursRange], flats: [TerrainOccursRange]) {
         let t = map.tiles[i]
         let matching = terrains.filter { matchesTempAndTerrain($0, t, i) }
         guard let desired = rng.pick(matching.isEmpty ? terrains : matching) else { return }
         // dropElevatedFeatures
-        if let idx = map.tiles[i].features.firstIndex(where: { f in rs.terrains[f].map { $0.uniques.contains("Occurs in chains at high elevations") || $0.uniques.contains("Occurs in groups around high elevations") } ?? false }) { map.tiles[i].features.remove(at: idx) }
+        if let idx = map.tiles[i].features.firstIndex(where: { f in rs.terrains[f].map { $0.uniques.hasUnique("Occurs in chains at high elevations") || $0.uniques.hasUnique("Occurs in groups around high elevations") } ?? false }) { map.tiles[i].features.remove(at: idx) }
         if desired.terrain.type == .land { map.tiles[i].baseTerrain = desired.name }
         else {
             var bases = flats.filter { desired.terrain.occursOn.contains($0.name) && $0.matchesHumidity(temp: temp[i], humidity: humid[i]) }
@@ -903,7 +903,7 @@ struct MapGenerator {
         for i in uncivOrder where map.tiles[i].features.isEmpty {
             if rng.double() <= rareFeaturesRichness {
                 let t = map.tiles[i]
-                let hillFeature = t.features.first { rs.terrains[$0]?.uniques.contains("Occurs in groups around high elevations") == true }
+                let hillFeature = t.features.first { rs.terrains[$0]?.uniques.hasUnique("Occurs in groups around high elevations") == true }
                 let possible = try rare.filter { try matchesTempAndTerrain($0, t, i) && (hillFeature == nil || $0.terrain.occursOn.contains(hillFeature!)) && fitsTerrainUniques($0.terrain, i, map) }
                 if let pick = rng.pick(possible) { map.tiles[i].features.append(pick.name) }
             }
@@ -1137,7 +1137,7 @@ struct MapGenerator {
     private func isAdjacentTo(_ map: GameMap, _ i: Int, _ filter: String) -> Bool {
         let t = map.tiles[i]
         if filter == "River" { return (0..<6).contains { d in map.hasRiver(between: t.coord, t.coord.neighbor(d)) } }
-        if filter == "Fresh water" { return isAdjacentTo(map, i, "River") || nbr[i].contains { map.tiles[$0].terrainNames.contains { rs.terrains[$0]?.uniques.contains("Fresh water") == true } } }
+        if filter == "Fresh water" { return isAdjacentTo(map, i, "River") || nbr[i].contains { map.tiles[$0].terrainNames.contains { rs.terrains[$0]?.uniques.hasUnique("Fresh water") == true } } }
         return nbr[i].contains { map.tiles[$0].terrainNames.contains(filter) || (filter == "Water" && map.tiles[$0].isWater) || (filter == "Land" && map.tiles[$0].isLand) }
     }
     private func convertTerrains(_ map: inout GameMap) { convertTerrains(&map, indices: uncivOrder) }
@@ -1327,9 +1327,9 @@ struct MapGenerator {
                 let convertTo = u.params[0]
                 if map.tiles[j].baseTerrain == convertTo || map.tiles[j].features.contains(convertTo) { continue }
                 guard let terrain = rs.terrains[convertTo] else { continue }
-                if terrain.uniques.contains("Fresh water") && map.isAdjacentToCoast(map.tiles[j].coord) { continue }   // Unciv tile.isAdjacentToCoast() (a lazy)
+                if terrain.uniques.hasUnique("Fresh water") && map.isAdjacentToCoast(map.tiles[j].coord) { continue }   // Unciv tile.isAdjacentToCoast() (a lazy)
                 if terrain.type == .terrainFeature && !terrain.occursOn.contains(map.tiles[j].baseTerrain) { continue }
-                if terrain.uniques.contains("Coastal Water") { removeLakesNextToFutureCoast(&map, j, coast: terrain) }
+                if terrain.uniques.hasUnique("Coastal Water") { removeLakesNextToFutureCoast(&map, j, coast: terrain) }
                 if terrain.type == .land || terrain.type == .water { clearTile(&map, j); map.tiles[j].baseTerrain = terrain.name }
                 if terrain.type == .terrainFeature { clearTile(&map, j, except: map.tiles[j].features); map.tiles[j].features.append(convertTo) }
             }
@@ -1338,7 +1338,7 @@ struct MapGenerator {
     private func removeLakesNextToFutureCoast(_ map: inout GameMap, _ i: Int, coast: Terrain) {
         var future: Set<Int> = [i]; var check = [i]; var idx = 0
         while idx < check.count {
-            for j in nbr[check[idx]] where rs.terrains[map.tiles[j].baseTerrain]?.uniques.contains("Fresh water") == true { if future.insert(j).inserted { check.append(j) } }
+            for j in nbr[check[idx]] where rs.terrains[map.tiles[j].baseTerrain]?.uniques.hasUnique("Fresh water") == true { if future.insert(j).inserted { check.append(j) } }
             idx += 1
         }
         for lake in future.subtracting([i]) { clearTile(&map, lake); map.tiles[lake].baseTerrain = coast.name }
@@ -1357,7 +1357,7 @@ struct MapGenerator {
     mutating func spreadAncientRuins(_ map: inout GameMap) {
         if nbr.count != map.tiles.count { prepare(map) }
         // Unciv MapGenerator.spreadAncientRuins: a random ruins-equivalent improvement on each spread-out location
-        let equivalents = rs.improvementOrder.filter { $0 == Names.ancientRuins || rs.improvements[$0]?.uniques.contains("Provides a random bonus when entered") == true }.compactMap { rs.improvements[$0] }
+        let equivalents = rs.improvementOrder.filter { $0 == Names.ancientRuins || rs.improvements[$0]?.uniques.hasUniqueIgnoringConditionals("Provides a random bonus when entered") == true }.compactMap { rs.improvements[$0] }
         guard !equivalents.isEmpty else { return }
         // Unciv isPlaceable: `tile.improvementFunctions.canImprovementBeBuiltHere(improvement, gameContext = GameContext.IgnoreConditionals)`.
         // Our port of it is a GameState extension, so a throwaway state holds the map while the tiles are judged (it

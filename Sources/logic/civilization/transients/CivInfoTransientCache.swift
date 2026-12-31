@@ -86,7 +86,7 @@ extension GameState {
         let walk = uncivTileWalk(city)
         // getResourcesFromTiles, with getTileResourceAmount
         var fromTiles = ResourceSupplyList()
-        let extraLuxury = city.buildings.contains { rs.buildings[$0]?.uniques.contains("Provides 1 extra copy of each improved luxury resource near this City") == true }
+        let extraLuxury = city.buildings.contains { rs.buildings[$0]?.uniques.hasUnique("Provides 1 extra copy of each improved luxury resource near this City") == true }
         for c in walk {
             guard let t = map[c], let res = t.resource, let r = rs.resources[res], tileProvidesResources(t, civ: civ) else { continue }
             var amount = r.resourceType == "Strategic" ? t.resourceAmount : 1
@@ -447,7 +447,7 @@ extension GameState {
         }
         let roadIsResearched = researched("Road"), railroadIsResearched = researched("Railroad")
         let forestRoads = forestsAreRoads(civId)
-        func containsHarbor(_ c: City) -> Bool { c.buildings.contains { rs.buildings[$0]?.uniques.contains("Connects trade routes over water") == true } }
+        func containsHarbor(_ c: City) -> Bool { c.buildings.contains { rs.buildings[$0]?.uniques.hasUnique("Connects trade routes over water") == true } }
         func wasPreviouslyReached(_ id: Int, _ t: CapitalConnectionMedium, _ overriding: CapitalConnectionMedium?) -> Bool {
             let m = reached[id] ?? []
             return m.contains(t) || (overriding.map { m.contains($0) } ?? false)
@@ -569,7 +569,7 @@ extension GameState {
         let radius = visibilityRange(of: u, civSight: civSight)
         // Unciv MapUnit.getViewableTiles requires CanSeeOverObstacles; being an air unit is not enough - in the shipped
         // ruleset only the Fighter type and the Stealth Bomber have it, so bombers do not see past hills and forests.
-        let overObstacles = u.def.uniques.contains("Can see over obstacles") || (rs.unitTypes[u.def.unitType]?.uniques.contains("Can see over obstacles") ?? false)
+        let overObstacles = unitHasUnique(u, "Can see over obstacles")
         return overObstacles ? Set(map.tilesWithin(u.coord, radius: radius)) : viewableTiles(from: u.coord, radius: radius, viewerBonus: 0)
     }
 

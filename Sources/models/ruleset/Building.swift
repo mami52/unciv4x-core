@@ -89,7 +89,7 @@ struct BuildingDef: Decodable, Identifiable {
         let known = order.filter { counter[$0] != nil && seen.insert($0).inserted }
         return (known + counter.keys.filter { !known.contains($0) }.sorted()).map { ($0, counter[$0]!) }
     }
-    var cannotBeHurried: Bool { uniques.contains("Cannot be hurried") }
+    var cannotBeHurried: Bool { uniques.hasUnique("Cannot be hurried") }
 }
 
 // MARK: - Unciv Building: matchesFilter / isStatRelated / requiredTechs

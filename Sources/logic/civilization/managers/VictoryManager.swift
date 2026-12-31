@@ -13,7 +13,7 @@ extension GameState {
     /// Unciv getUNBuildingAndOwnerNames: the building with "Triggers voting for the Diplomatic Victory" and its living owner.
     func unBuildingAndOwner() -> (building: String, owner: Int)? {
         for civ in votingCivs() {
-            for c in cities(of: civ.id) { if let b = c.buildings.first(where: { rs.buildings[$0]?.uniques.contains("Triggers voting for the Diplomatic Victory") == true }) { return (b, civ.id) } }
+            for c in cities(of: civ.id) { if let b = c.buildings.first(where: { rs.buildings[$0]?.uniques.hasUniqueIgnoringConditionals("Triggers voting for the Diplomatic Victory") == true }) { return (b, civ.id) } }
         }
         return nil
     }

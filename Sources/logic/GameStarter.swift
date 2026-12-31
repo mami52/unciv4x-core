@@ -89,7 +89,7 @@ extension GameState {
         }()
         // Unciv GameStarter.chooseCivilizations: city-states without "Will not be chosen for new games", shuffled, then
         // `.sortedByDescending { it.name in civNamesWithStartingLocations }  // please those with location first`
-        let csShuffled = MeasureSetup.seqShuffled("GameStarter:344", rs.cityStateNations.filter { !$0.uniques.contains("Will not be chosen for new games") }, &rng)
+        let csShuffled = MeasureSetup.seqShuffled("GameStarter:344", rs.cityStateNations.filter { !$0.uniques.hasUnique("Will not be chosen for new games") }, &rng)
         let csNations: [NationDef] = Array((csShuffled.filter { civNamesWithStartingLocations.contains($0.name) } + csShuffled.filter { !civNamesWithStartingLocations.contains($0.name) }).prefix(csCount))
         var gen = MapGenerator(seed: s.seed)
         gen.mapType = s.mapType
@@ -134,7 +134,7 @@ extension GameState {
         if rs.modOptionUniques.contains(where: { $0.pattern == "Can only start games from the starting era" }) { s.startingEra = rs.eras.first?.name ?? s.startingEra }
         let startEra = rs.era(named: s.startingEra) ?? rs.ancientEra
         let startEraIdx = rs.eraIndex(startEra.name)
-        if startEra.uniques.contains("Starting in this era disables religion") { s.religionEnabled = false }
+        if startEra.uniques.hasUnique("Starting in this era disables religion") { s.religionEnabled = false }
         let state = GameState(settings: s, map: map, rng: gameRng)
         state.settings = s
         // Unciv GameStarter "Remove units" then TileMap.setTransients: a map file's units never make it into the game.
@@ -284,7 +284,7 @@ extension GameState {
                 guard rs.techs[name] != nil, let c = state.civ(civId), !c.techs.contains(name) else { return }
                 state.addTechnology(civId: civId, tech: name, showNotification: false)
             }
-            for t in techOrder where rs.techs[t]?.uniques.contains("Starting tech") == true { addTechSilently(t) }
+            for t in techOrder where rs.techs[t]?.uniques.hasUnique("Starting tech") == true { addTechSilently(t) }
             if !isHuman { for t in diff.aiFreeTechs { addTechSilently(t) } }
             // generic start with technology unique
             for u in state.civ(civId)?.nationDef?.uniqueObjects ?? [] where u.pattern == "Starts with []" { addTechSilently(u.param(0)) }
@@ -555,13 +555,13 @@ extension GameState {
             // a Sequence shuffled (GameStarter.kt:260), the preset pool an Iterable shuffled (:267) - drawn even when
             // empty - and a random seat takes `removeLast()` of each; reversed here, so removeFirst below takes the same
             let pool = s.enableRandomNationsPool ? rs.nationOrder.filter { s.randomNationsPool.contains($0) && rs.nations[$0] != nil }
-                : rs.majorNations.filter { !$0.uniques.contains("Will not be chosen for new games") }.map { $0.name }
+                : rs.majorNations.filter { !$0.uniques.hasUnique("Will not be chosen for new games") }.map { $0.name }
             available = MeasureSetup.seqShuffled("GameStarter:260", pool.filter { !chosenNames.contains($0) }, &rng)
             preset = MeasureSetup.shuffled("GameStarter:267", available.filter { civNamesWithStartingLocations.contains($0) }, &rng)
             available.removeAll { civNamesWithStartingLocations.contains($0) }
             available.reverse(); preset.reverse()
         } else {
-        available = rng.shuffled(rs.majorNations.filter { !$0.uniques.contains("Will not be chosen for new games") }.map { $0.name })
+        available = rng.shuffled(rs.majorNations.filter { !$0.uniques.hasUnique("Will not be chosen for new games") }.map { $0.name })
         available.removeAll { chosenNames.contains($0) }
         // Unciv chooseCivilizations: with a pool enabled the pool *is* the list. If it runs dry, the remaining
         // random players are simply dropped - falling back to every nation lets civs in that were excluded.
@@ -683,7 +683,7 @@ fileprivate func uncivCivStartingLocations(_ allCivs: [StartCiv], map: GameMap, 
             guard let terrain = rs.terrains[name] else { continue }
             var terrainStats = terrain.stats   // getSingleTerrainStats: the terrain, then its Stats uniques (empty context)
             for u in terrain.uniqueObjects where u.pattern == "[]" && u.conditionals.isEmpty { if let extra = u.stats { terrainStats += extra } }
-            if terrain.uniques.contains("Nullifies all other stats this tile provides") { st = terrainStats; break }
+            if terrain.uniques.hasUnique("Nullifies all other stats this tile provides") { st = terrainStats; break }
             if terrain.overrideStats { st = terrainStats } else { st += terrainStats }
         }
         if let r = t.resource.flatMap({ rs.resources[$0] }) { st += r.stats }   // `add(tile.tileResource!!)`, seen or not

@@ -22,7 +22,7 @@ extension Tile {
         // a terrain type name, or a unique the tile's terrains carry
         return ([baseTerrain] + features + [naturalWonder].compactMap { $0 }).contains { name in
             guard let t = rs.terrains[name] else { return false }
-            return t.type.rawValue == filter || t.uniques.contains(filter)
+            return t.type.rawValue == filter || t.uniques.hasUniqueIgnoringConditionals(filter)
         }
     }
 

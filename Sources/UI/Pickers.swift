@@ -63,7 +63,7 @@ struct TechTreeView: View {
         let eraNumber: (String) -> Int = { name in s.rs.eras.firstIndex { $0.name == name } ?? 0 }
         let civEra = eraNumber(civ.eraName)
         let isResearched: (String) -> Bool = { civ.techs.contains($0) }
-        let isContinual: (TechDef) -> Bool = { $0.uniques.contains("Can be continually researched") }
+        let isContinual: (TechDef) -> Bool = { $0.uniques.hasUnique("Can be continually researched") }
         return ScrollViewReader { proxy in
         ScrollView([.horizontal, .vertical], showsIndicators: true) {
             ZStack(alignment: .topLeading) {
@@ -554,7 +554,7 @@ struct ImprovementPickerSheet: View {
                 if let removeTech = removal.techRequired, !civ.techs.contains(removeTech), let era = s.rs.techs[removeTech]?.era {
                     if s.rs.eraIndex(era) <= maxEra { removalReport?.append("Research [\(removeTech)] first") } else { removalReport = nil }
                 }
-                if removalReport != nil && tile.ownerCivId != civ.id && !removal.uniques.contains("Can be built outside your borders") { removalReport?.append("Have this tile inside your empire") }
+                if removalReport != nil && tile.ownerCivId != civ.id && !removal.uniques.hasUnique("Can be built outside your borders", in: s, .init(civId: civ.id, unit: unit, tile: tile)) { removalReport?.append("Have this tile inside your empire") }
                 for line in removalReport ?? [] { propose(line) }
                 propose("Remove [\(feature)] first")
             }
@@ -562,9 +562,9 @@ struct ImprovementPickerSheet: View {
                 guard let era = s.rs.techs[tech]?.era, s.rs.eraIndex(era) <= maxEra else { continue }
                 propose("Research [\(tech)] first")
             }
-            if tile.ownerCivId != civ.id && !imp.uniques.contains("Can be built outside your borders") {
-                if imp.uniques.contains("Can be built just outside your borders") && !adjacentToBorders { propose("Have this tile close to your borders") }
-                else if !imp.uniques.contains("Can be built just outside your borders") { propose("Have this tile inside your empire") }
+            if tile.ownerCivId != civ.id && !imp.uniques.hasUnique("Can be built outside your borders", in: s, .init(civId: civ.id, unit: unit, tile: tile)) {
+                if imp.uniques.hasUnique("Can be built just outside your borders", in: s, .init(civId: civ.id, unit: unit, tile: tile)) && !adjacentToBorders { propose("Have this tile close to your borders") }
+                else if !imp.uniques.hasUnique("Can be built just outside your borders", in: s, .init(civId: civ.id, unit: unit, tile: tile)) { propose("Have this tile inside your empire") }
             }
             for u in imp.uniqueObjects where u.pattern == "Consumes [] []" && (s.resourceCounts(civ.id)[u.param(1)] ?? 0) < u.int(0) { propose("Acquire more [\(u.param(1))]") }
             if solutions.isEmpty { continue }
@@ -705,7 +705,7 @@ struct ImprovementPickerSheet: View {
                 // Unciv ImprovementPickerScreen.tileMarkedForCreatesOneImprovement: a tile a construction has claimed takes no worker orders.
                 let markedForCreatesOneImprovement = s.isMarkedForCreatesOneImprovement(tile.coord)
                 // Unciv ImprovementPickerScreen.tileMarkedForCreatesOneImprovement: a tile a construction has claimed takes no worker orders.
-                let allowedHere = buildable.filter { s.unitCanBuildImprovement(u, $0.name, tile) }.filter { tile.ownerCivId == civ.id || $0.uniques.contains("Can be built outside your borders") || ($0.uniques.contains("Can be built just outside your borders") && adjacentToBorders) }
+                let allowedHere = buildable.filter { s.unitCanBuildImprovement(u, $0.name, tile) }.filter { tile.ownerCivId == civ.id || $0.uniques.hasUnique("Can be built outside your borders", in: s, .init(civId: civ.id, unit: u, tile: tile)) || ($0.uniques.hasUnique("Can be built just outside your borders", in: s, .init(civId: civ.id, unit: u, tile: tile)) && adjacentToBorders) }
                 let inWorkRange = s.map.tilesWithin(tile.coord, radius: s.rs.constants.cityWorkRange).contains { s.city(at: $0)?.civId == civ.id }
                 let problems = ImprovementPickerSheet.problemReports(tile, buildable: allowedHere, civ: civ, unit: u, s: s, adjacentToBorders: adjacentToBorders)
                 let showCancel = tile.improvementInProgress != nil && s.rs.improvements["Cancel improvement order"] != nil

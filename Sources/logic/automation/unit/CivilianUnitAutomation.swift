@@ -48,7 +48,7 @@ extension GameState {
             // Unciv getHurryResearchActions: only with a current technology that is not "Cannot be hurried"
             // Unciv UnitActions.invokeUnitAction(unit, HurryResearch / HurryPolicy): the actions come from the unit's own
             // matching uniques, conditionals held (greatPersonActions)
-            if unitHasUnique(u1, GameState.hurryResearchUnique), let cur = self.civ(unit.civId)?.currentTech, rs.techs[cur]?.uniques.contains("Cannot be hurried") != true, let a = greatPersonActions(u1).first(where: { $0.1 == .hurryTech }) { performGreatPersonAction(unitId: unitId, a.1); return }
+            if unitHasUnique(u1, GameState.hurryResearchUnique), let cur = self.civ(unit.civId)?.currentTech, rs.techs[cur]?.uniques.hasUnique("Cannot be hurried") != true, let a = greatPersonActions(u1).first(where: { $0.1 == .hurryTech }) { performGreatPersonAction(unitId: unitId, a.1); return }
             if let a = greatPersonActions(u1).first(where: { $0.1 == .hurryPolicy }) { performGreatPersonAction(unitId: unitId, a.1); return }
         }
         // Unciv `unit.hasUnique(CanTradeWithCityStateForGoldAndInfluence)`, conditionals held in the unit's state

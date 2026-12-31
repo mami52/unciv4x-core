@@ -35,5 +35,5 @@ struct PromotionDef: Decodable, Identifiable {
         rawOuterColor = try c.decodeIfPresent([Int].self, forKey: .outerColor)
     }
     /// Promotions like "Heal Instantly" consume the choice without staying on the unit.
-    var isOneShot: Bool { uniques.contains("Doing so will consume this opportunity to choose a Promotion") }
+    var isOneShot: Bool { uniques.hasUnique("Doing so will consume this opportunity to choose a Promotion") }
 }

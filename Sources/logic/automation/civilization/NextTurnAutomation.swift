@@ -332,7 +332,7 @@ extension GameState {
             let available: [PromotionDef] = (unit.health <= 60 && promotions.contains(where: heals) && !(unit.def.isAir || unitHasUnique(unit, "Can move after attacking"))) ? promotions.filter(heals) : promotions.filter { !$0.isOneShot }
             if available.isEmpty { return }
             // Unciv NextTurnAutomation.applyPromotions: a promotion that costs nothing is always taken before the others
-            let free = available.filter { $0.uniques.contains("This Promotion is free") }
+            let free = available.filter { $0.uniques.hasUnique("This Promotion is free") }
             let pool = free.isEmpty ? available : free
             // Unciv `randomWeighted(rng) { it.getWeightForAiDecision(unit.cache.state) }`: Float weights, one draw per pick
             let ctx = UniqueContext(civId: unit.civId, unit: unit)

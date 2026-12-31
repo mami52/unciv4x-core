@@ -165,8 +165,8 @@ extension GameState {
     /// city's deferred reassignment and resource recount, and removeImprovement's own refresh.
     private func applyPillageAndFallout(_ c: HexCoord) {
         guard let t = map[c] else { return }
-        if let imp = t.improvement, !t.pillaged, let def = rs.improvements[imp], !def.uniques.contains("Irremovable") {
-            if def.uniques.contains("Unpillagable") { removeImprovement(at: c) } else { setPillaged(at: c) }
+        if let imp = t.improvement, !t.pillaged, let def = rs.improvements[imp], !def.uniques.hasUnique("Irremovable") {
+            if def.uniques.hasUnique("Unpillagable") { removeImprovement(at: c) } else { setPillaged(at: c) }
         }
         if let t2 = map[c], (t2.roads || t2.railroad) && !t2.roadPillaged { setPillaged(at: c) }   // getUnpillagedRoad() != None
         guard let t3 = map[c], !(t3.isWater || t3.isImpassable || t3.features.contains("Fallout")) else { return }

@@ -282,7 +282,7 @@ extension GameState {
         guard overAverage else { return 0 }
         var value = 0.0
         if b.uniqueObjects.contains(where: { $0.pattern == "Triggers a Cultural Victory upon completion" || $0.pattern == "Triggers victory" }) { value = Stats.f32(value + 20) }
-        if b.uniques.contains("Enables construction of Spaceship parts") { value = Stats.f32(value + Stats.f32(10 * personality.modifierFocus(.science, 0.3))) }
+        if b.uniques.hasUnique("Enables construction of Spaceship parts") { value = Stats.f32(value + Stats.f32(10 * personality.modifierFocus(.science, 0.3))) }
         return value
     }
     private func militaryBuildingValue(_ b: BuildingDef, city: City, atWar: Bool, overAverage: Bool, personality: PersonalityDef) -> Double {
@@ -306,7 +306,7 @@ extension GameState {
             m = Stats.f32(m * max(1, personality.modifierFocus(.aggressive, 0.2)))
             value = Stats.f32(value + m)
         }
-        if b.uniques.contains("Enables nuclear weapon") && !civUniques(city.civId).contains(where: { $0.pattern == "Enables nuclear weapon" }) { value = Stats.f32(value + Stats.f32(10 * personality.modifierFocus(.military, 0.3))) }
+        if b.uniques.hasUnique("Enables nuclear weapon") && !civUniques(city.civId).contains(where: { $0.pattern == "Enables nuclear weapon" }) { value = Stats.f32(value + Stats.f32(10 * personality.modifierFocus(.military, 0.3))) }
         return value
     }
     /// Unciv ConstructionAutomation.applyBuildingStats – stat difference from adding the building, weighted.

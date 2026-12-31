@@ -1199,7 +1199,7 @@ extension GameState {
     func initCityState(_ civ: inout Civilization, usedMajorCivs: Set<String>, rng: inout SeededRandom) -> Bool {
         guard let nation = rs.nations[civ.nation], let typeName = nation.cityStateType, let type = rs.cityStateTypes[typeName] else { return false }
         let bonusUniques = type.friendBonusUniques + type.allyBonusUniques
-        let allMercantileResources = rs.resourcesInOrder.filter { $0.uniques.contains("Can only be created by Mercantile City-States") }.map { $0.name }
+        let allMercantileResources = rs.resourcesInOrder.filter { $0.uniques.hasUnique("Can only be created by Mercantile City-States") }.map { $0.name }
         // CityStatePersonality.safeValueOf(nation.personality) ?: CityStatePersonality.entries.random(rng)
         let personalities = ["Friendly", "Neutral", "Hostile", "Irrational"]
         if let own = nation.personality, personalities.contains(own) { civ.cityStatePersonality = own }

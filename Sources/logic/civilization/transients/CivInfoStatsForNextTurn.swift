@@ -123,7 +123,7 @@ extension GameState {
         var cityUnhappy = 0.0, pop = 0.0
         for c in myCities {
             // Unciv hasExtraAnnexUnhappiness: `civName == foundingCiv` - a married city-state ("" founder) is occupied
-            let extraAnnex = c.originalOwner != civId && !c.isPuppet && !c.buildings.contains { rs.buildings[$0]?.uniques.contains("Removes extra unhappiness from annexed cities") == true }
+            let extraAnnex = c.originalOwner != civId && !c.isPuppet && !c.buildings.contains { rs.buildings[$0]?.uniques.hasUnique("Removes extra unhappiness from annexed cities") == true }
             cityUnhappy += (extraAnnex ? 5 : 3) * unhappyMod * (1 + citiesPercent / 100)
             var citizens = Double(c.population)
             let cityCtx = UniqueContext(civId: civId, city: c)

@@ -656,7 +656,7 @@ extension GameState {
     func freeTechsForCityState(_ ci: Int) {
         let majors = majorCivs
         guard !majors.isEmpty else { return }
-        for tech in researchableTechs(for: civs[ci]) where !tech.uniques.contains("Can be continually researched") {
+        for tech in researchableTechs(for: civs[ci]) where !tech.uniques.hasUnique("Can be continually researched") {
             if majors.filter({ $0.techs.contains(tech.name) }).count > majors.count / 2 {
                 addTechnology(civId: civs[ci].id, tech: tech.name)
             }

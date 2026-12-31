@@ -747,7 +747,7 @@ extension GameState {
         guard let au = cUnit(attacker), let imp = map[attackedTile]?.improvement, let def = rs.improvements[imp] else { return }
         var ctx = combatContext(attacker, defender, attackedTile: attackedTile, action: "Attack")
         ctx.tile = nil
-        if !def.uniques.contains("Unpillagable") && unitHasUnique(au, "Destroys tile improvements when attacking", ctx) {
+        if !def.uniques.hasUnique("Unpillagable") && unitHasUnique(au, "Destroys tile improvements when attacking", ctx) {
             map.update(attackedTile) { $0.improvement = nil; $0.pillaged = false }
             notify(cCivId(defender), "An enemy [\(au.name)] has destroyed our tile improvement [\(imp)]", category: .War, icons: [au.name, "War"],
                    actions: [.location(attackedTile), .location(au.coord)])

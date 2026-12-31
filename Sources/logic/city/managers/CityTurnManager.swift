@@ -40,7 +40,11 @@ extension GameState {
         var cityPool: [Unique] = []
         for b in city.buildings { cityPool += rs.buildings[b]?.uniqueObjects ?? [] }
         cityPool += religionUniques(for: city)
-        return multiplied(cityPool, UniqueContext(civId: civId, city: city)).filter { $0.conditionals.contains(where: isTrigger) }.map { $0.withoutConditionals(where: isTrigger) }
+        // `.toList()` at both callers: the conditionals of all of them are judged before the first one acts
+        let ctx = UniqueContext(civId: civId, city: city, tile: map[city.coord])
+        let due = cityPool.filter { $0.conditionals.contains(where: isTrigger) }.map { $0.withoutConditionals(where: isTrigger) }
+            .filter { $0.timedTurns != nil || conditionalsHold($0, ctx) }
+        return multiplied(due, ctx)
     }
 
     /// Unciv CityTurnManager.startTurn for one city, in its order: the city-wide stockpiled resources the city
@@ -59,7 +63,7 @@ extension GameState {
         // Unciv: `city.getTriggeredUniques(TriggerUponTurnStart, includeCivUniques = false)` → triggerUnique(unique, city)
         if let city1 = city(cityId) {
             let triggered = cityOwnTriggeredUniques(city1, civId: civId) { $0.pattern == "upon turn start" }
-            if !triggered.isEmpty { _ = triggerUniques(triggered, civId: civId, cityId: cityId, unitId: nil, triggerText: nil) }
+            if !triggered.isEmpty { _ = triggerUniques(triggered, civId: civId, cityId: cityId, unitId: nil, triggerText: nil, conditionsChecked: true) }
         }
         constructIfEnough(cityId: cityId, civId: civId)
         tryUpdateRoadStatus(cityId: cityId)
@@ -99,7 +103,7 @@ extension GameState {
         // Unciv: `for (unique in city.getTriggeredUniques(TriggerUponTurnEnd, includeCivUniques = false)) triggerUnique(unique, city)`
         if let city0 = self.city(cityId) {
             let triggered = cityOwnTriggeredUniques(city0, civId: civId) { $0.pattern == "upon turn end" }
-            if !triggered.isEmpty { _ = triggerUniques(triggered, civId: civId, cityId: cityId, unitId: nil, triggerText: nil) }
+            if !triggered.isEmpty { _ = triggerUniques(triggered, civId: civId, cityId: cityId, unitId: nil, triggerText: nil, conditionsChecked: true) }
         }
         guard let city = self.city(cityId), let idx = cityIndex(cityId), civIndex(civId) != nil else { return }
         let tStats = Date()

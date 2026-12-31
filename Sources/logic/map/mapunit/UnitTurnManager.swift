@@ -14,8 +14,10 @@ extension GameState {
         guard let civ = civ(unit.civId), let tile = map[unit.coord] else { return }
         // clearEncampment must run first (any unit of a non-barbarian civ)
         if !civ.isBarbarian && tile.hasBarbarianCamp { clearEncampment(unitId: unitId, at: unit.coord) }
-        // Unciv: `if (civ.isMajorCiv() && improvement?.isAncientRuinsEquivalent() == true) getAncientRuinBonus(tile)`
-        if civ.isMajor && tile.hasRuins {
+        // Unciv: `if (civ.isMajorCiv && improvement?.isAncientRuinsEquivalent(cache.state) == true) getAncientRuinBonus(tile)`:
+        // the unit decides a conditional one ("Provides a random bonus when entered <for [non-[Scout]] units>")
+        if civ.isMajor && tile.hasRuins,
+           tile.improvement.flatMap({ rs.improvements[$0] })?.uniques.hasUnique("Provides a random bonus when entered", in: self, UniqueContext(civId: unit.civId, unit: unit, tile: tile, unitCacheState: true)) != false {
             map[unit.coord]?.improvement = nil
             exploreRuins(unitId: unitId)
         }

@@ -300,7 +300,7 @@ extension GameState {
     /// Unciv CityReligionManager.isProtectedByInquisitor: a unit of another religion (any, without one) next to the centre prevents spreading
     func isProtectedByInquisitor(_ city: City, fromReligion: String? = nil) -> Bool {
         map.tilesWithin(city.coord, radius: 1).contains { c in
-            units(at: c).contains { u in u.religion != nil && (fromReligion == nil || u.religion != fromReligion) && u.def.uniques.contains("Prevents spreading of religion to the city it is next to") }
+            units(at: c).contains { u in u.religion != nil && (fromReligion == nil || u.religion != fromReligion) && unitHasUnique(u, "Prevents spreading of religion to the city it is next to") }
         }
     }
 
@@ -321,7 +321,7 @@ extension GameState {
         }
         let previousMajority = majorityReligion(of: cities[ci])
         let spreaderCiv = units[ui].civId, unitName = units[ui].name
-        let removesOthers = units[ui].def.uniques.contains("Removes other religions when spreading religion")
+        let removesOthers = unitHasUnique(units[ui], "Removes other religions when spreading religion")
         units[ui].actedThisTurn = true
         // Unciv UnitActionsReligion: addPressure (→ updateNumberOfFollowers: adoption, civ resources, city stats), then
         // "Removes other religions" keeps only this religion (and noReligionName) and recounts again. Ours wrote the
@@ -469,7 +469,7 @@ extension GameState {
         guard religionEnabled else { return }
         // Inquisitor protection recomputed each turn.
         for i in cities.indices where cities[i].civId == civId {
-            cities[i].inquisitorProtected = units.contains { $0.def.uniques.contains("Prevents spreading of religion to the city it is next to") && $0.coord.distance(to: cities[i].coord) <= 1 && $0.religion != nil }   // Unciv isProtectedByInquisitor(): any civ
+            cities[i].inquisitorProtected = units.contains { $0.religion != nil && $0.coord.distance(to: cities[i].coord) <= 1 && unitHasUnique($0, "Prevents spreading of religion to the city it is next to") }   // Unciv isProtectedByInquisitor(): any civ
         }
     }
 }

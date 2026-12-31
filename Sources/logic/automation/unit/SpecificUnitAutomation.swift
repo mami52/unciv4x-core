@@ -250,7 +250,7 @@ extension GameState {
         // wonder that is not the current construction is the one parked in inProgressConstructions.
         func wonderToHurry(_ city: City) -> BuildingDef? {
             func remaining(_ b: BuildingDef) -> Int { productionCost(.building(b.name), for: city.civId) - workDone(.building(b.name), in: city) }
-            return buildableBuildings(for: city).filter { $0.isWonder && !$0.uniques.contains("Cannot be hurried") && (turnsToConstruction(.building($0.name), in: city) ?? Int.max) >= 5 }.max { remaining($0) < remaining($1) }
+            return buildableBuildings(for: city).filter { $0.isWonder && !$0.uniques.hasUnique("Cannot be hurried") && (turnsToConstruction(.building($0.name), in: city) ?? Int.max) >= 5 }.max { remaining($0) < remaining($1) }
         }
         // Unciv getShortestPath: the unit's own tile is a path of one tile
         let candidates = cities(of: unit.civId).filter { $0.population >= 3 && (canUnitEnter(unit, $0.coord) || unit.coord == $0.coord) && wonderToHurry($0) != nil }

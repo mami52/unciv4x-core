@@ -785,7 +785,7 @@ Color.clear.frame(width: 0, height: 0)
                     // else a human spectator; otherwise a random AI
                     if settings.randomNumberOfPlayers {
                         let taken = Set(settings.players.map { $0.chosenCiv })
-                        if let civ = rs.majorNations.first(where: { !taken.contains($0.name) && !$0.uniques.contains("Will not be chosen for new games") })?.name {
+                        if let civ = rs.majorNations.first(where: { !taken.contains($0.name) && !$0.uniques.hasUnique("Will not be chosen for new games") })?.name {
                             settings.players.append(PlayerSetup(chosenCiv: civ, isHuman: false))
                         } else { settings.players.append(PlayerSetup(chosenCiv: "Spectator", isHuman: true)) }
                     } else { settings.players.append(PlayerSetup()) }
@@ -1163,13 +1163,13 @@ Color.clear.frame(width: 0, height: 0)
         if settings.victoryTypes.isEmpty { settings.victoryTypes = Set(rs.selectableVictories.map(\.name)) }
     }
     /// Unciv GameOptionsTable.numberOfMajorCivs: the major nations without "Will not be chosen for new games"
-    private var numberOfMajorCivs: Int { rs.majorNations.filter { !$0.uniques.contains("Will not be chosen for new games") }.count }
+    private var numberOfMajorCivs: Int { rs.majorNations.filter { !$0.uniques.hasUnique("Will not be chosen for new games") }.count }
     /// Unciv GameOptionsTable.numberOfCityStates: the city-states without "Will not be chosen for new games"
-    private var numberOfCityStates: Int { rs.cityStateNations.filter { !$0.uniques.contains("Will not be chosen for new games") }.count }
+    private var numberOfCityStates: Int { rs.cityStateNations.filter { !$0.uniques.hasUnique("Will not be chosen for new games") }.count }
     /// Unciv PlayerPickerTable.update newRulesetPlayableCivs: the nations a seat may take - `(isMajorCiv || isSpectator)
     /// && !hasUnique(WillNotBeChosenForNewGames)`
     private var playableCivs: Int {
-        numberOfMajorCivs + (rs.nations["Spectator"].map { $0.uniques.contains("Will not be chosen for new games") ? 0 : 1 } ?? 0)
+        numberOfMajorCivs + (rs.nations["Spectator"].map { $0.uniques.hasUnique("Will not be chosen for new games") ? 0 : 1 } ?? 0)
     }
     /// Unciv GameOptionsTable.onChooseMod (a base ruleset chosen, or a mod ticked or unticked): reloadRuleset; a mod
     /// just ticked picks one of its own major nations as the desired civ and plays its theme (else that nation's); then
@@ -1214,7 +1214,7 @@ Color.clear.frame(width: 0, height: 0)
     /// desired civ unless a seat already has it; the table is rebuilt
     private func updatePlayerPicker(desiredCiv: String = "") {
         for i in settings.players.indices {
-            if let n = rs.nations[settings.players[i].chosenCiv], !n.isCityState, !n.uniques.contains("Will not be chosen for new games") { continue }
+            if let n = rs.nations[settings.players[i].chosenCiv], !n.isCityState, !n.uniques.hasUnique("Will not be chosen for new games") { continue }
             if settings.players[i].chosenCiv != "Random" { settings.players[i].chosenCiv = "Random" }
         }
         let playable = playableCivs
@@ -1370,7 +1370,7 @@ struct NationPickerSheet: View {
     private var entries: [String] {
         let rs = Ruleset.shared
         let first = (noRandom ? [] : ["Random"]) + (allowSpectator && rs.nations["Spectator"] != nil ? ["Spectator"] : [])
-        let nations = rs.majorNations.filter { !$0.uniques.contains("Will not be chosen for new games") && ($0.name == current || !taken.contains($0.name)) }
+        let nations = rs.majorNations.filter { !$0.uniques.hasUnique("Will not be chosen for new games") && ($0.name == current || !taken.contains($0.name)) }
             .map(\.name).sorted { LocaleCode.compare(L($0), L($1)) == .orderedAscending }
         return first + nations
     }
@@ -1475,7 +1475,7 @@ struct RandomNationsPoolSheet: View {
     @State private var loaded = false
     var body: some View {
         let rs = Ruleset.shared
-        let nations = rs.majorNations.filter { !$0.uniques.contains("Will not be chosen for new games") }
+        let nations = rs.majorNations.filter { !$0.uniques.hasUnique("Will not be chosen for new games") }
             .sorted { LocaleCode.compare(L($0.name), L($1.name)) == .orderedAscending }
         ZStack {
             Theme.background

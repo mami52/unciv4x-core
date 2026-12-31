@@ -42,8 +42,8 @@ struct ResourceDef: Decodable, Identifiable {
     /// Unciv TileResource.improvedBy: further improvements that unlock this resource (vanilla Oil: Oil well, Offshore Platform).
     let improvedBy: [String]
     /// Unciv TileResource.isStockpiled / isCityWide
-    var isStockpiled: Bool { uniques.contains("Stockpiled") }
-    var isCityWide: Bool { uniques.contains("City-level resource") }
+    let isStockpiled: Bool
+    let isCityWide: Bool
     private enum CodingKeys: String, CodingKey { case name, resourceType, terrainsCanBeFoundOn, improvement, improvementStats, revealedBy, uniques, majorDepositAmount, minorDepositAmount, improvedBy, civilopediaText }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -60,5 +60,7 @@ struct ResourceDef: Decodable, Identifiable {
         uniques = try c.decodeIfPresent([String].self, forKey: .uniques) ?? []
         civilopediaText = (try? c.decodeIfPresent([CivilopediaLine].self, forKey: .civilopediaText)) ?? []
         uniqueObjects = uniques.map(Unique.init)
+        isStockpiled = uniques.hasUniqueIgnoringConditionals("Stockpiled")
+        isCityWide = uniques.hasUniqueIgnoringConditionals("City-level resource")
     }
 }

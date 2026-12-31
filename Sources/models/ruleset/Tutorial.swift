@@ -131,7 +131,7 @@ enum Tutorial {
             tip("Unhappiness", "Unhappiness") { s in s.happiness(of: s.playerId) < 0 },
             tip("GoldenAge", "Golden Age") { s in s.player.isInGoldenAge },
             tip("IdleUnits", "Idle Units") { s in s.uncivTurns >= 50 && UserSettings.checkForDueUnits },   // Unciv WorldScreen: gameInfo.turns
-            tip("ContactMe", "Contact Me") { s in s.uncivTurns >= 100 },
+            // Unciv's "Contact Me" (turn 100) is left out, page and popup: it says the game has no ads, which is not true of this app
             // Unciv filters detailedCivResources for origin == "All", an origin only summarizedCivResourceSupply
             // (CivInfoTransientCache.updateCivResources: sumByResource("All")) carries, so neither trigger ever fires there
             tip("LuxuryResource", "Luxury Resource") { _ in false },

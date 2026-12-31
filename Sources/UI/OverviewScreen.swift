@@ -757,14 +757,14 @@ struct OverviewScreen: View {
         }
         for r in s.rs.resources.values where r.resourceType == "Strategic" && s.canSeeResource(r.name, civId: me.id) { add(r.name, "No source", 0) }
         for name in me.resourceStockpiles.keys.sorted() {
-            guard let r = s.rs.resources[name], !r.uniques.contains("Not shown on world screen") else { continue }
+            guard let r = s.rs.resources[name], !r.uniques.hasUnique("Not shown on world screen", in: s, .init(civId: me.id)) else { continue }
             add(name, "Stockpile", me.resourceStockpiles[name] ?? 0)
         }
         let typeOrder = ["Luxury", "Strategic", "Bonus"]
         var names: [String] = []
         for n in drill.map(\.resource) + extra.map(\.resource) where !names.contains(n) { names.append(n) }
         let resources = names.compactMap { s.rs.resources[$0] }
-            .filter { $0.resourceType != "Bonus" && !$0.uniques.contains("Not shown on world screen") && !$0.isCityWide }
+            .filter { $0.resourceType != "Bonus" && !$0.uniques.hasUnique("Not shown on world screen", in: s, .init(civId: me.id)) && !$0.isCityWide }
             .sorted { a, b in
                 let ta = typeOrder.firstIndex(of: a.resourceType) ?? 3, tb = typeOrder.firstIndex(of: b.resourceType) ?? 3
                 return ta != tb ? ta < tb : LocaleCode.compare(L(a.name), L(b.name)) == .orderedAscending

@@ -276,7 +276,7 @@ extension GameState {
         } else {
             map.update(c) { $0.pillaged = false; $0.improvement = improvement.name }
             improvementFieldHasChanged = true
-            if improvement.uniques.contains("Irremovable") || isMarkedForCreatesOneImprovement(c, improvement.name) {
+            if improvement.uniques.hasUnique("Irremovable") || isMarkedForCreatesOneImprovement(c, improvement.name) {
                 removeCreatesOneImprovementMarker(at: c)
             }
             // relevant when the improvement was created instantly - such as Great Improvement
@@ -288,7 +288,7 @@ extension GameState {
 
         if improvementFieldHasChanged { updateVisibility() }
 
-        if improvement.uniques.contains("Removes removable features when built"), let t = map[c] {
+        if improvement.uniques.hasUnique("Removes removable features when built"), let t = map[c] {
             // Remove terrainFeatures that a Worker can remove and that aren't explicitly allowed under the improvement
             let removable = t.features.filter { f in
                 guard let feature = rs.terrains[f] else { return false }
