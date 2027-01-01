@@ -199,7 +199,14 @@ enum ModDownloader {
         try? data.write(to: dir.appendingPathComponent("ModCategories.json"))
     }
     /// Unciv GithubAPI.RepoSearch
-    struct RepoSearch: Decodable { let items: [Repo]; var incomplete_results: Bool? = nil }
+    struct RepoSearch: Decodable {
+        let items: [Repo]; var incomplete_results: Bool? = nil; var total_count: Int? = nil
+        /// not in the response: its Link header names a next page (5.0.12)
+        var hasNext = false
+        private enum CodingKeys: String, CodingKey { case items, incomplete_results, total_count }
+    }
+    /// Unciv GithubAPI.MAX_SEARCH_RESULTS: GitHub serves no more per search, a page past it is a 422
+    static let maxSearchResults = 1000
     /// Unciv ModManagementScreen.amountPerPage
     static let amountPerPage = 100
 
@@ -213,7 +220,7 @@ enum ModDownloader {
     }()
 
     /// Unciv GithubAPI.request (GithubAPI.kt:69-79): an API request with Unciv's headers, waiting out a rate limit
-    /// up to three times (consumeRateLimit, :128-135: only a 403/429 whose `x-ratelimit-remaining` is at least 1 waits
+    /// up to three times (consumeRateLimit, :128-135: only a 403/429 that carries `x-ratelimit-remaining` - 5.0.12: a 0 too, the usual case - waits
     /// until `x-ratelimit-reset` and asks again). The response comes back whatever its status.
     static func apiRequest(_ path: String, query: [URLQueryItem] = [], maxRateLimitedRetries: Int = 3) async throws -> (Data, HTTPURLResponse?) {
         var comps = URLComponents(string: apiBase + path)!
@@ -224,8 +231,8 @@ enum ModDownloader {
         let (data, resp) = try await URLSession.shared.data(for: req)
         let http = resp as? HTTPURLResponse
         if let http, http.statusCode == 403 || http.statusCode == 429 {
-            let remaining = Int(http.value(forHTTPHeaderField: "x-ratelimit-remaining") ?? "") ?? 0
-            if remaining >= 1 {
+            let remaining = Int(http.value(forHTTPHeaderField: "x-ratelimit-remaining") ?? "") ?? -1
+            if remaining >= 0 {
                 let reset = Double(http.value(forHTTPHeaderField: "x-ratelimit-reset") ?? "") ?? 0
                 let wait = reset - Date().timeIntervalSince1970
                 if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
@@ -245,19 +252,24 @@ enum ModDownloader {
             URLQueryItem(name: "page", value: "\(page)"), URLQueryItem(name: "per_page", value: "\(amountPerPage)"),
             URLQueryItem(name: "sort", value: "stars"), URLQueryItem(name: "q", value: "\(search) topic:unciv-mod fork:true")])
         guard isSuccess(http) else { throw ModError.modList }
-        return try JSONDecoder().decode(RepoSearch.self, from: data)
+        var result = try JSONDecoder().decode(RepoSearch.self, from: data)
+        result.hasNext = http?.value(forHTTPHeaderField: "Link")?.contains("rel=\"next\"") ?? false
+        return result
     }
 
     /// Unciv ModManagementScreen.reloadOnlineMods → tryDownloadPage(1) → addModInfoFromRepoSearch (ModManagementScreen.kt:287-376):
-    /// every page in turn until one comes back short. Each repository's name becomes its folder name
+    /// every page in turn until no next one is named, one is empty or the count is reached (5.0.12: a short page is not the
+    /// end, GitHub leaves results out of any page). Each repository's name becomes its folder name
     /// (`repo.name = repo.name.repoNameToFolderName()`); an installed copy whose ModOptions.lastUpdated is set and differs
     /// from pushed_at has an update (decided before anything is rewritten), and an installed copy whose ModOptions has no
     /// author gets the repository's metadata written into it (Github.rewriteModOptions). The page goes on with the names
-    /// that have an update; a short last page marked incomplete_results is "Online query result is incomplete".
+    /// that have an update; any page marked incomplete_results makes it "Online query result is incomplete".
     static func fetchAllMods(onPage: @MainActor ([Repo], Set<String>) -> Void) async throws -> Bool {
-        var page = 1
+        var page = 1, incomplete = false
         while true {
-            let result = try await fetchPage(page)
+            let result: RepoSearch
+            do { result = try await fetchPage(page) } catch ModError.modList where page > 1 { return incomplete }   // Unciv's null: past the end
+            incomplete = incomplete || result.incomplete_results == true
             var items = result.items
             var updated = Set<String>()
             for i in items.indices {
@@ -270,7 +282,7 @@ enum ModDownloader {
                 if ((installedModOptions(repo.name)["author"] as? String) ?? "").isEmpty { rewriteModOptions(repo, folder: folder) }
             }
             await onPage(items, updated)
-            if result.items.count < amountPerPage { return result.incomplete_results ?? false }
+            if !result.hasNext || result.items.isEmpty || page * amountPerPage >= min(result.total_count ?? 0, maxSearchResults) { return incomplete }
             if Task.isCancelled { return false }
             page += 1
         }

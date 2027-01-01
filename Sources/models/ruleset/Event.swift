@@ -69,9 +69,12 @@ extension GameState {
     func matchingChoices(_ e: EventDef, civId: Int, unitId: Int? = nil) -> [EventChoiceDef] {
         matchingChoices(e, eventPopupContext(civId: civId, unitId: unitId)) ?? []
     }
-    /// Unciv RenderEvent.isValid: `getMatchingChoices(...) != null` - an available event without choices is valid
-    func eventPopupIsValid(_ e: EventDef, civId: Int, unitId: Int? = nil) -> Bool {
-        matchingChoices(e, eventPopupContext(civId: civId, unitId: unitId)) != nil
+    /// Unciv AlertType.Event.getActions (5.0.12): the choices of an Event alert ("name|unitId") available right now. None
+    /// (the event unknown, unavailable or without choices) leaves the alert no action: its popup does not open.
+    func eventAlertChoices(_ a: PopupAlert, civId: Int) -> [EventChoiceDef] {
+        let parts = a.value.split(separator: "|", maxSplits: 1).map(String.init)
+        guard let e = rs.events.first(where: { $0.name == parts.first }) else { return [] }
+        return matchingChoices(e, civId: civId, unitId: parts.count > 1 ? Int(parts[1]) : nil)
     }
     /// Unciv Event.getMatchingChoices: nil when the event itself is unavailable or no choice is; an event without
     /// choices gives an empty list.

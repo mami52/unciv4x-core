@@ -102,9 +102,16 @@ extension GameState {
         case .CityConquered, .TradeRequest: break   // dismissAlert refuses one that needs an answer
         case .Defeated, .WonderBuilt, .TechResearched, .WarDeclaration, .FirstContact, .BorderConflict, .TilesStolen,
              .CitySettledNearOtherCivDespiteOurPromise, .ReligionSpreadDespiteOurPromise, .SpyingOnUsDespiteOurPromise, .AttackedUsDespitePromise,
-             .AcceptingDemand, .RejectingDemand, .GoldenAge, .StartIntro, .Event:
+             .AcceptingDemand, .RejectingDemand, .GoldenAge, .StartIntro:
             // CivView.dismissAlert(alertView.name)
             if let first = civ(civId)?.popupAlerts.first(where: { $0.type == a.type }) { removeAlert(civId, first) }
+        case .Event:
+            // 5.0.12 (f2c230789): the first available choice is taken; an event with none left is dismissed - if the first
+            // Event alert, the one both calls act on, has none either
+            guard let first = civ(civId)?.popupAlerts.first(where: { $0.type == .Event }) else { return }
+            if let choice = eventAlertChoices(a, civId: civId).first {
+                if eventAlertChoices(first, civId: civId).contains(where: { $0.text == choice.text }) { activateAlertAction(civId, .Event, choice.text) }
+            } else if eventAlertChoices(first, civId: civId).isEmpty { removeAlert(civId, first) }
         }
     }
 
@@ -292,7 +299,7 @@ extension GameState {
         func stillSame(_ u: Unit) -> Bool { unit(u.id).map { $0.name == u.name && $0.civId == civId } ?? false }
         // Unciv `civInfo.getKnownCivs().filter { it.isAtWarWith(civInfo) }.flatMap { it.cities }` - the known
         // civs in the diplomacy map's order.
-        let citiesRequiringManualPlacement = knownCivs(civId).filter { areAtWar(civId, $0.id) }.flatMap { cities(of: $0.id) }.filter { c in map.tilesWithin(c.coord, radius: 4).filter { militaryUnitOn($0)?.civId == civId }.count > 4 }   // Unciv `tile.militaryUnit?.civ == civInfo`: aircraft never count
+        let citiesRequiringManualPlacement = knownCivs(civId).filter { areAtWar(civId, $0.id) }.flatMap { cities(of: $0.id) }.filter { c in civ(civId)?.explored.contains(c.coord) == true && map.tilesWithin(c.coord, radius: 4).filter { militaryUnitOn($0)?.civId == civId }.count > 4 }   // Unciv `tile.militaryUnit?.civ == civInfo`: aircraft never count; 5.0.12 reads ForeignCivView.cities(), those whose centre we have explored
         let sorted = sortedNow()
         if epochsTradeDbg { print("ORDER t=\(turn) \(civ(civId)?.nation ?? "?") " + sorted.map { "\($0.name)@\(uncivPosition($0.coord).x),\(uncivPosition($0.coord).y)=\(unitPriority($0, atWar: isAtWarAtAll(civId)))" }.joined(separator: " ")) }
         for u in sorted where stillSame(u) { applyPromotions(u.id) }

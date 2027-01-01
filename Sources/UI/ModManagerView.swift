@@ -523,7 +523,7 @@ struct ModManagerView: View {
         onlineRows = [newRow(.urlButton)] + sorted.map { newRow(.mod($0.name)) }
     }
     /// Unciv reloadOnlineMods → tryDownloadPage → addModInfoFromRepoSearch: page after page, each repository noted (an
-    /// installed copy with an update marked), the ones that pass the filter appended to the table as they are, the cache
+    /// installed copy with an update marked), the ones that pass the filter appended to the table or put in their cached row's place, the cache
     /// written; the last page, when GitHub marks it incomplete, adds the red label. A failing query is only logged.
     private func reloadOnlineMods() {
         searchTask?.cancel()
@@ -533,7 +533,9 @@ struct ModManagerView: View {
                     for repo in page {
                         if updated.contains(repo.name) { hasUpdate.insert(repo.name); onlineUpdated.insert(repo.name) } else { onlineUpdated.remove(repo.name) }
                         onlineInfo[repo.name] = repo
-                        if onlineShown(repo) { onlineRows.append(newRow(.mod(repo.name))) }
+                        // addOrReplaceOnlineModButton (5.0.12): a row the cached list already shows stays where it is, with the new data
+                        if let i = onlineRows.firstIndex(where: { $0.kind == .mod(repo.name) }) { if !onlineShown(repo) { onlineRows.remove(at: i) } }
+                        else if onlineShown(repo) { onlineRows.append(newRow(.mod(repo.name))) }
                     }
                     let cache = onlineInfo.values.map { ModDownloader.CachedMod(repo: $0, hasUpdate: onlineUpdated.contains($0.name)) }
                     Task.detached { ModDownloader.saveModCache(cache) }   // "Cache mod list"

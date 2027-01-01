@@ -119,11 +119,12 @@ struct CityScreen: View {
                                 if let t = controller.cityTile { CityTileTable(controller: controller, model: m, coord: t) }
                                 // Unciv ConstructionInfoTable: shown for a spied city too - a building picked in the
                                 // buildings list, its Sell button disabled (canChangeState)
-                                else if let sel = selectedConstruction { selectedPanel(sel, m: m, canChange: canCityBeChanged(city)) }
+                                else if let sel = selectedConstruction { selectedPanel(sel, m: m, canChange: canCityBeChanged(city), maxTextHeight: geo.size.height * 0.65)
+                                    .background(RoundedRectangle(cornerRadius: Theme.R.card, style: .continuous).fill(Theme.panelDark)) }   // a tall one reaches over the stats: they stay behind it
                                 else if let name = selectedPerpetual, !m.isSpying { perpetualPanel(name, m: m) }
                             }
                             .frame(maxWidth: sideWidth)
-                        }
+                        }.layoutPriority(1)   // offered the whole height, so the text scrolls only when it does not fit
                     }.padding(8)
                     // bottom centre: city picker and exit button
                     VStack(spacing: 6) {
@@ -759,7 +760,7 @@ struct CityScreen: View {
     }
 
     /// Unciv ConstructionInfoTable + BuyButtonFactory.getBuyButtons
-    private func selectedPanel(_ sel: Production, m: CityScreenModel, canChange: Bool) -> some View {
+    private func selectedPanel(_ sel: Production, m: CityScreenModel, canChange: Bool, maxTextHeight: CGFloat) -> some View {
         let city = m.city, s = controller.state, info = FontRulesetIcons.showing { m.selected(sel) }   // ConstructionInfoTable: the description with tr()'s icons
         // ConstructionInfoTable.updateSelectedConstructionTable: the table's pad(10f), the portrait
         // getConstructionPortrait(name, 50f).pad(5f) (ConstructionInfoTable.kt:65-74, Theme.stage)
@@ -774,8 +775,16 @@ struct CityScreen: View {
                     }
                     Spacer()
                 }
-                InlineIcons.text(info.description, size: 12).font(Theme.caption).foregroundStyle(Theme.cream).fixedSize(horizontal: false, vertical: true)
-                showMissingCitiesButtons(sel, city: city, s: s)
+                // Unciv 5.0.12 (475cddc86): a text too long for the screen scrolls, at most 65% of its height, and the portrait
+                // and the buttons stay in sight
+                ContentHeightUpToProposal(maxHeight: maxTextHeight) {
+                    ScrollView(.vertical) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            InlineIcons.text(info.description, size: 12).font(Theme.caption).foregroundStyle(Theme.cream).fixedSize(horizontal: false, vertical: true)
+                            showMissingCitiesButtons(sel, city: city, s: s)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.scrollBounceBehavior(.basedOnSize)
+                }.layoutPriority(-1)
                 if case .building(let b) = sel, city.buildings.contains(b) {
                     // ConstructionInfoTable.showSellButton: "{Sell} N ¤" for a sellable building, enabled when it is not free,
                     // not in a puppet, the city can be changed and nothing was sold this turn (god mode ignores that)
@@ -1143,11 +1152,11 @@ struct ConstructionMenuView: View {
         let myIndex = combined.firstIndex(of: production) ?? -1
         // isConstructionImprovementCreationBuilding: Building.hasCreateOneImprovementUnique
         let createsImprovement: Bool = { if case .building(let b) = production { return s.rs.buildings[b]?.uniqueObjects.contains { $0.pattern == "Creates a [] improvement on a specific tile" } ?? false }; return false }()
-        // candidateCities / allCitiesEntryValid: more than one city, not a wonder, and some non-puppet city not in
+        // candidateCities / allCitiesEntryValid: more than one city, not a wonder (an international project may: 5.0.12), and some non-puppet city not in
         // resistance or being razed where the predicate holds
         let candidates = s.cities(of: city.civId).filter { !$0.isPuppet && $0.resistanceTurns == 0 && !$0.razing }
         let allCitiesEntryValid: ((City) -> Bool) -> Bool = { predicate in
-            s.cities(of: city.civId).count > 1 && !(s.rs.buildings[name]?.isAnyWonder ?? false) && candidates.contains(where: predicate)
+            s.cities(of: city.civId).count > 1 && !(s.rs.buildings[name].map { $0.isAnyWonder && !$0.isInternationalProject } ?? false) && candidates.contains(where: predicate)
         }
         let canAddAll = allCitiesEntryValid { s.canAddToQueue(production, in: $0) && !createsImprovement }
         let canAddAllTop = allCitiesEntryValid { (s.canAddToQueue(production, in: $0) && !createsImprovement) || (s.combinedQueue($0).firstIndex(of: production) ?? 0) > 0 }

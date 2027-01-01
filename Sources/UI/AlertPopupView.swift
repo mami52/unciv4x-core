@@ -267,18 +267,15 @@ struct AlertPopupView: View {
         case .Event:
             // Unciv AlertPopup.addEvent -> RenderEvent: the event's text and civilopediaText (no heading), then per matching
             // choice a button labelled with the choice's text, its keyShortcut, and under it the choice's civilopediaText and
-            // its triggerable or Comment uniques not hidden from users. (No matching choice - nil - never opens: PopupAlert's
+            // its triggerable or Comment uniques not hidden from users. (No matching choice never opens: PopupAlert's
             // alertShouldOpen drops it.)
             let parts = alert.value.split(separator: "|", maxSplits: 1).map(String.init)
-            let unitId = parts.count > 1 ? Int(parts[1]) : nil
             if let e = s.rs.events.first(where: { $0.name == parts[0] }) {
                 if !e.text.isEmpty { InlineIcons.text(FontRulesetIcons.showing { L(e.text) }, size: 14).font(Theme.body).multilineTextAlignment(.center) }
                 ForEach(e.civilopediaText.filter { !$0.text.isEmpty }, id: \.text) { line in note(L(line.text)) }
-                let choices = s.matchingChoices(e, civId: s.playerId, unitId: unitId)
-                ForEach(choices) { ch in
+                ForEach(Array(s.eventAlertChoices(alert, civId: s.playerId).enumerated()), id: \.offset) { _, ch in
                     VStack(spacing: 3) {
-                        let id = ch.name.isEmpty ? ch.text : ch.name   // what answerAlert matches the choice by
-                        button(L(ch.text), filled: true, key: Self.eventChoiceKey(ch.keyShortcut)) { answer(id) }
+                        button(L(ch.text), filled: true, key: Self.eventChoiceKey(ch.keyShortcut)) { answer(ch.text) }
                         ForEach(ch.civilopediaText.filter { !$0.text.isEmpty }, id: \.text) { line in note(L(line.text)) }
                         ForEach(ch.uniqueObjects.filter(Self.eventChoiceShowsUnique), id: \.text) { u in note(L(ObjectDescriptions.displayText(u.text))) }
                     }
@@ -376,7 +373,7 @@ struct AlertPopupView: View {
                 }
             } else { closeButton }
         case .Event:
-            closeButton   // 5.0.8: always there, beside the choices
+            EmptyView()   // 5.0.12: the choices are the only way out (5.0.8 had a "Close" beside them)
         }
     }
     /// AlertPopup.addCloseButton() - "Close", Space and ESC

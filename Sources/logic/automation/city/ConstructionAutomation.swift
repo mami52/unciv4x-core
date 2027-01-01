@@ -112,7 +112,7 @@ extension GameState {
             if let boat = boats.min(by: { $0.cost < $1.cost }) {
                 let twoTurns = (boats.map { $0.movement }.max() ?? boat.movement) * 2
                 let alreadyHas = map.tilesWithin(city.coord, radius: twoTurns).flatMap { units(at: $0) }.contains { $0.civId == city.civId && $0.isCivilian && $0.def.createsWaterImprovements }
-                if !alreadyHas && workBoatTileWorthImproving(city) { addChoice(.unit(boat.name), 6) }
+                if !alreadyHas && workBoatTileWorthImproving(city, boat: boat) { addChoice(.unit(boat.name), 6) }
             }
             // addMilitaryUnitChoice
             if ProcEnv["CHOICE_CITY"] == city.name { print("MILE t=\(uncivTurns) \(city.name) atWar=\(atWar) over=\(overAverage) deficit=\(unitSupplyDeficit(city.civId)) goldNext=\(netGoldPerTurn(city.civId)) mil=\(militaryUnits) cities=\(cityCount) gold=\(civ.gold) units=\(civUnits.count) milList=\(civUnits.filter { $0.isMilitary }.map { $0.name }.sorted().joined(separator: ","))") }
@@ -193,13 +193,31 @@ extension GameState {
         }
     }
 
-    /// Unciv addWorkBoatChoice.findTileWorthImproving: BFS over explored water (and city centres) we may enter, up to workboatAutomationSearchMaxTiles
-    private func workBoatTileWorthImproving(_ city: City) -> Bool {
+    /// Unciv addWorkBoatChoice.findTileWorthImproving: BFS over explored water (and city centres) we may enter, up to workboatAutomationSearchMaxTiles.
+    /// 5.0.12 (f364f3ee4): only water the cheapest boat itself could cross - no impassable tile (ice) and no ocean its civ
+    /// cannot enter yet.
+    private func workBoatTileWorthImproving(_ city: City, boat: UnitDef) -> Bool {
         guard let civ = civ(city.civId) else { return false }
         let maxTiles = rs.constants.workboatAutomationSearchMaxTiles
         let workRange = rs.constants.cityWorkRange
+        // BaseUnit.hasUnique(type, cityState): the unit's and its type's uniques, conditionals in the city's state
+        let cityState = UniqueContext(civId: city.civId, city: city)
+        func boatHas(_ pattern: String) -> Bool { boat.rulesetUniqueObjects.contains { $0.pattern == pattern && $0.timedTurns == nil && conditionalsHold($0, cityState) } }
+        // tech.allUnitsCanEnterOcean, and specificUnitsCanEnterOcean with a UnitsMayEnterOcean filter that fits the boat
+        let civState = UniqueContext(civId: city.civId)
+        let oceanFilters = civUniques(city.civId).filter { $0.pattern == "Enables [] units to enter ocean tiles" && conditionalsHold($0, civState) }.map { $0.param(0) }
+        let canEnterOcean = oceanFilters.contains { $0 == "All" || $0 == "all" } || !boatHas("Cannot enter ocean tiles")
+            || (oceanFilters.contains { $0 != "All" && $0 != "all" && $0 != "Embarked" } && oceanFilters.contains { productionMatches(.unit(boat.name), $0) })
+        let canPassImpassable = boatHas("Can pass through impassable tiles"), canEnterIce = boatHas("Can enter ice tiles")
         func passable(_ t: Tile) -> Bool {
-            guard t.isWater || t.isCityCenter, civ.explored.contains(t.coord) else { return false }
+            if !t.isCityCenter {
+                guard t.isWater else { return false }
+                if t.isImpassable && !canPassImpassable {
+                    guard canEnterIce, t.features.contains(where: { rs.terrains[$0]?.isIce == true }) else { return false }
+                }
+                if !canEnterOcean && rs.terrains[t.baseTerrain]?.isOcean == true { return false }
+            }
+            guard civ.explored.contains(t.coord) else { return false }
             // Unciv `getOwner() == null || isFriendlyTerritory(civInfo)`: a friendly or allied city-state's water
             // counts too, not only our own and open borders
             return t.ownerCivId == nil || isFriendlyTerritory(t.coord, for: city.civId)
@@ -229,6 +247,9 @@ extension GameState {
         let empire = cities(of: city.civId).reduce(Stats()) { $0 + currentCityStats($1.id).total }
         return valueOfBuilding(b, city: city, baseline: baseline, overAverage: true, atWar: false, personality: personality(of: city.civId), empire: empire)
     }
+
+    /// ScenarioSelfTests.workBoatSearch
+    func workBoatSearchForSelfTest(cityId: Int, boat: UnitDef) -> Bool { city(cityId).map { workBoatTileWorthImproving($0, boat: boat) } ?? false }
 
     private func valueOfBuilding(_ b: BuildingDef, city: City, baseline: CityStats, overAverage: Bool, atWar: Bool, personality: PersonalityDef, empire: Stats) -> Double {
         var value = 0.0
@@ -363,6 +384,19 @@ extension GameState {
             // Float quotient first, then the product (ours multiplied first and divided after: a last bit apart)
             let relativeAmount = (Float(u.param(0)) ?? Float(u.double(0))) / 100
             extra[stat] = Stats.f32(extra[stat] + Stats.f32(sfn[stat] * Double(relativeAmount)))
+        }
+        // Unciv 5.0.12 (7cd2c2683): the hypothetical city is never connected to the capital, so "[stats] from each Trade Route"
+        // is missing from the difference; each route that would get it is counted here - in this city alone for an
+        // "in this city" unique, else in every city of ours - with the conditionals and multipliers of the city that gets it
+        for u in b.uniqueObjects where u.pattern == "[] from each Trade Route" && u.timedTurns == nil {
+            guard let perRoute = u.stats else { continue }
+            let capitalId = capital(of: city.civId)?.id
+            var tradeRoutes = 0
+            for c in u.isLocalEffect ? [city] : cities(of: city.civId) where c.id != capitalId && cityIsConnectedToCapital(c) {
+                let state = UniqueContext(civId: c.civId, city: c)
+                if conditionalsHold(u, state) { tradeRoutes += multiplied([u], state).count }
+            }
+            for stat in ["Food", "Production", "Gold", "Science", "Culture", "Happiness", "Faith"] { extra[stat] = Stats.f32(extra[stat] + Stats.f32(perRoute[stat] * Double(tradeRoutes))) }
         }
         for u in matching("[]% Food is carried over after population increases []") where cityMatchesInFilter(u.param(1), city: city, viewer: city.civId) && u.double(0) != 0 {
             // Unciv ConstructionAutomation.getBuildingStatsFromUniques:

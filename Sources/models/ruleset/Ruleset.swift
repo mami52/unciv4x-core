@@ -116,7 +116,7 @@ final class Ruleset {
     /// Unciv Ruleset.unitNameGroups (a LinkedHashMap by name, a later entry replacing an earlier one in its place) - for the mod
     /// checker (the groups' uniques, the unitNameGroup parameter's known values)
     private(set) var unitNameGroupList: [UnitNameGroup] = []
-    let events: [EventDef]
+    var events: [EventDef]   // (var: ScenarioSelfTests.eventAlert adds one of its own)
     let modOptionUniques: [Unique]
 
     let baseTerrains: [Terrain]

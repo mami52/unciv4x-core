@@ -75,18 +75,15 @@ extension GameState {
         case .StartIntro: close("Let's begin!")
         case .WarDeclaration: close("You'll pay for this!"); close("Very well.")
         case .Event:
-            let parts = a.value.split(separator: "|", maxSplits: 1).map(String.init)
-            if let e = rs.events.first(where: { $0.name == parts.first }) {
-                for ch in matchingChoices(e, civId: civId, unitId: parts.count > 1 ? Int(parts[1]) : nil) { button(ch.name.isEmpty ? ch.text : ch.name) }
-                button(GameState.alertClose)   // 5.0.8: every alert gets its type's actions, an event "Close"
-            }
+            // 5.0.12 (f2c230789): one action per available choice, keyed by its text, and no "Close" - the event has to be answered
+            for ch in eventAlertChoices(a, civId: civId) { button(ch.text) }
         case .TradeRequest: button("Sounds good!"); button("Not this time."); button("How about something else..."); button("Decide later")
         }
         switch a.type {
         case .TradeRequest: o.clickBehind = "Decide later"   // TradePopup's one addCloseButton (5.0.8)
         case .Defeated, .WonderBuilt, .TechResearched, .WarDeclaration, .FirstContact, .BorderConflict, .TilesStolen,
              .CitySettledNearOtherCivDespiteOurPromise, .ReligionSpreadDespiteOurPromise, .SpyingOnUsDespiteOurPromise, .AttackedUsDespitePromise,
-             .AcceptingDemand, .RejectingDemand, .GoldenAge, .StartIntro, .Event: o.clickBehind = o.options.last?.id
+             .AcceptingDemand, .RejectingDemand, .GoldenAge, .StartIntro: o.clickBehind = o.options.last?.id
         default: break
         }
         return o
@@ -187,8 +184,8 @@ extension GameState {
         case .Event:
             let parts = a.value.split(separator: "|", maxSplits: 1).map(String.init)
             let unitId = parts.count > 1 ? Int(parts[1]) : nil
-            if let e = rs.events.first(where: { $0.name == parts.first }),
-               let ch = matchingChoices(e, civId: civId, unitId: unitId).first(where: { ($0.name.isEmpty ? $0.text : $0.name) == option }) {
+            // `choices.associate { it.text to ... }`: of two available choices with the same text the last one's action stands
+            if let ch = eventAlertChoices(a, civId: civId).last(where: { $0.text == option }) {
                 triggerChoice(ch, civId: civId, unitId: unitId)
             }
         case .TradeRequest:

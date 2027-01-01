@@ -236,7 +236,7 @@ struct OverviewScreen: View {
                     Rectangle().fill(color.opacity(0.75)).frame(width: g.size.width * (cost > 0 ? min(1, Double(amount) / Double(cost)) : 0))
                     ForEach(goals, id: \.self) { x in Rectangle().fill(Color.gray).frame(width: 3, height: 8).offset(x: g.size.width * x - 1.5) }
                 }
-            }.frame(height: 22).overlay { Text(verbatim: "\(trNum(amount)) / \(trNum(cost))").font(Theme.caption).foregroundStyle(.white).shadow(color: .black, radius: 1) }
+            }.frame(height: 22).overlay { Text(verbatim: "\(trNum(amount)) / \(trNum(cost))").font(Theme.caption.weight(.semibold)).foregroundStyle(Theme.cream).shadow(color: .black, radius: 1).shadow(color: .black, radius: 1.5).shadow(color: .black, radius: 1.5) }   // 5.0.12: readable on a light bar too
         }
     }
     /// Unciv EmpireOverviewTabState: 0 Normal, 1 Disabled, 2 Hidden

@@ -34,7 +34,8 @@ enum IdChecker {
     /// Unciv checkAndReturnIdFromUrl: "http://unciv.app/G/G-2ddb3a34-0699-4126-b7a5-38603e665928-2" style links - three
     /// path segments ("Unciv", the prefix, the id), the `name` query parameter as the friend's name
     private static func checkAndReturnIdFromUrl(_ id: String, prefix: String) -> Friend? {
-        guard let url = URLComponents(string: id) else { return nil }
+        // 5.0.12 (e0d60f6ef): a malformed escape (ktor's URLDecodeException) is no link; URLComponents would re-escape its "%"
+        guard id.removingPercentEncoding != nil, let url = URLComponents(string: id) else { return nil }
         let segments = url.path.split(separator: "/", omittingEmptySubsequences: true).map { $0.removingPercentEncoding ?? String($0) }
         guard segments.count == 3 else { return nil }
         guard segments[0].caseInsensitiveCompare("Unciv") == .orderedSame else { return nil }

@@ -13,8 +13,8 @@ import zlib
 struct UncivVersionStamp: Codable, Equatable {
     var text: String
     var number: Int
-    /// UncivGame.VERSION - the 5.0.11 this port mirrors
-    static let current = UncivVersionStamp(text: "5.0.11", number: 1297)
+    /// UncivGame.VERSION - the 5.0.12-patch1 this port mirrors
+    static let current = UncivVersionStamp(text: "5.0.12-patch1", number: 1299)
 }
 
 enum UncivSave {
@@ -26,9 +26,9 @@ enum UncivSave {
         var errorDescription: String? { switch self { case .notUnciv: return "Not an Unciv save."; case .badData(let m): return "Unciv save: \(m)" } }
     }
     static let compatibilityNumber = 4
-    /// Unciv CompatibilityVersion.CURRENT_COMPATIBILITY_VERSION: number 4, createdWith UncivGame.VERSION - the 5.0.11 this port
-    /// mirrors (Version("5.0.11", 1297), UncivGame.kt), which UncivFiles.gameInfoToString stamps on every game it writes.
-    static let createdWith = ["text": "5.0.11", "number": 1297] as [String: Any]
+    /// Unciv CompatibilityVersion.CURRENT_COMPATIBILITY_VERSION: number 4, createdWith UncivGame.VERSION - the 5.0.12-patch1 this port
+    /// mirrors (Version("5.0.12-patch1", 1299), UncivGame.kt), which UncivFiles.gameInfoToString stamps on every game it writes.
+    static let createdWith = ["text": "5.0.12-patch1", "number": 1299] as [String: Any]
 
     /// Unciv IncompatibleGameInfoVersionException (UncivFiles.kt:577-584), an UncivShowableException: the save's
     /// CompatibilityVersion is above CURRENT_COMPATIBILITY_NUMBER (UncivFiles.kt:441-444) - a newer Unciv wrote it.
@@ -2516,7 +2516,9 @@ private static func tradeSideJSON(_ side: TradeSide, tail: [String], state: Game
                 // not rm["religion"]: Unciv's ReligionManager.religion is @Transient (ReligionManager.kt:32-33), set from
                 // gameInfo.religions by name on load
                 religions[name] = rj
-                if civ.religionName != nil, let p = civ.pantheonBelief {
+                // ...but a pantheon belief chosen with the religion never was a pantheon (foundPantheon's put: religionsOrder); a game
+                // from before the order was kept holds neither name and writes it as it always did
+                if let r = civ.religionName, let p = civ.pantheonBelief, state.religionsOrder.contains(p) || !state.religionsOrder.contains(r) {
                     var pj: [String: Any] = ["name": p, "foundingCivName": civ.nation, "founderBeliefs": [String](), "followerBeliefs": [p]]
                     if foundingTurn != 0 { pj["foundingTurn"] = foundingTurn }
                     religions[p] = pj

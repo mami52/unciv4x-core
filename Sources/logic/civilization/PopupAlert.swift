@@ -219,9 +219,7 @@ extension GameState {
             guard let c = Int(a.value).flatMap({ s.civ($0) }), c.isAlive else { return false }
             return !s.areAtWar(c.id, me)
         case .Event:
-            let parts = a.value.split(separator: "|", maxSplits: 1).map(String.init)
-            guard let name = parts.first, let e = s.rs.events.first(where: { $0.name == name }) else { return false }
-            return s.eventPopupIsValid(e, civId: me, unitId: parts.count > 1 ? Int(parts[1]) : nil)
+            return !s.eventAlertChoices(a, civId: me).isEmpty   // addEventContent: `if (actionNames.isEmpty()) return false`
         default: return Int(a.value).flatMap { s.civ($0) }.map { $0.isAlive } ?? false
         }
     }

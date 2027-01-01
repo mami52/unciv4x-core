@@ -294,7 +294,8 @@ extension GameState {
 
     /// Unciv getUnitMaintenance, in Float as there: each unit costs 1 × every "[x]% maintenance costs" that applies to
     /// it (its own uniques, and the civ's with the unit's conditionals); the `3 + "[n] units cost no maintenance"`
-    /// dearest are dropped; `0.5 × sum × (1 + progress)`, raised to `1 + progress / 3`; an AI pays its difficulty
+    /// dearest are dropped; `0.5 × sum × (1 + 8 × progress)`, raised to `1 + progress / 7` (5.0.12: Civ V's constants,
+    /// `(1 + progress)` and `/ 3` before); an AI pays its difficulty
     /// modifier; truncated. `progress` is gameInfo.turns over the speed's total turns, capped at 1.
     ///
     /// Ours also counted "[] Free Units" / "[] free units" and read a non-numeric "[filter] units cost no maintenance"
@@ -324,8 +325,8 @@ extension GameState {
         let numberOfUnitsToPayFor = max(0, totalCost - freeCosts.sum())   // max(0f, totalCost - freeCosts.sum())
         let turns = turn - (barbarianPhase ? 0 : 1)   // Unciv gameInfo.turns
         let gameProgress = min(Float(turns) / Float(max(1, speed.lastTurn)), 1)
-        var cost: Float = 0.5 * numberOfUnitsToPayFor * (1 + gameProgress)
-        cost = Float(pow(Double(cost), Double(1 + gameProgress / 3)))   // Kotlin Float.pow goes through Double
+        var cost: Float = 0.5 * numberOfUnitsToPayFor * (1 + 8 * gameProgress)
+        cost = Float(pow(Double(cost), Double(1 + gameProgress / 7)))   // Kotlin Float.pow goes through Double
         if civ(civId)?.isPlayer == false { cost *= Float(difficulty.aiUnitMaintenanceModifier) }
         return Double(Int(cost))
     }

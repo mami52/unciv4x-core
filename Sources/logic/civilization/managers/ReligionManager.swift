@@ -384,7 +384,8 @@ extension GameState {
         civs[ci].pendingReligion = nil
         // Unciv chooseBeliefs: freeBeliefs.clear(), then religion!!.addBeliefs(beliefs) (updateUniqueMaps at once)
         civs[ci].freeBeliefsByType = [:]
-        for b in beliefs { if rs.beliefs[b]?.type == "Pantheon" && civs[ci].pantheonBelief == nil { civs[ci].pantheonBelief = b; noteReligionFounded(b); stampReligionFoundingTurn(ci) }; civs[ci].religionBeliefs.append(b) }
+        // a pantheon belief picked here is only one of the religion's beliefs: foundPantheon never ran, `gameInfo.religions` gets no entry of it
+        for b in beliefs { if rs.beliefs[b]?.type == "Pantheon" && civs[ci].pantheonBelief == nil { civs[ci].pantheonBelief = b; stampReligionFoundingTurn(ci) }; civs[ci].religionBeliefs.append(b) }
         invalidateHappiness(civs[ci].id)   // founder beliefs feed civUniques; Unciv's unique maps update immediately
         let founderId = civs[ci].id, newBeliefs = beliefs
         triggerConditionalUniques(civId: founderId) { $0.pattern == "upon founding a Religion" }
